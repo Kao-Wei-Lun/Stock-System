@@ -178,6 +178,7 @@ class PaperAccount:
         # 當日損益追蹤
         self.daily_realized_pnl = 0.0
         self.daily_start_equity = starting_equity
+        self.reference_price = 0.0
 
         # 權益追蹤
         self.peak_equity = starting_equity
@@ -211,7 +212,7 @@ class PaperAccount:
 
     @property
     def daily_total_pnl(self) -> float:
-        return self.daily_realized_pnl + self.unrealized_pnl
+        return self.equity - self.daily_start_equity
 
     def on_fill(self, fill: Fill) -> Optional[TradeRecord]:
         """
@@ -245,6 +246,7 @@ class PaperAccount:
         advance_bar: bool = True,
     ) -> None:
         """更新未平倉損益與權益追蹤"""
+        self.reference_price = current_price
         if self.position:
             self.position.update_unrealized(current_price, self.product.point_value)
 
@@ -289,7 +291,9 @@ class PaperAccount:
             margin_used=self.margin_used,
             unrealized_pnl=self.unrealized_pnl,
             daily_realized_pnl=self.daily_realized_pnl,
-            daily_unrealized_pnl=self.unrealized_pnl,
+            # Mark-to-market since risk-window start includes entry fees and
+            # avoids counting an overnight position's entire lifetime P&L.
+            daily_unrealized_pnl=self.daily_total_pnl - self.daily_realized_pnl,
             peak_equity=self.peak_equity,
             current_drawdown_pct=self.current_drawdown_pct,
             open_position_qty=self.position.qty if self.position else 0,
@@ -297,6 +301,8 @@ class PaperAccount:
             cooldown_remaining_bars=self.cooldown_remaining_bars,
             consecutive_losses=self.consecutive_losses,
             starting_equity=self.starting_equity,
+            daily_start_equity=self.daily_start_equity,
+            reference_price=self.reference_price,
         )
 
     def to_dict(self) -> dict:

@@ -77,16 +77,11 @@ def run_backtest(rows: List[Dict[str, Any]], options: Dict[str, Any]) -> Dict[st
     trades: List[Dict[str, Any]] = []
     equity_curve: List[Dict[str, Any]] = []
 
+    # Execute prior-close decisions at the open, then intrabar protection.
+    # This also prevents an intrabar exit followed by a retroactive open entry.
     for index in range(1, len(filtered_rows)):
         signal = _strategy_signal(strategy.key, filtered_rows, indicator_context, index - 1)
         bar = filtered_rows[index]
-
-        if position and index > position["entry_index"]:
-            exit_decision = _evaluate_risk_exit(position, bar, stop_loss_pct, take_profit_pct, slippage_rate)
-            if exit_decision:
-                cash, trade = _close_position(position, cash, exit_decision["price"], fee_rate, bar["date"], exit_decision["reason"], index)
-                trades.append(trade)
-                position = None
 
         if position and signal == "sell":
             exit_price = _apply_sell_slippage(_safe_float(bar.get("open"), bar.get("close")), slippage_rate)
@@ -98,6 +93,13 @@ def run_backtest(rows: List[Dict[str, Any]], options: Dict[str, Any]) -> Dict[st
             position = _open_position(cash, entry_price, fee_rate, bar["date"], index, position_sizing, ticker)
             if position:
                 cash = position["cash_after_entry"]
+
+        if position:
+            exit_decision = _evaluate_risk_exit(position, bar, stop_loss_pct, take_profit_pct, slippage_rate)
+            if exit_decision:
+                cash, trade = _close_position(position, cash, exit_decision["price"], fee_rate, bar["date"], exit_decision["reason"], index)
+                trades.append(trade)
+                position = None
 
         close_price = _safe_float(bar.get("close"), bar.get("open"))
         equity_curve.append(
@@ -265,7 +267,7 @@ def _evaluate_risk_exit(
         stop_price = entry_price * (1 - stop_loss_pct)
         if low <= stop_price:
             return {
-                "price": _apply_sell_slippage(stop_price, slippage_rate),
+                "price": _apply_sell_slippage(min(stop_price, _safe_float(bar.get("open"), stop_price)), slippage_rate),
                 "reason": "stop_loss",
             }
 

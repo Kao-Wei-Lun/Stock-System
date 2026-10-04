@@ -305,7 +305,7 @@ class SimulationBroker:
         fill_price = self.cost_model.apply_slippage(
             bar.close, side, session, self.product,
         )
-        fee = self.cost_model.fee_per_side()
+        fee = self.cost_model.fee_per_side(fill_price, self.product)
 
         fill = Fill(
             fill_id=f"FILL-{self._next_fill_id:06d}",
@@ -350,7 +350,7 @@ class SimulationBroker:
         fill_price = self.cost_model.apply_slippage(
             bar.open, order.side, session, self.product,
         )
-        fee = self.cost_model.fee_per_side()
+        fee = self.cost_model.fee_per_side(fill_price, self.product)
 
         fill = Fill(
             fill_id=f"FILL-{self._next_fill_id:06d}",
@@ -393,10 +393,12 @@ class SimulationBroker:
             return None
 
         slippage = self.cost_model.slippage_ticks(session)
+        # A gap through a stop cannot execute at a price outside the bar.
+        reference = max(order.stop_price, bar.open) if order.side == OrderSide.BUY else min(order.stop_price, bar.open)
         fill_price = self.cost_model.apply_slippage(
-            order.stop_price, order.side, session, self.product,
+            reference, order.side, session, self.product,
         )
-        fee = self.cost_model.fee_per_side()
+        fee = self.cost_model.fee_per_side(fill_price, self.product)
 
         fill = Fill(
             fill_id=f"FILL-{self._next_fill_id:06d}",
@@ -438,7 +440,8 @@ class SimulationBroker:
         if not can_fill:
             return None
 
-        fee = self.cost_model.fee_per_side()
+        fill_price = order.price
+        fee = self.cost_model.fee_per_side(fill_price, self.product)
 
         fill = Fill(
             fill_id=f"FILL-{self._next_fill_id:06d}",

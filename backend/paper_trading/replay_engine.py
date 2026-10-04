@@ -28,6 +28,7 @@ from paper_trading.risk_engine import (
     HoldingPolicy,
     determine_session,
     trading_session_key,
+    risk_day_key,
 )
 from paper_trading.simulation_broker import (
     Bar,
@@ -167,7 +168,7 @@ class ReplayEngine:
             bar_count += 1
 
             # 新的日曆日只重置帳戶單日統計，不重置策略狀態。
-            bar_date = tmf_bar.time.strftime("%Y-%m-%d")
+            bar_date = risk_day_key(tmf_bar.time)
             if bar_date != current_date:
                 current_date = bar_date
                 account.reset_daily()

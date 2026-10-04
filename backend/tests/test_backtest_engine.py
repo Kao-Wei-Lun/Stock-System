@@ -123,7 +123,7 @@ def test_backtest_engine_uses_next_bar_open_for_strategy_exit_without_lookahead(
     assert first_trade["exit_price"] != rows[34]["close"]
 
 
-def test_backtest_engine_does_not_use_entry_bar_high_for_take_profit():
+def test_backtest_engine_protects_open_entry_during_entry_bar():
     closes = [100.0] * 14 + [98, 95, 92, 89, 86, 84, 82, 80, 78, 79, 81, 84, 88, 92, 96, 101, 105, 109, 112, 110, 108, 105, 101, 98]
     opens = [closes[index - 1] if index else closes[0] for index in range(len(closes))]
     opens[26] = 91.25
@@ -147,8 +147,8 @@ def test_backtest_engine_does_not_use_entry_bar_high_for_take_profit():
     first_trade = result["trades"][0]
     assert first_trade["entry_date"] == rows[26]["date"]
     assert first_trade["exit_reason"] == "take_profit"
-    assert first_trade["exit_date"] == rows[28]["date"]
-    assert first_trade["exit_date"] != rows[26]["date"]
+    # Entry happens at the open, so subsequent intrabar levels are executable.
+    assert first_trade["exit_date"] == rows[26]["date"]
 
 
 @pytest.mark.parametrize(

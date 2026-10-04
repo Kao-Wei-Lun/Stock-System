@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from enum import Enum
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 
@@ -90,18 +91,28 @@ class CostModel:
     """
     broker_fee_per_side: float = 20.0       # 券商手續費（單邊，TWD）
     exchange_fee_per_side: float = 2.0      # 期交所費用（單邊，TWD）
-    futures_tax_per_side: float = 0.0       # 期交稅（TMF 免稅，TX 有稅）
+    futures_tax_per_side: float = 0.0       # 舊模型固定稅額；v2 改用成交契約金額
     slippage_ticks_day: float = 1.0         # 日盤滑價（tick 數）
     slippage_ticks_night: float = 2.0       # 夜盤滑價（tick 數）
-    cost_model_version: str = "v1.0"
+    cost_model_version: str = "v2.0"
+    futures_tax_rate: float = 0.00002
 
-    def fee_per_side(self) -> float:
+    def fee_per_side(self, price: float = 0.0, product: Optional[FuturesProductSpec] = None) -> float:
         """單邊總費用（不含滑價）"""
-        return self.broker_fee_per_side + self.exchange_fee_per_side + self.futures_tax_per_side
+        spec = product or TMF_SPEC
+        if not math.isfinite(price) or price < 0:
+            raise ValueError("成交價格必須為有限非負數")
+        # TAIFEX stock-index futures (including TMF) are taxed on notional.
+        # Preserve an explicitly versioned historical fixed-tax model for replay.
+        tax = self.futures_tax_per_side
+        if self.cost_model_version != "v1.0":
+            tax = float((Decimal(str(price)) * Decimal(str(spec.point_value)) *
+                         Decimal(str(self.futures_tax_rate))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        return self.broker_fee_per_side + self.exchange_fee_per_side + tax
 
-    def fee_round_trip(self) -> float:
+    def fee_round_trip(self, price: float = 0.0, product: Optional[FuturesProductSpec] = None) -> float:
         """來回總費用（不含滑價）"""
-        return self.fee_per_side() * 2
+        return self.fee_per_side(price, product) * 2
 
     def slippage_ticks(self, session: SessionType = SessionType.DAY) -> float:
         if session == SessionType.NIGHT:
@@ -131,12 +142,13 @@ class CostModel:
         self,
         qty: int,
         product: Optional[FuturesProductSpec] = None,
+        price: float = 0.0,
     ) -> float:
         """
         計算成交的總費用（來回，不含滑價造成的損益影響）。
         qty 為口數。
         """
-        return self.fee_round_trip() * abs(qty)
+        return self.fee_round_trip(price, product) * abs(qty)
 
     def estimate_slippage_cost(
         self,
@@ -154,9 +166,10 @@ class CostModel:
         qty: int,
         session: SessionType = SessionType.DAY,
         product: Optional[FuturesProductSpec] = None,
+        price: float = 0.0,
     ) -> float:
         """估算總成本（含費用 + 滑價）"""
-        return self.calculate_fill_cost(qty, product) + self.estimate_slippage_cost(qty, session, product)
+        return self.calculate_fill_cost(qty, product, price) + self.estimate_slippage_cost(qty, session, product)
 
     def to_dict(self) -> dict:
         return {
@@ -166,6 +179,7 @@ class CostModel:
             "slippage_ticks_day": self.slippage_ticks_day,
             "slippage_ticks_night": self.slippage_ticks_night,
             "cost_model_version": self.cost_model_version,
+            "futures_tax_rate": self.futures_tax_rate,
         }
 
     @classmethod
@@ -176,7 +190,8 @@ class CostModel:
             futures_tax_per_side=float(data.get("futures_tax_per_side", 0.0)),
             slippage_ticks_day=float(data.get("slippage_ticks_day", 1.0)),
             slippage_ticks_night=float(data.get("slippage_ticks_night", 2.0)),
-            cost_model_version=str(data.get("cost_model_version", "v1.0")),
+            cost_model_version=str(data.get("cost_model_version", "v2.0")),
+            futures_tax_rate=float(data.get("futures_tax_rate", 0.00002)),
         )
 
 

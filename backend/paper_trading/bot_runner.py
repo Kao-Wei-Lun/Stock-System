@@ -33,6 +33,7 @@ from paper_trading.risk_engine import (
     HoldingPolicy,
     determine_session,
     trading_session_key,
+    risk_day_key,
 )
 from paper_trading.simulation_broker import (
     Bar,
@@ -435,7 +436,7 @@ class PaperTradingBot:
             log.warning("Paper trading bot %s WS handler error: %s", self.bot_id, exc)
 
     def _ensure_trading_context(self, bar: Bar, session: SessionType) -> None:
-        bar_date = bar.time.strftime("%Y-%m-%d")
+        bar_date = risk_day_key(bar.time)
         if bar_date != self._current_date:
             self._current_date = bar_date
             self.account.reset_daily()
@@ -485,7 +486,7 @@ class PaperTradingBot:
         self._bar_count += 1
         self._last_processed_minute[symbol_key] = bar_minute
 
-        # Calendar day resets account daily stats; futures session resets strategy state.
+        # Risk-day boundary is independent of strategy session and never midnight.
         self._ensure_trading_context(bar, session)
 
         # 1. 用當前 bar 撮合待成交委託

@@ -78,6 +78,11 @@ def trading_session_key(bar_time: datetime, session: SessionType) -> str:
     return f"{session_date.isoformat()}:{session.value}"
 
 
+def risk_day_key(bar_time: datetime) -> str:
+    """15:00-次日15:00 風險窗；不是交易所假日／結算日期推算。"""
+    return (bar_time - timedelta(hours=15)).date().isoformat()
+
+
 def minutes_to_session_close(bar_time: datetime, session: SessionType) -> float:
     """計算距離該時段收盤的分鐘數"""
     t = bar_time.time()
@@ -207,6 +212,8 @@ class AccountState:
     cooldown_remaining_bars: int = 0
     consecutive_losses: int = 0
     starting_equity: float = 0.0
+    daily_start_equity: float = 0.0
+    reference_price: float = 0.0
 
 
 # ─── 風控引擎 ─────────────────────────────────────────────────
@@ -286,7 +293,7 @@ class RiskEngine:
 
         # 5. 單日虧損上限
         daily_pnl = account.daily_realized_pnl + account.daily_unrealized_pnl
-        daily_loss_limit = account.starting_equity * self.config.daily_loss_limit_pct
+        daily_loss_limit = (account.daily_start_equity or account.starting_equity) * self.config.daily_loss_limit_pct
         if daily_pnl < 0 and abs(daily_pnl) >= daily_loss_limit:
             deny_reasons.append(RiskDenyReason.DAILY_LOSS_LIMIT)
 
@@ -356,6 +363,9 @@ class RiskEngine:
             user_max_contracts=self.config.max_contracts_hard,
             open_contracts=abs(account.open_position_qty),
             margin_used=account.margin_used,
+            estimated_cost_per_contract=self.cost_model.total_estimated_cost(
+                1, session, self.product, account.reference_price,
+            ),
         )
         return calculate_futures_position_sizing(params)
 
@@ -396,7 +406,7 @@ class RiskEngine:
     def check_daily_loss_limit(self, account: AccountState) -> bool:
         """檢查是否已達單日虧損上限"""
         daily_pnl = account.daily_realized_pnl + account.daily_unrealized_pnl
-        daily_loss_limit = account.starting_equity * self.config.daily_loss_limit_pct
+        daily_loss_limit = (account.daily_start_equity or account.starting_equity) * self.config.daily_loss_limit_pct
         return daily_pnl < 0 and abs(daily_pnl) >= daily_loss_limit
 
     def check_drawdown_limit(self, account: AccountState) -> bool:

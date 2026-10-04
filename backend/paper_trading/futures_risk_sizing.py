@@ -26,6 +26,7 @@ class FuturesPositionSizingInput:
     maintenance_margin: float = 0.0
     open_contracts: int = 0
     margin_used: float = 0.0
+    estimated_cost_per_contract: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -110,8 +111,9 @@ def calculate_futures_position_sizing(
     remaining_margin_budget = max(0.0, margin_budget - margin_used)
     max_position_loss = futures_capital * total_position_risk_pct
     max_single_trade_loss = futures_capital * single_trade_risk_pct
-    loss_per_contract_under_stress = stress_points * point_value
-    loss_per_contract_at_stop = stop_loss_points * point_value
+    cost = max(0.0, float(params.estimated_cost_per_contract or 0.0))
+    loss_per_contract_under_stress = stress_points * point_value + cost
+    loss_per_contract_at_stop = stop_loss_points * point_value + cost if stop_loss_points > 0 and point_value > 0 else 0.0
 
     margin_contracts = _floor_contracts(margin_budget, initial_margin)
     remaining_margin_contracts = _floor_contracts(remaining_margin_budget, initial_margin)
