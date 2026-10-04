@@ -25,12 +25,14 @@ try:
     from daily_report import scoring as report_scoring
     from daily_report.data_assembly import assemble_source_data
     from daily_report.validation import persist_and_validate_signals
+    from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
     from scripts.daily_report import classification as report_classification
     from scripts.daily_report import rendering as report_rendering
     from scripts.daily_report import scoring as report_scoring
     from scripts.daily_report.data_assembly import assemble_source_data
     from scripts.daily_report.validation import persist_and_validate_signals
+    from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
 
 
 def _now_tw() -> datetime:
@@ -2279,6 +2281,8 @@ def _build_codex_analysis_context(
             for item in graded_candidates[:15]
         ],
         "candidates": candidates_for_ai,
+        "observation_plans": [build_stock_plan(item, item.get("daily_bars_1m") or [], report_date)
+                              for item in candidates_for_ai],
         "news_packet": _news_packet_for_ai(
             candidates=ticker_pool,
             sector_rows=sector_rows,
@@ -4028,6 +4032,16 @@ def build_report(*, base_url: str, report_date: str) -> str:
     codex_context_file: Path | None = None
     codex_context_error: str | None = None
     try:
+        plans_path = persist_plans(_report_log_dir(), report_date, codex_context["observation_plans"])
+        # Reruns consume the frozen plans, never replace them with hindsight.
+        codex_context["observation_plans"] = json.loads(plans_path.read_text(encoding="utf-8"))["plans"]
+        codex_context["plan_evaluations"] = validate_prior_plans(
+            _report_log_dir(), report_date, lambda ticker: _fetch_recent_daily_rows(base_url, ticker, period="6mo"))
+        plans_by_ticker = {p["ticker"]: p for p in codex_context["observation_plans"]}
+        for signal in daily_signals:
+            signal["observation_plan"] = plans_by_ticker.get(signal["ticker"])
+        signal_validation.save_daily_signals(_report_log_dir(), report_date, daily_signals,
+                                            meta={"source": "ai_daily_report_tw", "base_url": base_url})
         codex_context_file = _report_log_dir() / f"codex_report_context_{report_date}.json"
         codex_context_file.write_text(json.dumps(codex_context, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
