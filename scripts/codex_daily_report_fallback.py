@@ -106,11 +106,8 @@ def is_etf_like(item: dict) -> bool:
 
 
 def candidate_score(item: dict) -> float:
-    for key in ("total_score", "accumulation_score", "score", "setup_quality", "base_score"):
-        value = item.get(key)
-        if isinstance(value, (int, float)):
-            return float(value)
-    return 0.0
+    # Never silently substitute a screener score with a different scale.
+    return float(item.get("total_score") or 0) if item.get("score_version") else 0.0
 
 
 def chip(item: dict, key: str) -> object:
@@ -232,7 +229,11 @@ def build_context(base: str, report_date: str) -> dict:
         timeout=240,
     )
     items = [x for x in screener.get("items", []) if isinstance(x, dict)] if isinstance(screener, dict) else []
-    items = sort_candidates(items)
+    try:
+        from ai_daily_report_tw import _attach_candidate_scores
+    except ImportError:
+        from scripts.ai_daily_report_tw import _attach_candidate_scores
+    items = sort_candidates(_attach_candidate_scores(items))
     for item in items[:24]:
         item["daily_bars_1m"] = fetch_recent_rows(base, str(item.get("ticker") or ""))
     return {
@@ -424,6 +425,14 @@ def main() -> int:
     log_dir = PROJECT_ROOT / "log"
     log_dir.mkdir(exist_ok=True)
     ctx = build_context(args.base, args.date)
+    try:
+        from ai_daily_report_tw import _daily_signal_records
+        from signal_validation import save_daily_signals
+    except ImportError:
+        from scripts.ai_daily_report_tw import _daily_signal_records
+        from scripts.signal_validation import save_daily_signals
+    save_daily_signals(log_dir, args.date, _daily_signal_records(args.date, ctx["candidates"], {}),
+                       meta={"source": "fallback_shared_rules", "degraded": True})
     analysis = analysis_markdown(ctx)
     report = build_report(ctx, analysis, args.base)
 

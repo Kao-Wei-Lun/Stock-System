@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import math
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +29,8 @@ def to_float(value: object) -> float | None:
     if value is None or value == "":
         return None
     try:
-        return float(value)
+        result = float(value)
+        return result if math.isfinite(result) else None
     except Exception:
         return None
 
@@ -102,18 +106,68 @@ def save_daily_signals(
     meta: dict | None = None,
 ) -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
-    clean_signals = [_clean_signal(signal) for signal in signals if signal.get("ticker")]
+    clean_signals = [_clean_signal(signal) for signal in signals if isinstance(signal, dict) and signal.get("ticker")]
+    for row in clean_signals:
+        row["signal_date"] = row["signal_date"] or report_date
+        if row.get("signal_status") not in SIGNAL_STATUSES:
+            row["signal_status"] = "watch_only"
+            row["status_quality"] = "missing_evidence"
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "report_date": report_date,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "count": len(clean_signals),
         "meta": meta or {},
         "signals": clean_signals,
     }
+    # Immutable content revisions preserve reruns without changing the daily API.
+    digest = hashlib.sha256(json.dumps(clean_signals, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    payload["signal_revision"] = digest
+    revision_dir = log_dir / "signal_revisions" / report_date
+    revision_dir.mkdir(parents=True, exist_ok=True)
+    revision_path = revision_dir / f"{digest}.json"
+    encoded = json.dumps(payload, ensure_ascii=False, indent=2)
+    if not revision_path.exists():
+        revision_path.write_text(encoded, encoding="utf-8")
     path = signal_file_path(log_dir, report_date)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if path.exists():
+        previous = path.read_bytes()
+        previous_path = revision_dir / f"legacy-{hashlib.sha256(previous).hexdigest()}.json"
+        if not previous_path.exists() and b'"signal_revision"' not in previous:
+            previous_path.write_bytes(previous)
+    temporary = path.with_suffix(f".{os.getpid()}.tmp")
+    temporary.write_text(encoded, encoding="utf-8")
+    temporary.replace(path)
     return path
+
+
+SIGNAL_STATUSES = {"confirmed_uptrend", "new_breakout", "watch_only", "failed_breakout", "invalidated"}
+
+
+def normalize_signal_payload(payload: object, report_date: str) -> dict | None:
+    """Read legacy lists without inventing historical confirmation or scores."""
+    if isinstance(payload, list):
+        payload = {"schema_version": 0, "report_date": report_date,
+                   "meta": {"source": "legacy_json_list"}, "signals": payload}
+    if not isinstance(payload, dict) or not isinstance(payload.get("signals"), list):
+        return None
+    normalized = dict(payload)
+    normalized["report_date"] = parse_date(payload.get("report_date")) or report_date
+    rows = []
+    for item in payload["signals"]:
+        if not isinstance(item, dict) or not item.get("ticker"):
+            continue
+        row = _clean_signal(item)
+        row["signal_date"] = row["signal_date"] or normalized["report_date"]
+        row["signal_low"] = row.get("signal_low") or to_float(item.get("failure_price"))
+        if row.get("signal_status") not in SIGNAL_STATUSES:
+            row["signal_status"] = "watch_only"
+            row["status_quality"] = "missing_evidence"
+        row.setdefault("score_version", "legacy_unverified")
+        rows.append(row)
+    normalized["signals"] = rows
+    normalized["count"] = len(rows)
+    return normalized
 
 
 def load_signal_json_payloads(log_dir: Path, *, before_or_on: str | None = None, limit: int = 20) -> dict[str, dict]:
@@ -129,7 +183,7 @@ def load_signal_json_payloads(log_dir: Path, *, before_or_on: str | None = None,
         if cutoff and file_date > cutoff:
             continue
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = normalize_signal_payload(json.loads(path.read_text(encoding="utf-8-sig")), file_date)
         except Exception:
             continue
         if isinstance(payload, dict):
@@ -266,7 +320,7 @@ def _price_rows_until(rows: list[dict], as_of_date: str | None) -> list[dict]:
 def _signal_row_index(rows: list[dict], signal_date: str) -> int | None:
     for index, row in enumerate(rows):
         row_date = _row_date(row)
-        if row_date and row_date >= signal_date:
+        if row_date and row_date == signal_date:
             return index
     return None
 
@@ -321,7 +375,7 @@ def _breakout_success(future_rows: list[dict], breakout_price: float | None) -> 
                 return True
         else:
             hold_days = 0
-    return False
+    return False if len(future_rows) >= 10 else None
 
 
 def _failed_signal(
@@ -329,7 +383,7 @@ def _failed_signal(
     signal_low: float | None,
     ma20: float | None,
 ) -> bool | None:
-    if not future_rows:
+    if not future_rows or (signal_low is None and ma20 is None):
         return None
     for row in future_rows[:10]:
         close = to_float(row.get("close"))
@@ -339,7 +393,7 @@ def _failed_signal(
             return True
         if ma20 is not None and close < ma20:
             return True
-    return False
+    return False if len(future_rows) >= 10 else None
 
 
 def compute_backtests(
@@ -394,10 +448,13 @@ def compute_backtests(
                 "return_10d": ret_10d,
                 "max_return_5d": _max_return(first5, entry_close),
                 "max_drawdown_5d": _max_drawdown(first5, entry_close),
-                "hit_1d": ret_1d is not None and ret_1d > 0,
-                "hit_3d": ret_3d is not None and ret_3d > 0,
-                "hit_5d": ret_5d is not None and ret_5d > 0,
-                "hit_10d": ret_10d is not None and ret_10d > 0,
+                # Unknown horizons must never enter a win/loss denominator.
+                "hit_1d": ret_1d > 0 if ret_1d is not None else None,
+                "hit_3d": ret_3d > 0 if ret_3d is not None else None,
+                "hit_5d": ret_5d > 0 if ret_5d is not None else None,
+                "hit_10d": ret_10d > 0 if ret_10d is not None else None,
+                "performance_basis": "signal_close_observation_not_executable_return",
+                "score_version": signal.get("score_version", "legacy_unverified"),
                 "breakout_success": _breakout_success(future_rows, to_float(signal.get("breakout_price"))),
                 "failed_signal": _failed_signal(future_rows, to_float(signal.get("signal_low")), ma20),
             }
@@ -428,10 +485,15 @@ def summarize_backtests(backtests: list[dict], *, today_count: int, lookback_day
     failed_rows = [
         row
         for row in recent
-        if row.get("signal_status") == "failed_breakout" or row.get("failed_signal") is True
+        if row.get("failed_signal") is True
     ]
-    known_failed_base = [row for row in recent if row.get("failed_signal") is not None or row.get("signal_status")]
+    known_failed_base = [row for row in recent if row.get("failed_signal") is not None]
     return {
+        "horizon_samples": {
+            str(days): {"mature": sum(row.get(f"return_{days}d") is not None for row in recent),
+                        "pending": sum(row.get(f"return_{days}d") is None for row in recent)}
+            for days in (1, 3, 5, 10)
+        },
         "today_signal_count": today_count,
         "lookback_signal_days": min(len(allowed_dates), lookback_days),
         "evaluated_signal_count": len(recent),

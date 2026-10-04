@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 from .classification import SIGNAL_STATUS_ORDER
 
+SCORE_VERSION = "daily-five-components-v1"
+
 
 SCORE_FIELDS = (
     "price_score",
@@ -119,6 +121,7 @@ def attach_candidate_scores(
         row = dict(item)
         ticker = str(row.get("ticker") or "").upper().strip()
         row.update(score_candidate(row, validation_by_ticker.get(ticker)))
+        row["score_version"] = SCORE_VERSION
         rows.append(row)
     return rows
 

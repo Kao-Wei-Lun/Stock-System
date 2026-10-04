@@ -26,6 +26,15 @@ except ImportError:
 
 from database import db
 
+try:
+    from daily_report.scoring import candidate_score_breakdown, SCORE_VERSION
+    from daily_report.classification import classify_signal
+    from signal_validation import save_daily_signals
+except ImportError:
+    from scripts.daily_report.scoring import candidate_score_breakdown, SCORE_VERSION
+    from scripts.daily_report.classification import classify_signal
+    from scripts.signal_validation import save_daily_signals
+
 
 def http_json(url: str, *, timeout: int = 60) -> object | None:
     try:
@@ -98,88 +107,33 @@ def kline_summary(row: dict[str, Any]) -> str:
 
 def classify(row: dict[str, Any]) -> str:
     close = f(row.get("close"))
-    high20 = f(row.get("high_20"))
-    low20 = f(row.get("low_20"))
-    ma5 = f(row.get("ma5"))
+    breakout = f(row.get("breakout_price") or row.get("high_20"))
+    low = f(row.get("signal_low") or row.get("low_20"))
     ma20 = f(row.get("ma20"))
-    if low20 and close < low20:
-        return "invalidated"
-    if ma20 and close < ma20:
+    if close <= 0 or breakout <= 0:
         return "watch_only"
-    if high20 and close > high20 and ma5 >= ma20:
-        return "new_breakout"
-    if close >= ma5 >= ma20 > 0:
-        return "confirmed_uptrend"
-    return "watch_only"
+    # A backup cannot infer multi-day confirmation from moving-average alignment.
+    return classify_signal(
+        invalidated=bool((low and close < low) or (ma20 and close < ma20)),
+        ever_broke=bool(row.get("ever_broke")), latest_close=close,
+        breakout_price=breakout, signal_days_5=int(row.get("signal_days_5") or 0),
+        breakout_hold_days=int(row.get("breakout_hold_days") or 0),
+    )
 
 
 def score(row: dict[str, Any]) -> dict[str, int]:
-    close = f(row.get("close"))
-    high = f(row.get("high"))
-    open_ = f(row.get("open"))
-    breakout = f(row.get("high_20"))
-    low20 = f(row.get("low_20"))
-    ma20 = f(row.get("ma20"))
+    close, high, open_ = f(row.get("close")), f(row.get("high")), f(row.get("open"))
     volume_ratio = f(row.get("volume_ratio"))
-    inst5 = f(row.get("institutional_5d_sum"))
-    foreign5 = f(row.get("foreign_5d_sum"))
-    span = max(f(row.get("high")) - f(row.get("low")), 0.01)
-    upper_ratio = (high - close) / span
-
-    if close <= 0:
-        price_score = 10
-    elif low20 and close < low20:
-        price_score = 0
-    elif breakout and close > breakout:
-        price_score = 30
-    elif breakout and abs((breakout - close) / breakout) <= 0.015:
-        price_score = 20
-    elif ma20 and close >= ma20:
-        price_score = 12
-    else:
-        price_score = 8
-
-    if breakout and close > breakout:
-        breakout_score = 18
-    elif breakout and high > breakout:
-        breakout_score = 8
-    else:
-        breakout_score = 5
-
-    if volume_ratio >= 1.5 and close >= open_:
-        volume_score = 20
-    elif volume_ratio >= 1.2:
-        volume_score = 12
-    elif volume_ratio >= 0.9:
-        volume_score = 8
-    else:
-        volume_score = 5
-
-    if inst5 > 0 and foreign5 > 0:
-        institutional_score = 15
-    elif inst5 > 0 or foreign5 > 0:
-        institutional_score = 8
-    else:
-        institutional_score = 0
-
-    if close >= open_ and upper_ratio < 0.35:
-        kline_score = 10
-    elif close >= open_:
-        kline_score = 6
-    elif upper_ratio >= 0.5:
-        kline_score = 2
-    else:
-        kline_score = 4
-
-    parts = {
-        "price_score": price_score,
-        "breakout_score": breakout_score,
-        "volume_score": volume_score,
-        "institutional_score": institutional_score,
-        "kline_score": kline_score,
-    }
-    parts["total_score"] = sum(parts.values())
-    return parts
+    upper = high - max(open_, close)
+    return candidate_score_breakdown(
+        close=close or None, breakout_price=f(row.get("breakout_price") or row.get("high_20")) or None,
+        signal_low=f(row.get("signal_low") or row.get("low_20")) or None,
+        candle={"high": high, "is_red": close >= open_, "is_black": close < open_,
+                "long_upper": upper > max(abs(close - open_), high * 0.003) * 1.2},
+        volume_expanded=volume_ratio >= 1.5, volume_ratio=volume_ratio,
+        chip=row, kline_summary=str(row.get("kline_summary") or ""),
+        validation=row,
+    )
 
 
 async def fetch_candidates(report_date: str) -> list[dict[str, Any]]:
@@ -281,6 +235,7 @@ async def fetch_candidates(report_date: str) -> list[dict[str, Any]]:
             }
         }
         item.update(score(item))
+        item["score_version"] = SCORE_VERSION
         candidates.append(item)
 
     def rank(item: dict[str, Any]) -> tuple[float, float, float]:
@@ -645,10 +600,11 @@ async def build_all(args: argparse.Namespace) -> None:
         encoding="utf-8",
     )
     (log_dir / f"codex_ai_analysis_{args.date}.md").write_text(analysis, encoding="utf-8")
-    (log_dir / f"signals_{args.date}.json").write_text(
-        json.dumps(signals, ensure_ascii=False, indent=2, default=str),
-        encoding="utf-8",
-    )
+    save_daily_signals(log_dir, args.date, [
+        {**item, "score_version": SCORE_VERSION,
+         "signal_low": item.get("failure_price"), "signal_date": args.date}
+        for item in signals["signals"]
+    ], meta={"source": signals["source"], "degraded": True})
     (log_dir / f"ai_daily_tw_report_{args.date}.context-preview.md").write_text(report, encoding="utf-8")
     delivery = build_delivery_bodies(report, title=f"每日盤後 AI 交易策略報告｜{args.date}")
     (log_dir / f"ai_daily_tw_report_{args.date}.context-preview.html").write_text(delivery.html_text, encoding="utf-8")

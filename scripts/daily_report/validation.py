@@ -75,21 +75,28 @@ def persist_and_validate_signals(
             limit=lookback_days,
         )
         if fetch_limit:
-            remaining = fetch_limit
+            # Budget unique price fetches, not signal rows: a repeated ticker's
+            # history is fetched once and all its observation dates stay usable.
+            selected_tickers: set[str] = set()
             limited_payloads: list[dict] = []
-            for payload in payloads:
+            omitted = 0
+            for payload in reversed(payloads):
                 signals = payload.get("signals") or []
                 if not isinstance(signals, list):
                     limited_payloads.append(payload)
                     continue
-                limited_signals = signals[:remaining]
+                limited_signals = []
+                for signal in signals:
+                    ticker = str(signal.get("ticker") or "").upper()
+                    if ticker in selected_tickers or len(selected_tickers) < fetch_limit:
+                        selected_tickers.add(ticker)
+                        limited_signals.append(signal)
+                    else:
+                        omitted += 1
                 limited_payload = dict(payload)
                 limited_payload["signals"] = limited_signals
                 limited_payloads.append(limited_payload)
-                remaining -= len(limited_signals)
-                if remaining <= 0:
-                    break
-            payloads = limited_payloads
+            payloads = list(reversed(limited_payloads))
         backtests = signal_module.compute_backtests(
             payloads,
             fetch_price_rows,
@@ -100,6 +107,7 @@ def persist_and_validate_signals(
             today_count=len(daily_signals),
             lookback_days=lookback_days,
         )
+        summary["omitted_signal_count"] = omitted if fetch_limit else 0
         latest_by_ticker = signal_module.latest_backtest_by_ticker(backtests)
         hit_rates_by_status = signal_module.hit_rate_by_status(backtests, hit_key="hit_5d")
     except Exception as exc:  # noqa: BLE001 - keep daily report generation available

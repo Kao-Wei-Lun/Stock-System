@@ -3461,6 +3461,7 @@ def _signal_record_from_candidate(report_date: str, item: dict, validation: dict
         "institutional_score": item.get("institutional_score"),
         "kline_score": item.get("kline_score"),
         "total_score": item.get("total_score"),
+        "score_version": report_scoring.SCORE_VERSION,
     }
 
 
