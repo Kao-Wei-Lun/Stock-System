@@ -35,6 +35,7 @@ from schemas import (
     PaperTradingReplayPayload,
 )
 from paper_trading.cost_model import CostModel, get_product_spec
+from paper_trading.research import independent_experiment_summary
 from paper_trading.futures_risk_sizing import (
     FuturesPositionSizingInput,
     calculate_futures_position_sizing,
@@ -699,6 +700,12 @@ async def shutdown_paper_trading_runtime(realtime_pool=None) -> None:
         except Exception:
             log.exception("Failed to detach paper trading bot %s during shutdown", bot_id)
     _active_bots.clear()
+
+
+@router.get("/research/health")
+async def get_strategy_research_health():
+    """唯讀獨立模擬評估，不聚合為真實組合資產。"""
+    return independent_experiment_summary([bot.get_state() for bot in _active_bots.values()])
 
 
 @router.get("/runtime/autostart")

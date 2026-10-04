@@ -8,6 +8,9 @@
 | 1A 訊號品質 | 未成熟績效、舊 JSON 相容、版本留存、正備援共用規則、驗證取樣 | signal quality + daily report pipeline + AI analysis：43 passed | 已完成 |
 | 1B 成本與撮合 | 新成本模型按契約金額計稅、跳空撮合、進場當日保護、風險額度含成本、跨午夜一致損益 | execution / backtest / paper trading / risk / indicators：53 passed | 已完成 |
 | 2 股票觀察計畫 | 收斂突破／趨勢拉回版本、觸發與追價上限、失效／到期／不可成交狀態、固定每日計畫與後續驗證，整合 signals 與 AI context | stock plans + daily report pipeline + AI analysis：40 passed | 已完成 |
+| 3 期貨研究評估 | 唯讀健康度端點、成本後期望值與樣本門檻、最大回撤留存、固定時間切分與加倍滑價研究 CLI、獨立資金明示 | research + paper trading + execution：35 passed；前端 production build | 已完成 |
+
+期貨研究至少要求60個有資料日期；提供時間順序60/20/20切分與隔離資料日，不自動最佳化。健康度只供研究升降級，不自動停止既有Bot或放大資金。目前尚無新模型足量樣本外成果，不能宣稱策略已驗證。各Bot仍為獨立實驗，共用帳戶組合須另以統一持倉與資金帳本實作，不能把各Bot本金及獲利相加。
 
 股票計畫 v1 僅研究一般股票，明示固定費稅、滑價與2R出場假設；ETF等商品維持原有觀察章節，暫不套用一般股票執行模型。歷史訊號漲跌與可成交計畫績效分開；新計畫從首次產製開始累積，不能把舊名單回填為已知的前向成果。
 

@@ -587,6 +587,11 @@
       <!-- Replay Result -->
       <div v-if="replayResult" class="pt-card">
         <h2 class="pt-card-title">回放結果</h2>
+                <p>本結果使用獨立模擬資金，不可與其他 Bot 加總為同一帳戶績效。</p>
+                <p v-if="replayResult.summary?.research_assessment">
+                    研究樣本：{{ replayResult.summary.research_assessment.sample_size }} 筆。
+                    {{ replayResult.summary.research_assessment.reasons.join('；') || '仍須跨盤勢與前向驗證，不能視為獲利保證。' }}
+                </p>
         <div class="pt-stats-grid">
           <div class="pt-stat">
             <div class="pt-stat-label">總交易數</div>

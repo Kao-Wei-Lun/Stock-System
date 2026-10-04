@@ -41,6 +41,7 @@ from paper_trading.simulation_broker import (
     SimulationBroker,
 )
 from paper_trading.paper_account import PaperAccount
+from paper_trading.research import assess_strategy
 from paper_trading.strategy_engine import (
     INDICATOR_STRATEGY_TYPES,
     TMF_KD_MACD_MA_STRATEGY_TYPES,
@@ -353,6 +354,13 @@ class PaperTradingBot:
             "recent_fills": recent_fills,
             "trades": trades,
             "risk_events": risk_events,
+            "capital_mode": "independent_experiment",
+            "cost_model_version": self.cost_model.cost_model_version,
+            "research_assessment": assess_strategy(
+                [t.to_dict() for t in self.account.trades],
+                max_drawdown_pct=self.account.max_drawdown_pct * 100,
+                cost_model_version=self.cost_model.cost_model_version,
+            ),
         }
 
     # ─── Private ──────────────────────────────────────────────

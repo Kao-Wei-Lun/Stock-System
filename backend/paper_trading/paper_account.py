@@ -183,6 +183,7 @@ class PaperAccount:
         # 權益追蹤
         self.peak_equity = starting_equity
         self.current_drawdown_pct = 0.0
+        self.max_drawdown_pct = 0.0
 
         # 持倉
         self.position: Optional[Position] = None
@@ -256,6 +257,7 @@ class PaperAccount:
             self.peak_equity = current_equity
         if self.peak_equity > 0:
             self.current_drawdown_pct = max(0, (self.peak_equity - current_equity) / self.peak_equity)
+            self.max_drawdown_pct = max(self.max_drawdown_pct, self.current_drawdown_pct)
 
         # 冷卻倒數
         if advance_bar and self.cooldown_remaining_bars > 0:
@@ -449,7 +451,7 @@ class PaperAccount:
             "avg_pnl": round(total_pnl / len(self.trades), 2),
             "max_win": round(max((t.net_pnl for t in self.trades), default=0), 2),
             "max_loss": round(min((t.net_pnl for t in self.trades), default=0), 2),
-            "profit_factor": round(gross_profit / gross_loss, 2) if gross_loss > 0 else float("inf"),
+            "profit_factor": round(gross_profit / gross_loss, 2) if gross_loss > 0 else None,
             "total_return_pct": round(total_pnl / self.starting_equity * 100, 2),
-            "max_drawdown_pct": round(self.current_drawdown_pct * 100, 2),
+            "max_drawdown_pct": round(self.max_drawdown_pct * 100, 2),
         }
