@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 import email_delivery
 from report_validation import validate_daily_tw_report_sections
+from report_delivery_state import claim_delivery, mark_sent, content_hash
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +26,8 @@ class DailyTwReportEmailPayload(BaseModel):
     report_date: str = Field(..., min_length=10, max_length=10)
     to: list[str] = Field(..., min_length=1)
     subject: str | None = Field(None, max_length=200)
+    markdown_sha256: str | None = None
+    html_sha256: str | None = None
 
 
 def _split_recipients(value: str) -> list[str]:
@@ -102,7 +105,15 @@ async def send_daily_tw_report_email(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     html_text = html_path.read_text(encoding="utf-8")
+    if ((payload.markdown_sha256 and payload.markdown_sha256 != content_hash(markdown_text)) or
+            (payload.html_sha256 and payload.html_sha256 != content_hash(html_text))):
+        raise HTTPException(status_code=409, detail="報告檔案已變更，拒絕寄送不同版本。")
     subject = payload.subject or f"台股每日盤後 AI 交易策略報告｜{payload.report_date}"
+    try:
+        claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries' / 'backend',
+            report_date=payload.report_date, recipients=recipients, markdown=markdown_text, html=html_text)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
         message, smtp_result = email_delivery.send_email(
             to=",".join(recipients),
@@ -113,6 +124,7 @@ async def send_daily_tw_report_email(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    mark_sent(claim)
     eml_path.parent.mkdir(parents=True, exist_ok=True)
     eml_path.write_bytes(bytes(message))
     return {

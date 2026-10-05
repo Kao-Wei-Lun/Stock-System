@@ -54,7 +54,8 @@ def assemble_source_data(
         if isinstance(item, dict) and item.get("status") is not None
     )
 
-    screener_value = http_json(
+    try:
+        screener_value = http_json(
         f"{base_url}/api/screener/run",
         method="POST",
         json_body={
@@ -65,8 +66,12 @@ def assemble_source_data(
                 "limit": screener_limit,
             }
         },
-        timeout=180,
-    )
+            timeout=180,
+        )
+    except Exception as exc:
+        # Preserve the report schema, but never replace failed screening with
+        # an unrelated scoring formula or describe an empty scan as success.
+        screener_value = {"items": [], "source_error": f"選股來源不可用：{type(exc).__name__}"}
     screener = screener_value if isinstance(screener_value, dict) else {}
     market_context = screener.get("market_context")
     if not isinstance(market_context, dict):

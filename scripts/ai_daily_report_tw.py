@@ -26,6 +26,7 @@ try:
     from daily_report.data_assembly import assemble_source_data
     from daily_report.validation import persist_and_validate_signals
     from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
+    from daily_report.decision import decision_lines, snapshot_id
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
     from scripts.daily_report import classification as report_classification
     from scripts.daily_report import rendering as report_rendering
@@ -33,6 +34,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report.data_assembly import assemble_source_data
     from scripts.daily_report.validation import persist_and_validate_signals
     from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
+    from scripts.daily_report.decision import decision_lines, snapshot_id
 
 
 def _now_tw() -> datetime:
@@ -2195,6 +2197,7 @@ def _build_codex_analysis_context(
         if ticker in graded_by_ticker:
             item = {**item, **graded_by_ticker[ticker]}
         rows = _fetch_recent_daily_rows(base_url, ticker, period="3mo") if ticker else []
+        rows = [row for row in rows if str(row.get("date", ""))[:10] <= report_date]
         daily_rows = _daily_rows_for_ai(rows, history_days=history_days)
         candidates_for_ai.append(_candidate_for_ai(item, validation_by_ticker, daily_rows))
 
@@ -3546,6 +3549,11 @@ def _signal_backtest_summary_lines(title: str, summary: dict, *, error: str | No
     )
     lines.append("")
     lines.append("- 命中率只統計已有後續交易日可驗證的訊號；今日新訊號會先保存，等後續交易日再納入績效。")
+    lines.append("- 本節為訊號收盤後價格觀察，未扣執行成本，不等於可成交交易報酬。")
+    for days, samples in summary.get("horizon_samples", {}).items():
+        lines.append(f"- {days}日：成熟{samples.get('mature', 0)}筆；尚未成熟／缺資料{samples.get('pending', 0)}筆。")
+    if summary.get("omitted_signal_count"):
+        lines.append(f"- 本次查詢預算外訊號{summary['omitted_signal_count']}筆，未納入統計。")
     lines.append("")
     return lines
 
@@ -3561,7 +3569,7 @@ def _latest_row_on_or_before(rows: list[dict], target_date: str) -> tuple[int, d
         row_date = _parse_report_date(row.get("date"))
         if row_date and row_date <= target:
             selected = (index, row)
-    return selected or (len(rows) - 1, rows[-1])
+    return selected
 
 
 def _first_row_on_or_after(rows: list[dict], target_date: str) -> tuple[int, dict] | None:
@@ -3572,7 +3580,7 @@ def _first_row_on_or_after(rows: list[dict], target_date: str) -> tuple[int, dic
         row_date = _parse_report_date(row.get("date"))
         if row_date and row_date >= target:
             return index, row
-    return len(rows) - 1, rows[-1]
+    return None
 
 
 def _ma_from_rows(rows: list[dict], end_index: int, window: int) -> float | None:
@@ -3866,6 +3874,9 @@ def build_report(*, base_url: str, report_date: str) -> str:
         status_counts=status_counts,
     )
     data_pool_incomplete = bool(data_warning_reasons)
+    if source_data.screener.get("source_error"):
+        data_warning_reasons.append(source_data.screener["source_error"])
+        data_pool_incomplete = True
 
     candidates_raw = source_data.screener.get("items") or []
     market_context = source_data.market_context
@@ -4031,6 +4042,11 @@ def build_report(*, base_url: str, report_date: str) -> str:
     )
     codex_context_file: Path | None = None
     codex_context_error: str | None = None
+    codex_context["data_quality"] = {"degraded": data_pool_incomplete, "reasons": data_warning_reasons}
+    try:
+        codex_context["futures_research_health"] = _http_json(f"{base_url}/api/paper-trading/research/health", timeout=5)
+    except Exception:
+        codex_context["futures_research_health"] = {"status": "unavailable", "items": []}
     try:
         plans_path = persist_plans(_report_log_dir(), report_date, codex_context["observation_plans"])
         # Reruns consume the frozen plans, never replace them with hindsight.
@@ -4043,6 +4059,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
         signal_validation.save_daily_signals(_report_log_dir(), report_date, daily_signals,
                                             meta={"source": "ai_daily_report_tw", "base_url": base_url})
         codex_context_file = _report_log_dir() / f"codex_report_context_{report_date}.json"
+        codex_context["snapshot_id"] = snapshot_id(codex_context)
         codex_context_file.write_text(json.dumps(codex_context, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
         codex_context_error = str(exc)
@@ -4069,6 +4086,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
     lines.append(f"# 每日盤後 AI 交易策略報告（台股）｜{report_date}")
     lines.append(f"生成時間（台北）：{dt_tw}")
     lines.append("")
+    lines.extend(decision_lines(codex_context, degraded=data_pool_incomplete or bool(codex_context_error)))
 
     if data_pool_incomplete:
         lines.append("## 0) 資料狀態警示")

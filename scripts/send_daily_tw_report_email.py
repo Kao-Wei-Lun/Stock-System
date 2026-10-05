@@ -42,6 +42,34 @@ from email_delivery import (
     socket_probe as _shared_socket_probe,
 )
 from report_validation import validate_daily_tw_report_sections
+from report_delivery_state import claim_delivery, mark_sent, content_hash
+
+
+def _snapshot_manifest(report_date):
+    return PROJECT_ROOT / 'log' / f'report_snapshot_{report_date}.json'
+
+
+def _freeze_snapshot(report_date, preview):
+    context_path = PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
+    context_text = context_path.read_text(encoding='utf-8')
+    context = json.loads(context_text)
+    if not context.get('snapshot_id'):
+        raise RuntimeError('資料快照未建立，不能交給AI產製正式報告。')
+    _write_text(_context_preview_path(report_date), preview)
+    manifest = {'snapshot_id': context['snapshot_id'], 'context_sha256': content_hash(context_text),
+                'preview_sha256': content_hash(preview), 'report_date': report_date}
+    _write_text(_snapshot_manifest(report_date), json.dumps(manifest, ensure_ascii=False, indent=2))
+
+
+def _verify_snapshot(report_date, analysis):
+    manifest = json.loads(_snapshot_manifest(report_date).read_text(encoding='utf-8'))
+    context_path = PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
+    if content_hash(context_path.read_text(encoding='utf-8')) != manifest['context_sha256']:
+        raise RuntimeError('AI資料快照已變更，請重新產製分析。')
+    if content_hash(_context_preview_path(report_date).read_text(encoding='utf-8')) != manifest['preview_sha256']:
+        raise RuntimeError('預覽報告與資料快照不一致。')
+    if f"<!-- snapshot_id: {manifest['snapshot_id']} -->" not in analysis:
+        raise RuntimeError('AI分析缺少正確snapshot_id，拒絕混用不同資料版本。')
 
 
 def _configure_console_encoding() -> None:
@@ -337,16 +365,20 @@ def _codex_analysis_path(report_date: str) -> Path:
     return PROJECT_ROOT / "log" / f"codex_ai_analysis_{report_date}.md"
 
 
-def _report_from_context_preview(report_date: str) -> tuple[str | None, str | None]:
+def _report_from_context_preview(report_date: str, *, require_snapshot=False) -> tuple[str | None, str | None]:
     """Reuse context-only output for the final automation send step."""
 
     preview_path = _context_preview_path(report_date)
     analysis_path = _codex_analysis_path(report_date)
     if not preview_path.exists() or not analysis_path.exists():
+        if require_snapshot:
+            raise RuntimeError('正式排程報告缺少預覽或AI分析，不可重新抓資料替代。')
         return None, None
 
     preview = preview_path.read_text(encoding="utf-8")
     raw_analysis = analysis_path.read_text(encoding="utf-8").strip()
+    if require_snapshot or _snapshot_manifest(report_date).exists():
+        _verify_snapshot(report_date, raw_analysis)
     analysis, _removed_sections = _sanitize_codex_analysis_text(raw_analysis)
     if not analysis:
         return None, None
@@ -386,6 +418,10 @@ def _send_via_backend_email_api(*, base_url: str, report_date: str, to: str, sub
         "to": _recipient_list(to),
         "subject": subject,
     }
+    for extension, field in (('md', 'markdown_sha256'), ('html', 'html_sha256')):
+        path = PROJECT_ROOT / 'log' / f'ai_daily_tw_report_{report_date}.{extension}'
+        if path.exists():
+            payload[field] = content_hash(path.read_text(encoding='utf-8'))
     if not payload["to"]:
         raise RuntimeError("Missing recipient. Set DAILY_REPORT_EMAIL_TO or pass --to.")
 
@@ -403,7 +439,10 @@ def _send_via_backend_email_api(*, base_url: str, report_date: str, to: str, sub
     try:
         with urlopen(request, timeout=120) as response:
             text = response.read().decode("utf-8")
-            return json.loads(text) if text else {}
+            result = json.loads(text) if text else {}
+            if result.get('status') != 'sent':
+                raise RuntimeError('後端未確認寄送成功。')
+            return result
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Backend email API failed: HTTP {exc.code}: {detail}") from exc
@@ -427,13 +466,14 @@ def main() -> int:
         "--send-mode",
         choices=("auto", "backend", "direct"),
         default=os.environ.get("DAILY_REPORT_SEND_MODE", "auto").strip().lower() or "auto",
-        help="Email delivery mode: auto tries backend API then direct SMTP; backend uses the local API only; direct sends SMTP from this process.",
+        help="auto/backend use the backend API; uncertain failures never trigger another delivery. direct uses SMTP.",
     )
     parser.add_argument(
         "--context-only",
         action="store_true",
         help="Build the report context JSON/preview files and exit without requiring recipients or SMTP",
     )
+    parser.add_argument('--require-snapshot', action='store_true', help='Require matching context, preview and AI snapshot ID')
     parser.add_argument(
         "--wait-for-data-ready",
         dest="wait_for_data_ready",
@@ -490,7 +530,7 @@ def main() -> int:
     report = None
     reuse_note = None
     if not args.context_only:
-        report, reuse_note = _report_from_context_preview(report_date)
+        report, reuse_note = _report_from_context_preview(report_date, require_snapshot=args.require_snapshot)
 
     api = None if report is not None else check_api(args.base)
     if report is not None:
@@ -515,6 +555,7 @@ def main() -> int:
     _write_text(html_path, html_text)
 
     if args.context_only:
+        _freeze_snapshot(report_date, report)
         print(f"Context-only preview written to: {md_path}")
         print(f"HTML preview written to: {html_path}")
         print(f"Codex context should be available at: {PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'}")
@@ -541,6 +582,8 @@ def main() -> int:
         print(f"HTML written to: {html_path}")
         return 0
 
+    delivery_claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries' / 'cli',
+        report_date=report_date, recipients=_recipient_list(to), markdown=report, html=html_text)
     if args.send_mode in {"auto", "backend"}:
         try:
             result = _send_via_backend_email_api(
@@ -549,6 +592,7 @@ def main() -> int:
                 to=to,
                 subject=subject,
             )
+            mark_sent(delivery_claim)
             smtp = result.get("smtp") if isinstance(result, dict) else {}
             print(f"Email sent via backend API to: {to}")
             if isinstance(smtp, dict) and smtp:
@@ -564,9 +608,7 @@ def main() -> int:
                 print(f"EML written to: {eml_value or eml_path}")
             return 0
         except Exception as exc:  # noqa: BLE001
-            if args.send_mode == "backend":
-                raise
-            print(f"Backend email API failed; falling back to direct SMTP: {exc}", file=sys.stderr)
+            raise RuntimeError('後端寄送失敗或結果未明；已保留紀錄，請查核後再處理，避免重複寄送。') from exc
 
     config = _smtp_config()
     message = _build_message(
@@ -592,6 +634,7 @@ def main() -> int:
     if sent_config is None:
         raise RuntimeError(_smtp_failure_message(errors))
 
+    mark_sent(delivery_claim)
     print(f"Email sent to: {to}")
     print(
         "SMTP used: "

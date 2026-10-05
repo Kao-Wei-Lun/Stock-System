@@ -132,6 +132,10 @@ def build_message(*, sender: str, to: str, subject: str, plain_text: str, html_t
     return msg
 
 
+class DeliveryUncertainError(RuntimeError):
+    """SMTP DATA may have been accepted; retry could duplicate delivery."""
+
+
 def send_with_smtp(message: EmailMessage, config: dict[str, object]) -> None:
     host = str(config["host"])
     port = int(config["port"])
@@ -141,13 +145,22 @@ def send_with_smtp(message: EmailMessage, config: dict[str, object]) -> None:
     use_starttls = bool(config.get("starttls")) and not use_ssl
 
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    with smtp_cls(host, port, timeout=60) as smtp:
-        smtp.ehlo()
-        if use_starttls:
-            smtp.starttls()
+    handoff_started = False
+    try:
+        with smtp_cls(host, port, timeout=60) as smtp:
             smtp.ehlo()
-        smtp.login(username, password)
-        smtp.send_message(message)
+            if use_starttls:
+                smtp.starttls()
+                smtp.ehlo()
+            smtp.login(username, password)
+            handoff_started = True
+            refused = smtp.send_message(message)
+            if refused:
+                raise DeliveryUncertainError('部分收件人可能已收到郵件，請查核後處理，禁止自動重送。')
+    except (OSError, smtplib.SMTPException) as exc:
+        if handoff_started:
+            raise DeliveryUncertainError('SMTP寄送結果未明，請先查核伺服器紀錄，禁止自動重送。') from exc
+        raise
 
 
 def send_prebuilt_message(message: EmailMessage, config: dict[str, object] | None = None) -> SmtpSendResult:

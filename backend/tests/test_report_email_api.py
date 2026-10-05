@@ -92,6 +92,12 @@ def test_daily_tw_report_email_endpoint_sends_existing_report(tmp_path, monkeypa
     assert "觀察清單，不是買賣建議" in captured["plain_text"]
     assert "border:1px solid" in captured["html_text"]
     assert (log_dir / "ai_daily_tw_report_2026-05-18.eml").exists()
+    repeated = _client().post('/api/reports/daily-tw/email', headers={'X-Report-Email-Token': 'secret'},
+        json={'report_date': '2026-05-18', 'to': ['beta@example.com', 'alpha@example.com']})
+    assert repeated.status_code == 409
+    stale = _client().post('/api/reports/daily-tw/email', headers={'X-Report-Email-Token': 'secret'},
+        json={'report_date': '2026-05-18', 'to': ['alpha@example.com'], 'markdown_sha256': 'wrong'})
+    assert stale.status_code == 409
 
 
 def test_daily_tw_report_email_endpoint_rejects_unallowed_recipient(tmp_path, monkeypatch):
