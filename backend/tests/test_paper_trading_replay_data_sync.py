@@ -42,6 +42,11 @@ def test_paper_replay_auto_syncs_missing_futopt_minute_bars(client, monkeypatch)
     async def fake_save_contract_resolution(_data):
         return 1
 
+    async def fake_get_replay_contract_rows(symbol, start_date, end_date):
+        contract = "TXFE6" if symbol == "TXF" else "TMFE6"
+        return [{**row, "contract_symbol": contract, "expiry_date": "2026-05-20"}
+                for row in storage.get((contract, "1m"), [])]
+
     async def fake_fetch_intraday_ohlc(symbol, *, period="1d", interval="1m"):
         fetch_calls.append({"symbol": symbol, "period": period, "interval": interval})
         resolved = "TXFE6" if symbol == "TXF" else "TMFE6"
@@ -77,6 +82,7 @@ def test_paper_replay_auto_syncs_missing_futopt_minute_bars(client, monkeypatch)
 
     monkeypatch.setattr(main.paper_trading.db, "get_paper_trading_account", fake_get_paper_trading_account)
     monkeypatch.setattr(main.paper_trading.db, "get_ohlcv_range", fake_get_ohlcv_range)
+    monkeypatch.setattr(main.paper_trading.db, "get_replay_contract_rows", fake_get_replay_contract_rows)
     monkeypatch.setattr(main.paper_trading.db, "upsert_ohlcv_batch", fake_upsert_ohlcv_batch)
     monkeypatch.setattr(main.paper_trading.db, "save_paper_trading_contract_resolution", fake_save_contract_resolution)
     monkeypatch.setattr(main.paper_trading.db, "save_paper_trading_replay_run", fake_save_replay_run)
@@ -105,6 +111,7 @@ def test_paper_replay_auto_syncs_missing_futopt_minute_bars(client, monkeypatch)
     assert response.status_code == 200
     payload = response.json()
     assert payload["result"]["bar_count"] == 40
+    assert payload["result"]["execution_quality"]["valid_for_research"] is True
     assert payload["run"]["starting_equity"] == 250000
     assert fetch_calls == [
         {"symbol": "TMF", "period": "1d", "interval": "1m"},

@@ -130,6 +130,7 @@ def ranked(rows: list[dict], minimum_trades: int = 0) -> list[dict]:
     # Rank net winning trades, including losses/zero trades in the denominator.
     # Profitability is intentionally NOT an eligibility rule for the hit-rate table.
     eligible = [r for r in rows if r["assessment"]["sample_size"] >= minimum_trades
+                and (not minimum_trades or r["assessment"].get("status") != "execution_unverified")
                 and r["assessment"]["win_rate_pct"] is not None]
     return sorted(eligible, key=lambda r: (
         -r["assessment"]["win_rate_pct"], -r["assessment"]["sample_size"],
@@ -139,7 +140,7 @@ def ranked(rows: list[dict], minimum_trades: int = 0) -> list[dict]:
 def balanced_eligible(row: dict) -> bool:
     a = row["assessment"]
     # No losing trades is not an infinite, reliable profit factor.
-    return (a["expectancy_net"] is not None and a["expectancy_net"] > 0
+    return (a.get("status") != "execution_unverified" and a["expectancy_net"] is not None and a["expectancy_net"] > 0
             and a["profit_factor"] is not None and a["profit_factor"] >= 1.1
             and a["max_drawdown_pct"] < 6)
 
@@ -153,7 +154,8 @@ def select_candidates(training: list[dict], validation: list[dict], policy: Sear
         raise ValueError("Selection must contain exactly the frozen training shortlist")
     train_by_id = {r["candidate_id"]: r for r in shortlist}
     eligible = [r for r in ranked(validation, policy.validation_min_trades)
-                if train_by_id[r["candidate_id"]]["assessment"]["sample_size"] >= policy.train_min_trades]
+                if train_by_id[r["candidate_id"]]["assessment"]["sample_size"] >= policy.train_min_trades
+                and train_by_id[r["candidate_id"]]["assessment"].get("status") != "execution_unverified"]
     balanced = [r for r in eligible if balanced_eligible(r) and balanced_eligible(train_by_id[r["candidate_id"]])]
     return {"policy_version": policy.version, "shortlist": sorted(ids),
             "highest_winrate_id": eligible[0]["candidate_id"] if eligible else None,

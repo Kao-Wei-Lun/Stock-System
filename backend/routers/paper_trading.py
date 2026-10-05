@@ -930,6 +930,11 @@ async def run_paper_trading_replay(payload: PaperTradingReplayPayload):
 
     tmf_bar_dicts = [_to_bar_dict(r) for r in tmf_bars]
     tx_bar_dicts = [_to_bar_dict(r) for r in tx_bars]
+    from paper_trading.replay_data import annotate_contracts
+    tmf_bar_dicts = annotate_contracts(tmf_bar_dicts, await db.get_replay_contract_rows(
+        product_symbol, payload.start_date, replay_end_bound))
+    tx_bar_dicts = annotate_contracts(tx_bar_dicts, await db.get_replay_contract_rows(
+        direction_symbol, payload.start_date, replay_end_bound))
 
     # 建立回放引擎
     risk_config = RiskConfig.from_dict(account.get("risk_config", {}) or {})

@@ -15,8 +15,9 @@ def _bar(ts: datetime, close: float, *, open_: float | None = None, high: float 
     return {
         "time": ts.isoformat(),
         "open": open_price,
-        "high": close + 0.2 if high is None else high,
-        "low": close - 0.2 if low is None else low,
+        # Synthetic wicks must include the open as well as the close.
+        "high": max(open_price, close + 0.2 if high is None else high),
+        "low": min(open_price, close - 0.2 if low is None else low),
         "close": close,
         "volume": 100,
     }

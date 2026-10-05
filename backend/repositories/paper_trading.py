@@ -13,6 +13,14 @@ from typing import Any, Dict, List, Optional
 class PaperTradingMixin:
     """Paper Trading 資料庫操作 mixin，混入 Database 類別"""
 
+    async def get_replay_contract_rows(self, symbol: str, start_date: str, end_date: str) -> list[dict]:
+        """Read exact dated-contract bars with an unambiguous stored expiry."""
+        from paper_trading.replay_data import CONTRACT_ROWS_SQL
+        prefix = str(symbol).upper()[:3]
+        if prefix not in ("TMF", "TXF", "MXF", "MTX"):
+            return []
+        return await self._fetchall(CONTRACT_ROWS_SQL, (prefix + "%", start_date, end_date))
+
     # ─── Accounts ─────────────────────────────────────────────
 
     async def create_paper_trading_account(self, data: dict, owner_id: int = 1) -> dict:

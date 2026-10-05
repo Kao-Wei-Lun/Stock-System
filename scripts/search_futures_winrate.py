@@ -55,8 +55,7 @@ def evaluate_one(segment, candidate, scenario):
     replay = ReplayEngine(research_risk(), config, cost, TMF_SPEC).run(*_SEGMENTS[segment])
     if replay.error:
         raise ValueError(replay.error)
-    assessment = assess_strategy(replay.trades, max_drawdown_pct=replay.summary.get("max_drawdown_pct", 0),
-                                 cost_model_version=cost.cost_model_version)
+    assessment = replay.summary["research_assessment"]
     average_win, average_loss = assessment["average_win"], assessment["average_loss"]
     return {**candidate, "segment": segment, "scenario": scenario,
             "summary": replay.summary, "assessment": assessment,

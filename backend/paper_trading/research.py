@@ -112,8 +112,7 @@ def evaluate_chronological(tx_bars, product_bars, *, risk_config, strategy_confi
                 raise ValueError(replay.error)
             result["segments"][segment][label] = {"summary": replay.summary,
                 "stability": trade_stability_breakdown(replay.trades),
-                "assessment": assess_strategy(replay.trades, max_drawdown_pct=replay.summary.get("max_drawdown_pct", 0),
-                                              cost_model_version=cost.cost_model_version)}
+                "assessment": replay.summary["research_assessment"]}
     return result
 
 

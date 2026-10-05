@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+from paper_trading.replay_data import CONTRACT_ROWS_SQL, annotate_contracts
 
 
 def main():
@@ -29,6 +30,8 @@ def main():
                 cursor.execute('SELECT date,open,high,low,close,volume FROM ohlcv WHERE ticker=%s AND `interval`=%s AND date>=%s AND date<=%s ORDER BY date',
                     (symbol, '1m', str(args.start), str(args.end) + 'T23:59:59.999+08:00'))
                 data[key] = [{'time': str(row['date']), **{k: float(row[k]) for k in ('open','high','low','close','volume')}} for row in cursor.fetchall()]
+                cursor.execute(CONTRACT_ROWS_SQL, (symbol + '%', str(args.start), str(args.end) + 'T23:59:59.999+08:00'))
+                data[key] = annotate_contracts(data[key], cursor.fetchall())
     finally:
         connection.rollback()
         connection.close()

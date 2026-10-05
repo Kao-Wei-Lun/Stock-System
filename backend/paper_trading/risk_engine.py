@@ -83,11 +83,11 @@ def risk_day_key(bar_time: datetime) -> str:
     return (bar_time - timedelta(hours=15)).date().isoformat()
 
 
-def minutes_to_session_close(bar_time: datetime, session: SessionType) -> float:
+def minutes_to_session_close(bar_time: datetime, session: SessionType, *, is_expiry_day: bool = False) -> float:
     """計算距離該時段收盤的分鐘數"""
     t = bar_time.time()
     if session == SessionType.DAY:
-        close = DAY_SESSION_CLOSE
+        close = EXPIRY_DAY_SESSION_CLOSE if is_expiry_day else DAY_SESSION_CLOSE
         return (close.hour * 60 + close.minute) - (t.hour * 60 + t.minute)
     # 夜盤：跨日計算
     if t >= NIGHT_SESSION_OPEN:
@@ -277,14 +277,16 @@ class RiskEngine:
             return RiskCheckResult(False, deny_reasons)
 
         # 2. 接近收盤禁止新倉
-        mins_to_close = minutes_to_session_close(bar_time, session)
+        mins_to_close = minutes_to_session_close(bar_time, session, is_expiry_day=is_expiry_day)
         if mins_to_close <= self.config.no_new_position_before_close_minutes:
             deny_reasons.append(RiskDenyReason.NEAR_CLOSE)
 
         # 3. 結算日規則
         if is_expiry_day and self.config.no_open_on_expiry_day:
             deny_reasons.append(RiskDenyReason.NEAR_EXPIRY)
-        if days_to_expiry is not None and days_to_expiry <= self.config.no_open_days_before_expiry:
+        if days_to_expiry is not None and 0 < days_to_expiry <= self.config.no_open_days_before_expiry:
+            deny_reasons.append(RiskDenyReason.NEAR_EXPIRY)
+        if days_to_expiry is not None and days_to_expiry < 0:
             deny_reasons.append(RiskDenyReason.NEAR_EXPIRY)
 
         # 4. 冷卻中
@@ -393,14 +395,16 @@ class RiskEngine:
         self,
         bar_time: datetime,
         session: SessionType,
+        *,
+        is_expiry_day: bool = False,
     ) -> bool:
         """
         檢查是否到了必須強制平倉的時間。
         僅在 holding_policy = day_only 時生效。
         """
-        if self.config.holding_policy != HoldingPolicy.DAY_ONLY:
+        if self.config.holding_policy != HoldingPolicy.DAY_ONLY and not is_expiry_day:
             return False
-        mins = minutes_to_session_close(bar_time, session)
+        mins = minutes_to_session_close(bar_time, session, is_expiry_day=is_expiry_day)
         return mins <= self.config.flatten_before_close_minutes
 
     def check_daily_loss_limit(self, account: AccountState) -> bool:

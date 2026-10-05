@@ -11,7 +11,9 @@ QuantVision Pro — Paper Trading Replay Engine
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import math
+from collections import Counter
+from datetime import datetime, date
 from typing import Optional
 
 from paper_trading.cost_model import (
@@ -65,6 +67,7 @@ class ReplayResult:
         self.account_final: dict = {}
         self.bar_count: int = 0
         self.error: Optional[str] = None
+        self.execution_quality: dict = {}
 
     def to_dict(self) -> dict:
         return {
@@ -77,6 +80,7 @@ class ReplayResult:
             "account_final": self.account_final,
             "bar_count": self.bar_count,
             "error": self.error,
+            "execution_quality": self.execution_quality,
         }
 
 
@@ -127,6 +131,29 @@ class ReplayEngine:
             result.error = "No TMF bar data provided"
             return result
 
+        # Validate chronology before replay. Silently skipping malformed bars can
+        # move orders across a close or a roll and manufacture execution prices.
+        for label, rows in (("product", tmf_bars), ("direction", tx_bars)):
+            previous = None
+            for row in rows:
+                parsed = self._parse_bar(row, label)
+                if parsed is None or (previous is not None and parsed.time <= previous):
+                    result.error = f"Invalid or non-increasing {label} minute bars"
+                    return result
+                previous = parsed.time
+                try:
+                    if row.get("expiry_date"):
+                        date.fromisoformat(str(row["expiry_date"])[:10])
+                except ValueError:
+                    result.error = "Invalid contract expiry date"
+                    return result
+        quality = result.execution_quality = {
+            "policy_version": "contract-aware-replay-v1", "complete": True,
+            "unverified_product_bars": sum(not (b.get("contract_symbol") and b.get("expiry_date")) for b in tmf_bars),
+            "unverified_direction_bars": sum(not (b.get("contract_symbol") and b.get("expiry_date")) for b in tx_bars),
+            "gaps_with_position": 0, "cancelled_boundary_orders": 0, "contract_resets": 0,
+        }
+
         # 初始化元件
         account = PaperAccount(
             starting_equity=self.risk_config.starting_equity,
@@ -136,20 +163,12 @@ class ReplayEngine:
         )
         risk = RiskEngine(self.risk_config, self.cost_model, self.product)
         broker = SimulationBroker(self.cost_model, self.product)
-        if self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
-            from paper_trading.regime_pullback_strategy import RegimePullbackStrategyEngine
-            strategy = RegimePullbackStrategyEngine(self.strategy_config, self.cost_model, self.product)
-        elif self.strategy_config.strategy_type == "v2":
-            from paper_trading.strategy_v2 import StrategyEngineV2
-            strategy = StrategyEngineV2(self.strategy_config)
-        elif self.strategy_config.strategy_type in TMF_KD_MACD_MA_STRATEGY_TYPES:
-            from paper_trading.tmf_kd_macd_ma_strategy import TmfKdMacdMaStrategyEngine
-            strategy = TmfKdMacdMaStrategyEngine(self.strategy_config)
-        elif self.strategy_config.strategy_type in INDICATOR_STRATEGY_TYPES:
-            from paper_trading.indicator_combo_strategy import IndicatorComboStrategyEngine
-            strategy = IndicatorComboStrategyEngine(self.strategy_config, self.cost_model, self.product)
-        else:
-            strategy = StrategyEngine(self.strategy_config)
+        strategy = self._make_strategy()
+        prior_filter_counts = Counter()
+
+        def reset_strategy():
+            prior_filter_counts.update(getattr(strategy, "filter_counts", {}))
+            return self._make_strategy()
 
         # 建立 TX bar 索引（用時間戳對齊）
         tx_bar_map = self._build_bar_map(tx_bars)
@@ -158,6 +177,9 @@ class ReplayEngine:
         current_date: Optional[str] = None
         current_session_key: Optional[str] = None
         bar_count = 0
+        last_bar = None
+        last_contract = None
+        last_tx_contract = None
 
         for raw_bar in tmf_bars:
             tmf_bar = self._parse_bar(raw_bar, "TMF")
@@ -169,6 +191,58 @@ class ReplayEngine:
             if session is None:
                 continue
 
+            contract = raw_bar.get("contract_symbol")
+            expiry = date.fromisoformat(str(raw_bar["expiry_date"])[:10]) if raw_bar.get("expiry_date") else None
+            is_expiry = expiry == tmf_bar.time.date()
+            days_to_expiry = (expiry - tmf_bar.time.date()).days if expiry else None
+            session_key = trading_session_key(tmf_bar.time, session)
+            session_changed = current_session_key is not None and session_key != current_session_key
+            contract_changed = last_bar is not None and contract != last_contract
+            gap = last_bar is not None and not session_changed and (tmf_bar.time - last_bar.time).total_seconds() > 60
+            if session_changed or contract_changed or gap:
+                cancelled = broker.cancel_pending_orders()
+                quality["cancelled_boundary_orders"] += len(cancelled)
+                if cancelled:
+                    risk.record_risk_event("boundary_orders_cancelled", {"bar_time": tmf_bar.time.isoformat(), "count": len(cancelled)})
+                if account.position and (contract_changed or (session_changed and self.risk_config.holding_policy == HoldingPolicy.DAY_ONLY)):
+                    # Do not mark to the next contract, or retrospectively fill on
+                    # the last old bar. The missing execution cannot be verified.
+                    result.error = "Unresolved position at contract/session boundary; missing close data. Replay stopped without synthetic fill."
+                    quality["complete"] = False
+                    break
+                if gap and account.position:
+                    quality["gaps_with_position"] += 1
+                    risk.record_risk_event("execution_gap_with_position", {"bar_time": tmf_bar.time.isoformat(), "previous_time": last_bar.time.isoformat()})
+                # Keep the existing stop/ATR state across a gap while holding.
+                # Its unobserved execution is flagged, never reconstructed.
+                if contract_changed or (gap and not account.position):
+                    strategy = reset_strategy()
+                    if contract_changed:
+                        quality["contract_resets"] += 1
+
+            if raw_bar.get("contract_metadata_status") in ("unmatched", "ambiguous"):
+                broker.cancel_pending_orders()
+                if account.position:
+                    result.error = "Contract identity missing while a position is open; replay stopped."
+                    quality["complete"] = False
+                    break
+                # New enriched data must not silently fall back to alias execution.
+                strategy = reset_strategy()
+                last_bar, last_contract, current_session_key = tmf_bar, contract, session_key
+                continue
+            after_expiry_close = is_expiry and (
+                (session == SessionType.NIGHT and tmf_bar.time.hour >= 15)
+                or (session == SessionType.DAY and tmf_bar.time.hour * 60 + tmf_bar.time.minute >= 810)
+            )
+            expired = days_to_expiry is not None and (days_to_expiry < 0 or after_expiry_close)
+            if expired:
+                broker.cancel_pending_orders()
+                if account.position:
+                    result.error = "Expired contract position has no verified pre-expiry close; replay stopped."
+                    quality["complete"] = False
+                    break
+                continue
+
             bar_count += 1
 
             # 新的日曆日只重置帳戶單日統計，不重置策略狀態。
@@ -177,7 +251,6 @@ class ReplayEngine:
                 current_date = bar_date
                 account.reset_daily()
 
-            session_key = trading_session_key(tmf_bar.time, session)
             if session_key != current_session_key:
                 current_session_key = session_key
                 strategy.reset_session()
@@ -185,10 +258,32 @@ class ReplayEngine:
             # 同步 TX bar
             tx_key = tmf_bar.time.strftime("%Y-%m-%d %H:%M")
             tx_raw = tx_bar_map.get(tx_key)
-            if tx_raw:
+            direction_verified = not tx_raw or tx_raw.get("contract_metadata_status") not in ("unmatched", "ambiguous")
+            if not direction_verified:
+                broker.cancel_pending_orders()
+                if not account.position:
+                    strategy = reset_strategy()
+            if tx_raw and direction_verified:
                 tx_bar = self._parse_bar(tx_raw, "TXF")
                 if tx_bar:
+                    tx_contract = tx_raw.get("contract_symbol")
+                    if last_tx_contract is not None and tx_contract != last_tx_contract:
+                        broker.cancel_pending_orders()
+                        if account.position:
+                            result.error = "Direction contract rolled while a position was open; replay stopped."
+                            quality["complete"] = False
+                            break
+                        strategy = reset_strategy()
+                        quality["contract_resets"] += 1
+                    last_tx_contract = tx_contract
                     strategy.update_tx_bar(tx_bar)
+
+            last_bar, last_contract = tmf_bar, contract
+            # Pending orders must pass the current bar's session/expiry rules,
+            # before any fill. A close signal is not a license to open after close.
+            if risk.check_must_flatten(tmf_bar.time, session, is_expiry_day=is_expiry) or not account.position and not risk.check_can_open(
+                    account.get_account_state(), tmf_bar.time, is_expiry_day=is_expiry, days_to_expiry=days_to_expiry).allowed:
+                broker.cancel_pending_orders()
 
             # 1. 用當前 bar 撮合待成交委託
             fills = broker.process_bar(tmf_bar)
@@ -210,7 +305,7 @@ class ReplayEngine:
             account.on_bar(tmf_bar.close, tmf_bar.time)
 
             # 3. 檢查是否需要強制平倉（收盤前 / 風控）
-            if account.position and risk.check_must_flatten(tmf_bar.time, session):
+            if account.position and risk.check_must_flatten(tmf_bar.time, session, is_expiry_day=is_expiry):
                 close_side = OrderSide.SELL if account.position.is_long else OrderSide.BUY
                 fill = broker.force_flatten_fill(
                     tmf_bar.symbol or "TMF",
@@ -234,6 +329,7 @@ class ReplayEngine:
                     "bar_time": tmf_bar.time.isoformat(),
                     "session": session.value,
                 })
+                broker.cancel_pending_orders()
                 continue  # 已平倉，跳過策略判斷
 
             # 4. 檢查單日虧損 / 回撤限制 → 強制平倉
@@ -264,6 +360,7 @@ class ReplayEngine:
                         "bar_time": tmf_bar.time.isoformat(),
                         "equity": acct_state.equity,
                     })
+                    broker.cancel_pending_orders()
                     continue
 
             # 5. 策略判斷
@@ -298,8 +395,8 @@ class ReplayEngine:
                 # 進場
                 elif signal.action in (SignalAction.BUY, SignalAction.SELL):
                     acct_state = account.get_account_state()
-                    risk_check = risk.check_can_open(acct_state, tmf_bar.time)
-                    if risk_check.allowed:
+                    risk_check = risk.check_can_open(acct_state, tmf_bar.time, is_expiry_day=is_expiry, days_to_expiry=days_to_expiry)
+                    if risk_check.allowed and direction_verified:
                         profile = self.strategy_config.get_profile(tmf_bar.time, session)
                         distance_getter = getattr(strategy, "get_effective_stop_distances", None)
                         if callable(distance_getter):
@@ -357,47 +454,59 @@ class ReplayEngine:
                 account.take_equity_snapshot(tmf_bar.time, tmf_bar.close)
 
         # 最終：若仍有持倉則平倉（day_only）
-        if account.position and self.risk_config.holding_policy == HoldingPolicy.DAY_ONLY:
-            if tmf_bars:
-                last_raw = tmf_bars[-1]
-                last_bar = self._parse_bar(last_raw, "TMF")
-                if last_bar:
-                    close_side = OrderSide.SELL if account.position.is_long else OrderSide.BUY
-                    fill = broker.force_flatten_fill(
-                        "TMF", close_side, account.position.qty, last_bar,
-                        reason=FillReason.SESSION_CLOSE,
-                    )
-                    trade = account.on_fill(fill)
-                    result.fills.append(fill.to_dict())
-                    if trade:
-                        result.trades.append(trade.to_dict())
-                    if account.position:
-                        reducer = getattr(strategy, "on_position_reduced", None)
-                        if callable(reducer):
-                            reducer()
-                    else:
-                        strategy.clear_position_info()
+        if not result.error and account.position and self.risk_config.holding_policy == HoldingPolicy.DAY_ONLY:
+            if last_bar:
+                close_side = OrderSide.SELL if account.position.is_long else OrderSide.BUY
+                fill = broker.force_flatten_fill(
+                    last_bar.symbol, close_side, account.position.qty, last_bar,
+                    reason=FillReason.SESSION_CLOSE,
+                    session=determine_session(last_bar.time),
+                )
+                trade = account.on_fill(fill)
+                result.fills.append(fill.to_dict())
+                if trade:
+                    result.trades.append(trade.to_dict())
+                strategy.clear_position_info()
 
         # 最終權益快照
-        if tmf_bars:
-            last_raw = tmf_bars[-1]
-            last_bar = self._parse_bar(last_raw, "TMF")
-            if last_bar:
-                account.take_equity_snapshot(last_bar.time, last_bar.close)
+        if last_bar:
+            account.take_equity_snapshot(last_bar.time, last_bar.close)
 
         # 組裝結果
         result.equity_curve = [s.to_dict() for s in account.equity_snapshots]
         result.risk_events = risk.get_risk_events()
         result.summary = account.get_summary()
-        result.summary['entry_filter_counts'] = dict(getattr(strategy, 'filter_counts', {}))
+        prior_filter_counts.update(getattr(strategy, 'filter_counts', {}))
+        result.summary['entry_filter_counts'] = dict(prior_filter_counts)
         result.summary["research_assessment"] = assess_strategy(
             result.trades, max_drawdown_pct=account.max_drawdown_pct * 100,
             cost_model_version=self.cost_model.cost_model_version,
         )
+        quality["valid_for_research"] = bool(quality["complete"] and not quality["unverified_product_bars"]
+            and not quality["unverified_direction_bars"] and not quality["gaps_with_position"] and tx_bars)
+        result.summary["execution_quality"] = quality
+        if not quality["valid_for_research"]:
+            result.summary["research_assessment"]["status"] = "execution_unverified"
+            result.summary["research_assessment"]["reasons"].append("契約／到期資料或缺棒執行未通過驗證，不得視為可交易績效")
         result.account_final = account.to_dict()
         result.bar_count = bar_count
 
         return result
+
+    def _make_strategy(self):
+        if self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
+            from paper_trading.regime_pullback_strategy import RegimePullbackStrategyEngine
+            return RegimePullbackStrategyEngine(self.strategy_config, self.cost_model, self.product)
+        if self.strategy_config.strategy_type == "v2":
+            from paper_trading.strategy_v2 import StrategyEngineV2
+            return StrategyEngineV2(self.strategy_config)
+        if self.strategy_config.strategy_type in TMF_KD_MACD_MA_STRATEGY_TYPES:
+            from paper_trading.tmf_kd_macd_ma_strategy import TmfKdMacdMaStrategyEngine
+            return TmfKdMacdMaStrategyEngine(self.strategy_config)
+        if self.strategy_config.strategy_type in INDICATOR_STRATEGY_TYPES:
+            from paper_trading.indicator_combo_strategy import IndicatorComboStrategyEngine
+            return IndicatorComboStrategyEngine(self.strategy_config, self.cost_model, self.product)
+        return StrategyEngine(self.strategy_config)
 
     @staticmethod
     def _build_bar_map(bars: list[dict]) -> dict[str, dict]:
@@ -433,6 +542,12 @@ class ReplayEngine:
             return None
 
         try:
+            prices = [float(raw.get(k, 0)) for k in ("open", "high", "low", "close")]
+            o, h, l, c = prices
+            if not all(math.isfinite(v) and v > 0 for v in prices) or not l <= min(o, c) <= max(o, c) <= h:
+                return None
+            if not math.isfinite(float(raw.get("volume", 0))) or float(raw.get("volume", 0)) < 0:
+                return None
             return Bar(
                 time=dt,
                 open=float(raw.get("open", 0)),
@@ -440,7 +555,7 @@ class ReplayEngine:
                 low=float(raw.get("low", 0)),
                 close=float(raw.get("close", 0)),
                 volume=int(raw.get("volume", 0)),
-                symbol=symbol,
+                symbol=str(raw.get("contract_symbol") or symbol),
             )
         except (TypeError, ValueError):
             return None

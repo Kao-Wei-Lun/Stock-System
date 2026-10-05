@@ -58,7 +58,8 @@ def test_research_runs_frozen_splits_with_cost_stress(monkeypatch):
             self.cost = cost
         def run(self, tx, bars):
             calls.append((bars, self.cost.slippage_ticks_day))
-            return SimpleNamespace(error=None, summary={}, trades=[])
+            return SimpleNamespace(error=None, summary={"research_assessment": {
+                "status": "execution_unverified"}}, trades=[])
     monkeypatch.setattr('paper_trading.replay_engine.ReplayEngine', FakeReplay)
     bars = [{'time': (date(2026, 1, 1) + timedelta(days=i)).isoformat()} for i in range(100)]
     result = evaluate_chronological(bars, bars, risk_config=RiskConfig(),
@@ -67,7 +68,7 @@ def test_research_runs_frozen_splits_with_cost_stress(monkeypatch):
     assert calls[1][1] == calls[0][1] * 2
     assert calls[0][0][-1]['time'] < calls[2][0][0]['time']
     assert calls[2][0][-1]['time'] < calls[4][0][0]['time']
-    assert result['segments']['holdout']['base']['assessment']['status'] == 'insufficient_evidence'
+    assert result['segments']['holdout']['base']['assessment']['status'] == 'execution_unverified'
 
 
 @pytest.mark.parametrize('bars', [[{'time': 'bad'}], [{'time': '2026-01-02'}, {'time': '2026-01-01'}]])
