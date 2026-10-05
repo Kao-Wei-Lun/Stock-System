@@ -1,0 +1,167 @@
+"""Deterministic stock watch-plan monitoring. A trigger is never a fill."""
+from collections import Counter
+from datetime import datetime, time, timedelta
+import hashlib
+import json
+import math
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo('Asia/Taipei')
+VERSION = 'stock-intraday-observation-v1'
+LABELS = {'pending_trigger': '等待觸發', 'triggered': '條件已觸發', 'invalidated': '已失效',
+          'too_extended': '超過追價上限', 'expired': '計畫到期', 'ambiguous': '同棒順序不明',
+          'data_unavailable': '分鐘資料不足', 'not_eligible': '不適用'}
+
+
+def timestamp(value):
+    dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    return dt.replace(tzinfo=TZ) if dt.tzinfo is None else dt.astimezone(TZ)
+
+
+def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
+    now = timestamp(now)
+    result = {**plan, 'tracking_version': VERSION, 'watchlist_only': True,
+              'execution_status': 'pending_trigger', 'events': [], 'as_of': now.isoformat(),
+              'quality': 'unavailable', 'reasons': [], 'last_bar_time': None,
+              'same_time_volume_ratio': None, 'portfolio_risk': None,
+              'notice': '價格條件觸發不等於成交；缺少相同時段歷史量與個人持倉時不推估。'}
+    if not plan.get('plan_id') or plan.get('signal_date', '') >= now.date().isoformat():
+        result.update(execution_status='not_eligible', reasons=['只追蹤先前已凍結的一般股票計畫'])
+        return result
+    trigger, maximum, stop = (float(plan[k]) for k in ('entry_trigger', 'max_entry_price', 'stop_price'))
+    if not all(math.isfinite(v) for v in (trigger, maximum, stop)) or not 0 < stop < trigger <= maximum:
+        raise ValueError('Invalid frozen price plan')
+    parsed = []
+    previous = None
+    for row in rows:
+        dt = timestamp(row.get('time') or row.get('date'))
+        if dt.date().isoformat() <= plan['signal_date'] or dt + timedelta(minutes=1) > now:
+            continue  # Never inspect unfinished candles or signal-day prices.
+        if not time(9) <= dt.time().replace(tzinfo=None) <= time(13, 30):
+            continue
+        prices = [float(row[k]) for k in ('open', 'high', 'low', 'close')]
+        o, h, low, c = prices
+        volume = float(row.get('volume', 0))
+        if (previous and dt <= previous) or dt.second or dt.microsecond or not all(math.isfinite(v) and v > 0 for v in prices) or not low <= min(o, c) <= max(o, c) <= h or not math.isfinite(volume) or volume < 0:
+            result.update(execution_status='data_unavailable', reasons=['分鐘資料時間或 OHLC 無效'])
+            return result
+        previous = dt
+        parsed.append((dt, o, h, low, c, volume))
+    dates = sorted({str(d)[:10] for d in trading_dates if plan['signal_date'] < str(d)[:10] <= now.date().isoformat()} | {b[0].date().isoformat() for b in parsed})
+    expires = int(plan.get('expiry_trading_bars', 3))
+    previous = None
+    gaps = False
+    state = 'pending_trigger'
+
+    def event(status, dt, reason, price):
+        nonlocal state
+        state = status
+        key = f"{VERSION}:{plan['plan_id']}:{status}:{dt.isoformat()}"
+        result['events'].append({'event_id': hashlib.sha256(key.encode()).hexdigest()[:24],
+            'plan_id': plan['plan_id'], 'setup_id': plan.get('setup_id'), 'ticker': plan['ticker'],
+            'status': status, 'label': LABELS[status], 'bar_time': dt.isoformat(),
+            'available_at': (dt + timedelta(minutes=1)).isoformat(), 'reason': reason, 'price': price})
+
+    terminal = {'invalidated', 'too_extended', 'expired', 'ambiguous'}
+    for dt, o, h, low, c, volume in parsed:
+        day = dt.date().isoformat()
+        # Missing trading days or any missing opening/minute bar can conceal a
+        # trigger or invalidation. Do not infer an order of events across it.
+        if previous is None or previous.date() != dt.date():
+            if previous and previous.time().replace(tzinfo=None) < time(13, 29):
+                gaps = True
+            if dt.time().replace(tzinfo=None) != time(9):
+                gaps = True
+            earlier = {d for d in dates if d < day}
+            observed = {b[0].date().isoformat() for b in parsed if b[0] < dt}
+            if earlier - observed:
+                gaps = True
+        elif dt - previous != timedelta(minutes=1):
+            gaps = True
+        previous = dt
+        result['last_bar_time'] = dt.isoformat()
+        if state in terminal:
+            continue
+        if gaps:
+            continue
+        if state == 'pending_trigger' and dates.index(day) >= expires:
+            event('expired', dt, '超過計畫有效交易日', c)
+        elif volume <= 0:
+            gaps = True
+        elif state == 'triggered' and low <= stop:
+            event('invalidated', dt, '觸發後跌破原計畫失效價；不是實際停損成交', c)
+        elif state == 'pending_trigger':
+            if o <= stop:
+                event('invalidated', dt, '開盤已低於失效價', c)
+            elif o > maximum:
+                event('too_extended', dt, '開盤超過追價上限', c)
+            elif low <= stop and h >= trigger:
+                event('ambiguous', dt, '同分鐘同時觸及觸發與失效，無法確認先後', c)
+            elif low <= stop:
+                event('invalidated', dt, '觸發前已失效', c)
+            elif h >= trigger:
+                # Record touch, but only flag actionable observation when the
+                # completed close remains inside the precommitted chase limit.
+                event('too_extended' if c > maximum else 'triggered', dt,
+                      '收棒已超過追價上限' if c > maximum else '已完成分鐘棒觸及計畫觸發價，仍須人工評估', c)
+    today = [b for b in parsed if b[0].date() == now.date()]
+    expected = min(now, datetime.combine(now.date(), time(13, 31), TZ))
+    fresh = bool(today and (expected - (today[-1][0] + timedelta(minutes=1))).total_seconds() <= 180)
+    result['quality'] = 'gap' if gaps else 'current' if fresh else 'stale' if parsed else 'unavailable'
+    if state == 'pending_trigger' and not gaps and fresh and len(dates) >= expires and now.time().replace(tzinfo=None) >= time(13, 31):
+        event('expired', parsed[-1][0], '有效交易日已結束，未觸發', parsed[-1][4])
+    result['execution_status'] = state if state != 'pending_trigger' or result['quality'] == 'current' else 'data_unavailable'
+    result['status_label'] = LABELS[result['execution_status']]
+    if result['quality'] != 'current':
+        result['reasons'].append('分鐘資料缺漏或過期；既有事件只供追蹤，不是目前可執行訊號')
+    result['actionable_observation'] = state == 'triggered' and result['quality'] == 'current'
+    return result
+
+
+def load_frozen_plans(log_dir, now):
+    date_text = timestamp(now).date().isoformat()
+    paths = [p for p in sorted((Path(log_dir) / 'trade_plans').glob('plans_*.json')) if p.stem[6:] < date_text][-5:]
+    plans, seen = [], set()
+    for path in paths:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for plan in data.get('plans', []):
+            key = plan.get('setup_id') or plan.get('plan_id')
+            if plan.get('plan_id') and key not in seen:
+                seen.add(key)
+                plans.append(plan)
+    return plans
+
+
+def read_opportunity_snapshot(log_dir, report_date):
+    path = Path(log_dir) / 'opportunities' / f'opportunities_{report_date}.json'
+    if not path.exists():
+        return {'status': 'unavailable', 'date': report_date, 'items': [], 'events': [], 'notice': '尚無當日盤中追蹤紀錄'}
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None):
+    now = timestamp(now)
+    day = now.date().isoformat()
+    previous = previous if previous is not None else read_opportunity_snapshot(log_dir, day)
+    events = {e['event_id']: e for e in previous.get('events', [])}
+    new = 0
+    for item in items:
+        for event in item['events']:
+            if event['bar_time'][:10] != day:
+                continue
+            if event['event_id'] not in events:
+                events[event['event_id']] = {**event, 'observed_at': now.isoformat(),
+                    'delayed_observation': (now - timestamp(event['available_at'])).total_seconds() > 180}
+                new += 1
+    snapshot = {'version': VERSION, 'status': 'available', 'date': day, 'as_of': now.isoformat(),
+                'items': items, 'events': list(events.values()), 'counts': dict(Counter(i['execution_status'] for i in items)),
+                'omitted_plans': omitted, 'new_events': new, 'watchlist_only': True,
+                'notice': '觀察條件不是成交或獲利保證；未連接真實下單。'}
+    folder = Path(log_dir) / 'opportunities'
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f'opportunities_{day}.json'
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+    temp.replace(path)
+    return snapshot

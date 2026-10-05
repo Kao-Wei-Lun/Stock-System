@@ -28,10 +28,13 @@ from quote_provider import YahooFinanceQuoteProvider
 from screener_engine import ScreenerEngine
 from taiwan_chip_provider import TaiwanChipProvider
 from ws_manager import ConnectionManager
+from opportunity_service import OpportunityService
+from pathlib import Path
 
 _yahoo_fetcher = DataFetcher()
 fubon_manager = FubonSDKManager()
 fetcher = HybridDataFetcher(_yahoo_fetcher, fubon_manager)
+opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log')
 yahoo_quote_provider = YahooFinanceQuoteProvider(_yahoo_fetcher)
 fubon_quote_provider = FubonQuoteProvider(fubon_manager)
 fubon_futopt_provider = FubonFutoptProvider(fubon_manager)

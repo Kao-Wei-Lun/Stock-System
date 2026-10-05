@@ -1,5 +1,6 @@
 <template>
   <div>
+    <OpportunityPanel />
     <div class="alert-summary-card">
       <div class="alert-summary-title">警報中心</div>
       <div class="alert-summary-subtitle">狀態、觸發紀錄與通知均來自本地資料庫</div>
@@ -115,6 +116,7 @@
 </template>
 
 <script setup>
+import OpportunityPanel from './OpportunityPanel.vue';
 defineProps({
   alerts: { type: Array, default: () => [] },
   formatDateTime: { type: Function, required: true },

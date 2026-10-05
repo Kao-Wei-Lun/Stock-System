@@ -1,6 +1,8 @@
 """Alert & notification routes."""
 
 from fastapi import APIRouter, HTTPException, Query
+from datetime import date
+from providers import opportunity_service
 
 from database import DEFAULT_OWNER_ID, db
 from schemas import (
@@ -10,6 +12,12 @@ from schemas import (
 )
 
 router = APIRouter(prefix="/api", tags=["alerts"])
+
+
+@router.get("/opportunities")
+async def get_opportunities(report_date: date | None = None):
+    """Read persisted observation events; GET never refreshes or sends alerts."""
+    return opportunity_service.snapshot(str(report_date) if report_date else None)
 
 
 @router.get("/alerts")

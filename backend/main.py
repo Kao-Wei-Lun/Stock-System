@@ -47,6 +47,7 @@ from macro_regime import build_macro_dashboard_payload
 from paper_trading.margin_sync import sync_all_paper_trading_account_margins
 from providers import (
     alert_engine,
+    opportunity_service,
     fetcher,
     fubon_manager,
     fubon_futopt_provider,
@@ -552,6 +553,7 @@ background_scheduler = BackgroundScheduler(
         sync_tracked_market_data=sync_tracked_market_data,
         fetch_and_store_quote_snapshot=fetch_and_store_quote_snapshot,
         evaluate_active_alerts=alert_engine.evaluate_active_alerts,
+        evaluate_opportunities=opportunity_service.evaluate,
         sync_market_intelligence_snapshot=sync_market_intelligence_snapshot,
         get_subscribed_tickers=ws_manager.get_subscribed_tickers,
         broadcast_to_ticker=ws_manager.broadcast_to_ticker,

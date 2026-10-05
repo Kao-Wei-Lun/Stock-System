@@ -88,6 +88,7 @@ class SchedulerDependencies:
     quote_refresh_service: Any = None
     get_fubon_unhealthy_channels: Callable[[], Any] | None = None
     request_service_restart: Callable[..., Any] | None = None
+    evaluate_opportunities: Any = None
 
 
 def next_fubon_maintenance_window(
@@ -1267,6 +1268,17 @@ class BackgroundScheduler:
             )
         else:
             self._log.info("Futopt candle recorder skipped (FUTOPT_RECORDER_ENABLED=false).")
+
+        if self._deps.evaluate_opportunities is not None:
+            self._create_task(
+                "opportunity-tracker",
+                alert_evaluator_loop(
+                    evaluate_active_alerts=self._deps.evaluate_opportunities,
+                    poll_interval_seconds=60,
+                    startup_delay_seconds=30,
+                    logger=self._log,
+                ),
+            )
 
         if self._settings.alert_evaluator_enabled:
             self._create_task(
