@@ -9,6 +9,7 @@ import pytest
 
 from paper_trading.strategy_engine import StrategyConfig
 from paper_trading.winrate_search import candidate_grid, ranked, run_search, select_candidates
+from paper_trading.winrate_search import HIGH_FREQUENCY_POLICY, frequency_diagnostics
 
 
 def row(cid, rate=60, n=100, expectancy=10, pf=1.2, dd=3):
@@ -120,3 +121,71 @@ def test_results_cannot_overwrite_prior_trials(cli, tmp_path):
     with pytest.raises(FileExistsError):
         cli.save_json(path, {"winner": "b"})
     assert json.loads(path.read_text()) == {"winner": "a"}
+
+
+def test_higher_frequency_grid_is_distinct_and_preserves_risk_controls():
+    grid = candidate_grid(HIGH_FREQUENCY_POLICY)
+    assert len(grid) == len({c["candidate_id"] for c in grid}) == 24
+    assert {c["strategy_config"]["indicator_entry_timeframe_minutes"] for c in grid} == {1, 3}
+    for candidate in grid:
+        config = candidate["strategy_config"]
+        assert StrategyConfig.from_dict(config).to_dict() == config
+        assert config["indicator_shorts_enabled"] and config["indicator_longs_enabled"]
+        assert config["indicator_cooldown_bars"] == 0
+        assert config["indicator_min_hold_bars"] == 1
+        assert config["indicator_atr_stop_mult"] > 0
+        assert config["indicator_atr_target_mult"] in (.5, 1)
+        assert config["indicator_trend_timeframe_minutes"] == 5
+
+
+def test_frequency_gate_does_not_trade_away_required_number_of_opportunities():
+    policy = HIGH_FREQUENCY_POLICY
+    training = [row("too_few", rate=99, n=178), row("enough", rate=55, n=179)]
+    rejected = select_candidates(training, [row("enough", rate=60, n=81)], policy)
+    assert rejected["shortlist"] == ["enough"]
+    assert rejected["highest_winrate_id"] is None
+    accepted = select_candidates(training, [row("enough", rate=60, n=82, expectancy=-10)], policy)
+    assert accepted["highest_winrate_id"] == "enough"
+    assert accepted["balanced_id"] is None
+
+
+def test_frequency_diagnostics_count_quiet_dates_and_separate_gross_from_net():
+    bars = [{"time": f"2026-01-0{day}T10:00:00+08:00"} for day in (1, 1, 2, 3)]
+    trades = [dict(entry_time="2026-01-01T23:59:00+08:00", exit_time="2026-01-02T00:02:00+08:00",
+                   gross_pnl=20, net_pnl=-40, fee_total=60),
+              dict(entry_time="2026-01-01T10:00:00+08:00", exit_time="2026-01-01T10:01:00+08:00",
+                   gross_pnl=100, net_pnl=40, fee_total=60)]
+    result = frequency_diagnostics(trades, bars)
+    assert result["data_calendar_dates"] == 3 and result["active_entry_dates"] == 1
+    assert result["trades_per_data_date"] == pytest.approx(2/3)
+    assert result["gross_win_rate_pct"] == 100 and result["net_win_rate_pct"] == 50
+    assert result["average_holding_minutes"] == 2
+    assert result["fees_and_tax"] == 120
+    assert frequency_diagnostics([], bars)["net_win_rate_pct"] is None
+
+
+def test_frequency_pipeline_freezes_selection_before_last_period():
+    saved = {}
+    def evaluate(segment, candidates, scenario):
+        if segment == "holdout":
+            assert "selection" in saved
+        return [row(c["candidate_id"], n=200 if segment == "train" else 100) for c in candidates]
+    result = run_search(evaluate, lambda name, value: saved.update({name: deepcopy(value)}), HIGH_FREQUENCY_POLICY)
+    assert result["policy_version"] == HIGH_FREQUENCY_POLICY.version
+    assert len(result["training"]) == 24 and len(result["validation"]) == 6
+    assert result["selection"] == saved["selection"]
+
+
+def test_frequency_policy_rejects_different_data_before_creating_output(cli, tmp_path, monkeypatch):
+    import sys
+    bars = [{"time": (date(2026, 1, 1) + timedelta(days=i)).isoformat(),
+             "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1} for i in range(100)]
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps({"tx_bars": bars, "product_bars": bars}))
+    output = tmp_path / "experiment"
+    monkeypatch.setattr(sys, "argv", ["search", str(path), "--policy", "higher-frequency", "--out-dir", str(output)])
+    # pytest capture streams do not have TextIOWrapper.reconfigure.
+    monkeypatch.setattr(sys, "stdout", type("Output", (), {"reconfigure": lambda *a, **kw: None})())
+    with pytest.raises(ValueError, match="preregistered snapshot"):
+        cli.main()
+    assert not output.exists()

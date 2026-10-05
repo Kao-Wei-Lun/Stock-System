@@ -18,7 +18,8 @@ from paper_trading.replay_engine import ReplayEngine
 from paper_trading.research import assess_strategy, chronological_partitions, trade_stability_breakdown
 from paper_trading.risk_engine import RiskConfig
 from paper_trading.strategy_engine import StrategyConfig
-from paper_trading.winrate_search import POLICY_VERSION, candidate_grid, run_search
+from paper_trading.winrate_search import (DEFAULT_POLICY, HIGH_FREQUENCY_POLICY,
+                                        candidate_grid, frequency_diagnostics, run_search)
 
 _SEGMENTS = {}
 
@@ -61,7 +62,8 @@ def evaluate_one(segment, candidate, scenario):
             "summary": replay.summary, "assessment": assessment,
             "payoff_ratio": average_win / abs(average_loss) if average_win is not None and average_loss else None,
             "stability": trade_stability_breakdown(replay.trades), "trades": replay.trades,
-            "bar_count": replay.bar_count, "cost": cost.to_dict()}
+            "bar_count": replay.bar_count, "cost": cost.to_dict(),
+            "frequency": frequency_diagnostics(replay.trades, _SEGMENTS[segment][1])}
 
 
 def main():
@@ -70,19 +72,24 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--workers", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--policy", choices=("original", "higher-frequency"), default="original")
     args = parser.parse_args()
+    policy = HIGH_FREQUENCY_POLICY if args.policy == "higher-frequency" else DEFAULT_POLICY
     raw = args.input.read_bytes()
     data = json.loads(raw)
     quality = validate_data(data)
     partitions = chronological_partitions(data["product_bars"])
     chronological_partitions(data["tx_bars"])
     dataset_hash = hashlib.sha256(raw).hexdigest()
+    if policy.required_dataset_sha256 and dataset_hash != policy.required_dataset_sha256:
+        raise ValueError("Frequency baseline requires the preregistered snapshot; register a new policy for other data")
     sources = sorted((ROOT / "backend" / "paper_trading").glob("*.py")) + [Path(__file__).resolve(),
                 ROOT / "scripts" / "compare_futures_strategy.py"]
-    manifest = {"policy_version": POLICY_VERSION, "registered_at": datetime.now(timezone.utc).isoformat(),
+    manifest = {"policy_version": policy.version, "policy": policy.to_dict(),
+                "registered_at": datetime.now(timezone.utc).isoformat(),
                 "dataset_sha256": dataset_hash, "partitions": partitions, "data_quality": quality,
                 "risk": research_risk().to_dict(), "cost": CostModel().to_dict(), "product": str(TMF_SPEC),
-                "candidates": candidate_grid(), "source_sha256": {
+                "candidates": candidate_grid(policy), "source_sha256": {
                     str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
                 "historical_test_previously_seen": True, "auto_activation": False}
     # Refuse reusing a directory: no overwritten trials, ambiguous resumes or retuning.
@@ -110,7 +117,7 @@ def main():
                       "win_pct": a["win_rate_pct"], "net_pnl": a["total_net_pnl"]}), flush=True)
             return sorted(rows, key=lambda r: r["candidate_id"])
 
-        run_search(phase, lambda name, value: save_json(args.out_dir / f"{name}.json", value))
+        run_search(phase, lambda name, value: save_json(args.out_dir / f"{name}.json", value), policy)
     print(json.dumps({"status": "complete", "directory": str(args.out_dir)}), flush=True)
 
 
