@@ -61,3 +61,9 @@ def test_paper_trading_order_validate_blocks_oversized_order(client):
     assert payload["allowed"] is False
     assert payload["allowed_qty"] == 1
     assert payload["deny_reasons"] == ["order_size_exceeded"]
+
+
+def test_strategy_capability_endpoint_identifies_research_without_activation(client):
+    result = client.get('/api/paper-trading/research/strategies').json()
+    assert 'tmf_regime_pullback_v1' in result['strategy_types']
+    assert result['auto_activation'] is False

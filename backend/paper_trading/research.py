@@ -6,6 +6,25 @@ from dataclasses import replace
 import hashlib
 import json
 import math
+from pathlib import Path
+
+
+def trade_stability_breakdown(trades):
+    """Realized-only diagnostics, not a mark-to-market monthly return series."""
+    groups = {'month': {}, 'side': {}, 'entry_session': {}}
+    streak = longest = 0
+    for trade in trades:
+        pnl = float(trade.get('net_pnl', 0))
+        streak = streak + 1 if pnl < 0 else 0
+        longest = max(longest, streak)
+        entry = datetime.fromisoformat(str(trade['entry_time']))
+        session = 'day' if 8 <= entry.hour < 14 else 'night'
+        for key, label in [('month', str(trade['exit_time'])[:7]), ('side', trade.get('side', 'unknown')), ('entry_session', session)]:
+            item = groups[key].setdefault(label, {'trades': 0, 'net_pnl': 0.0})
+            item['trades'] += 1
+            item['net_pnl'] += pnl
+    return {'realized_groups': groups, 'max_consecutive_losses': longest,
+            'worst_trade': min((float(t['net_pnl']) for t in trades), default=None)}
 
 
 def strategy_family(strategy_type: str) -> str:
@@ -75,6 +94,10 @@ def evaluate_chronological(tx_bars, product_bars, *, risk_config, strategy_confi
     manifest = {"strategy": strategy_config.to_dict(), "risk": risk_config.to_dict(),
                 "cost": cost_model.to_dict(), "product": str(product),
                 "data": product_bars, "direction_data": tx_bars}
+    source_dir = Path(__file__).parent
+    manifest['engine_source_hashes'] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                      for path in sorted(source_dir.glob('*.py'))}
+    result['configuration'] = {key: value for key, value in manifest.items() if key not in ('data', 'direction_data')}
     result["experiment_id"] = hashlib.sha256(json.dumps(manifest, sort_keys=True, default=str).encode()).hexdigest()
     for segment in ("train", "validation", "holdout"):
         days = set(partitions[segment])
@@ -88,6 +111,7 @@ def evaluate_chronological(tx_bars, product_bars, *, risk_config, strategy_confi
             if replay.error:
                 raise ValueError(replay.error)
             result["segments"][segment][label] = {"summary": replay.summary,
+                "stability": trade_stability_breakdown(replay.trades),
                 "assessment": assess_strategy(replay.trades, max_drawdown_pct=replay.summary.get("max_drawdown_pct", 0),
                                               cost_model_version=cost.cost_model_version)}
     return result

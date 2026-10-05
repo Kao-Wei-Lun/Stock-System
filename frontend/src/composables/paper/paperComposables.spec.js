@@ -20,6 +20,17 @@ afterEach(() => {
 });
 
 describe("paper trading composable contracts", () => {
+  it("blocks new research strategies on an old backend", async () => {
+    const { loading, errors } = state();
+    const apiFetch = vi.fn().mockResolvedValue({});
+    const notify = vi.fn();
+    const replays = usePaperReplays({ apiFetch, notify, sectionLoading: loading, sectionErrors: errors });
+    replays.replayStrategyForm.strategy_type = 'tmf_regime_pullback_v1';
+    await replays.runReplay(() => ({ strategy_type: 'tmf_regime_pullback_v1' }));
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(apiFetch).toHaveBeenCalledWith('/research/strategies');
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('後端尚未載入'), 'error');
+  });
   it("aborts owned requests when the dashboard is disposed", async () => {
     vi.stubGlobal("fetch", vi.fn((_url, options) => new Promise((_resolve, reject) => {
       options.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));

@@ -117,7 +117,10 @@ class PaperTradingBot:
         )
         self.risk = RiskEngine(self.risk_config, self.cost_model, self.product)
         self.broker = SimulationBroker(self.cost_model, self.product)
-        if self.strategy_config.strategy_type == "v2":
+        if self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
+            from paper_trading.regime_pullback_strategy import RegimePullbackStrategyEngine
+            self.strategy = RegimePullbackStrategyEngine(self.strategy_config, self.cost_model, self.product)
+        elif self.strategy_config.strategy_type == "v2":
             from paper_trading.strategy_v2 import StrategyEngineV2
             self.strategy = StrategyEngineV2(self.strategy_config)
         elif self.strategy_config.strategy_type in TMF_KD_MACD_MA_STRATEGY_TYPES:

@@ -716,6 +716,13 @@ async def get_strategy_research_health():
     return independent_experiment_summary([bot.get_state() for bot in _active_bots.values()])
 
 
+@router.get("/research/strategies")
+async def get_available_research_strategies():
+    """Capability check prevents new clients silently falling back on old servers."""
+    return {'strategy_types': ['tmf_regime_pullback_v1'], 'cost_model_version': 'v2.0',
+            'mode': 'paper_research', 'auto_activation': False}
+
+
 @router.get("/runtime/autostart")
 async def get_paper_trading_autostart_status():
     return get_paper_trading_bot_autostart_state()

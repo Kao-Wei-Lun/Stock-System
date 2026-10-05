@@ -136,7 +136,10 @@ class ReplayEngine:
         )
         risk = RiskEngine(self.risk_config, self.cost_model, self.product)
         broker = SimulationBroker(self.cost_model, self.product)
-        if self.strategy_config.strategy_type == "v2":
+        if self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
+            from paper_trading.regime_pullback_strategy import RegimePullbackStrategyEngine
+            strategy = RegimePullbackStrategyEngine(self.strategy_config, self.cost_model, self.product)
+        elif self.strategy_config.strategy_type == "v2":
             from paper_trading.strategy_v2 import StrategyEngineV2
             strategy = StrategyEngineV2(self.strategy_config)
         elif self.strategy_config.strategy_type in TMF_KD_MACD_MA_STRATEGY_TYPES:
@@ -386,6 +389,7 @@ class ReplayEngine:
         result.equity_curve = [s.to_dict() for s in account.equity_snapshots]
         result.risk_events = risk.get_risk_events()
         result.summary = account.get_summary()
+        result.summary['entry_filter_counts'] = dict(getattr(strategy, 'filter_counts', {}))
         result.summary["research_assessment"] = assess_strategy(
             result.trades, max_drawdown_pct=account.max_drawdown_pct * 100,
             cost_model_version=self.cost_model.cost_model_version,

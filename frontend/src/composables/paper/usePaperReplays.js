@@ -33,6 +33,12 @@ export function usePaperReplays({ apiFetch, notify, sectionLoading, sectionError
     runningReplay.value = true;
     replayResult.value = null;
     try {
+      if (replayStrategyForm.strategy_type === "tmf_regime_pullback_v1") {
+        const capabilities = await apiFetch("/research/strategies");
+        if (!capabilities.strategy_types?.includes("tmf_regime_pullback_v1")) {
+          throw new Error("後端尚未載入新版研究策略，請完成維護重啟後再回放。");
+        }
+      }
       const data = await apiFetch("/replay/run", {
         method: "POST",
         body: JSON.stringify({

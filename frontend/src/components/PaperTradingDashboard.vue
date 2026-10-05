@@ -544,6 +544,7 @@
           <div class="pt-field">
             <label>回放策略引擎</label>
             <select v-model="replayStrategyForm.strategy_type">
+              <option value="tmf_regime_pullback_v1">研究版：盤勢過濾＋5分拉回再突破（本次回測未通過）</option>
               <option value="tmf_auto_kd_psar_5m">TMF Auto: 5m KD/PSAR momentum</option>
               <option value="tmf_pullback_breakout">TMF C: 1m pullback breakout</option>
               <option value="tmf_psar_flip">TMF PSAR: 3m flip confirmation</option>
@@ -572,11 +573,10 @@
             <input v-model.number="replayStrategyForm.take_profit_points" type="number" />
           </div>
         </div>
-        <FuturesRiskSizerPanel
-          :sizing="riskSizingPreview"
-          :loading="riskSizingLoading"
-          :error="riskSizingError"
-        />
+        <p v-if="replayStrategyForm.strategy_type === 'tmf_regime_pullback_v1'">
+          固定單口、停損1.5倍ATR；沒有當時ATR就不顯示固定口數估計。僅供研究，不能由單次回放判定較穩定。
+        </p>
+        <FuturesRiskSizerPanel v-else :sizing="riskSizingPreview" :loading="riskSizingLoading" :error="riskSizingError" />
         <div class="pt-card-actions">
           <button class="pt-btn pt-btn-primary" :disabled="runningReplay || !replayForm.account_id" @click="runReplay">
             {{ runningReplay ? '回放中...' : '執行回放' }}
@@ -938,6 +938,7 @@ function riskSizingStopLossPoints(form) {
 }
 
 function buildStrategyConfig(form) {
+  if (form.strategy_type === 'tmf_regime_pullback_v1') return { strategy_type: form.strategy_type };
   const stopLossPoints = riskSizingStopLossPoints(form);
   const profile = {
     stop_loss_points: Number(stopLossPoints || 0),
@@ -962,6 +963,7 @@ function strategyVariantLabel(value) {
 
 function strategyTypeLabel(value) {
   return {
+    tmf_regime_pullback_v1: "研究版：盤勢過濾拉回v1",
     v1: "V1 fixed points",
     tmf_auto_kd_psar_5m: "TMF Auto: 5m KD/PSAR momentum",
     tmf_pullback_breakout: "TMF C: 1m pullback breakout",
