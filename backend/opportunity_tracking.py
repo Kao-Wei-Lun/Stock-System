@@ -91,6 +91,8 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
             gaps = True
         elif state == 'triggered' and low <= stop:
             event('invalidated', dt, '觸發後跌破原計畫失效價；不是實際停損成交', c)
+        elif state == 'triggered' and c > maximum:
+            event('too_extended', dt, '觸發後超過追價上限，不再列為可進一步評估的新倉機會', c)
         elif state == 'pending_trigger':
             if o <= stop:
                 event('invalidated', dt, '開盤已低於失效價', c)
@@ -100,7 +102,7 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
                 event('ambiguous', dt, '同分鐘同時觸及觸發與失效，無法確認先後', c)
             elif low <= stop:
                 event('invalidated', dt, '觸發前已失效', c)
-            elif h >= trigger:
+            elif h >= trigger and c >= trigger:
                 # Record touch, but only flag actionable observation when the
                 # completed close remains inside the precommitted chase limit.
                 event('too_extended' if c > maximum else 'triggered', dt,
@@ -130,7 +132,7 @@ def load_frozen_plans(log_dir, now):
             if plan.get('plan_id') and key not in seen:
                 seen.add(key)
                 plans.append(plan)
-    return plans
+    return sorted(plans, key=lambda p: p['signal_date'], reverse=True)
 
 
 def read_opportunity_snapshot(log_dir, report_date):
@@ -147,6 +149,14 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None):
     events = {e['event_id']: e for e in previous.get('events', [])}
     new = 0
     for item in items:
+        current_events = {e['event_id']: e for e in item['events'] if e['bar_time'][:10] == day}
+        # Previously observed events are immutable. If backfilled data changes
+        # their path, expose the revision rather than silently rewriting history.
+        prior_events = [e for e in events.values() if e.get('plan_id') == item.get('plan_id')]
+        if any(e['event_id'] not in current_events or e.get('price') != current_events[e['event_id']].get('price') for e in prior_events):
+            item['quality'] = 'revised'
+            item['actionable_observation'] = False
+            item.setdefault('reasons', []).append('歷史分鐘資料與已保存事件不一致，保留原事件並停止目前判定')
         for event in item['events']:
             if event['bar_time'][:10] != day:
                 continue
@@ -154,10 +164,10 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None):
                 events[event['event_id']] = {**event, 'observed_at': now.isoformat(),
                     'delayed_observation': (now - timestamp(event['available_at'])).total_seconds() > 180}
                 new += 1
-    snapshot = {'version': VERSION, 'status': 'available', 'date': day, 'as_of': now.isoformat(),
+    snapshot = {'version': VERSION, 'status': 'available' if items else 'awaiting_plans', 'date': day, 'as_of': now.isoformat(),
                 'items': items, 'events': list(events.values()), 'counts': dict(Counter(i['execution_status'] for i in items)),
                 'omitted_plans': omitted, 'new_events': new, 'watchlist_only': True,
-                'notice': '觀察條件不是成交或獲利保證；未連接真實下單。'}
+                'notice': '觀察條件不是成交或獲利保證；未連接真實下單。' if items else '尚無盤後凍結計畫；下一次報告產生合格計畫後才開始追蹤。'}
     folder = Path(log_dir) / 'opportunities'
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f'opportunities_{day}.json'

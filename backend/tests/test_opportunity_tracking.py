@@ -70,6 +70,27 @@ def test_missing_opening_bar_cannot_confirm_breakout():
     assert result['quality'] == 'gap' and not result['events']
 
 
+def test_touch_without_close_confirmation_and_post_trigger_chase():
+    rows = bars(); rows[1]['high'] = 101.5
+    assert not evaluate_intraday_plan(plan(), rows, '2026-10-05T09:04:00+08:00')['events']
+    rows[1]['close'] = 101
+    rows[2].update(open=101, high=104, low=100, close=103)
+    result = evaluate_intraday_plan(plan(), rows, '2026-10-05T09:04:00+08:00')
+    assert [e['status'] for e in result['events']] == ['triggered', 'too_extended']
+    assert not result['actionable_observation']
+
+
+def test_revised_history_never_erases_old_events(tmp_path):
+    rows = bars(); rows[1].update(high=101.5, close=101)
+    first = evaluate_intraday_plan(plan(), rows, '2026-10-05T09:04:00+08:00')
+    persist_snapshot(tmp_path, [first], '2026-10-05T09:04:00+08:00')
+    revised = evaluate_intraday_plan(plan(), bars(), '2026-10-05T09:04:00+08:00')
+    result = persist_snapshot(tmp_path, [revised], '2026-10-05T09:05:00+08:00')
+    assert len(result['events']) == 1
+    assert result['items'][0]['quality'] == 'revised'
+    assert not result['items'][0]['actionable_observation']
+
+
 def test_service_uses_existing_bars_on_provider_failure(tmp_path):
     folder = tmp_path / 'trade_plans'; folder.mkdir()
     (folder / 'plans_2026-10-02.json').write_text(json.dumps({'plans': [plan()]}))

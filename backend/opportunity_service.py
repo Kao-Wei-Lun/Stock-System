@@ -20,6 +20,9 @@ class OpportunityService:
             return 0
         async with self.lock:
             plans = load_frozen_plans(self.log_dir, now)
+            active_ids = {i.get('plan_id') for i in self.snapshot(now.date().isoformat()).get('items', [])
+                          if i.get('execution_status') == 'triggered'}
+            plans.sort(key=lambda p: p['plan_id'] not in active_ids)
             items, cache = [], {}
             for plan in plans[:20]:
                 ticker = plan['ticker']

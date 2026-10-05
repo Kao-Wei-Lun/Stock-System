@@ -28,6 +28,8 @@ def build_feedback(log_dir, context):
     if path.exists():
         try:
             intraday = json.loads(path.read_text(encoding='utf-8'))
+            if str(intraday.get('as_of', ''))[11:16] < '13:31':
+                warnings.append('盤中追蹤尚未涵蓋收盤，不能視為完整日內紀錄')
         except ValueError:
             warnings.append('盤中追蹤快照無法讀取')
     # Never treat repeated daily plans for the same setup as independent trades.

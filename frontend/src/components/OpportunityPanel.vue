@@ -31,7 +31,7 @@ const stale = computed(() => snapshot.value.as_of && clock.value - Date.parse(sn
 const price = value => value == null ? '—' : Number(value).toFixed(2);
 const formatTime = value => value ? new Date(value).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) : '未取得';
 const strategyName = value => ({ stock_compression_breakout: '收斂突破', stock_trend_pullback: '趨勢拉回再轉強' }[value] || '研究計畫');
-const qualityName = value => ({ current: '已更新', gap: '缺棒，停止判定', stale: '資料過期', unavailable: '未取得' }[value] || '未驗證');
+const qualityName = value => ({ current: '已更新', gap: '缺棒，停止判定', stale: '資料過期', unavailable: '未取得', revised: '歷史資料異動，停止判定' }[value] || '未驗證');
 async function load() {
   if (loading.value) return;
   loading.value = true; error.value = ''; controller = new AbortController();
