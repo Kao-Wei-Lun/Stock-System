@@ -27,6 +27,7 @@ try:
     from daily_report.validation import persist_and_validate_signals
     from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from daily_report.decision import decision_lines, snapshot_id
+    from daily_report.feedback import build_feedback
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
     from scripts.daily_report import classification as report_classification
     from scripts.daily_report import rendering as report_rendering
@@ -35,6 +36,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report.validation import persist_and_validate_signals
     from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from scripts.daily_report.decision import decision_lines, snapshot_id
+    from scripts.daily_report.feedback import build_feedback
 
 
 def _now_tw() -> datetime:
@@ -2228,6 +2230,9 @@ def _build_codex_analysis_context(
                 "max_rejection_points": 5,
             },
             "primary_evidence": [
+                "decision_feedback",
+                "observation_plans",
+                "plan_evaluations",
                 "graded_candidates",
                 "electronic_theme_rotation",
                 "theme_rotation",
@@ -2249,6 +2254,7 @@ def _build_codex_analysis_context(
         "memo_policy": {
             "style": "盤後決策 Memo，不重述表格，不寫固定模板句。",
             "must_explain": ["為什麼列入", "如果判斷錯了看什麼反證", "隔日只觀察哪些價格或條件"],
+            "feedback_rule": "優先解釋 decision_feedback 中昨日計畫的觸發／失效與近3至5次快照變化；盤中事件不是成交，未成熟或缺資料不推算勝率。19:30期貨資訊為夜盤進行中快照。",
             "watchlist_only": "候選標的是觀察清單，不是買賣建議。",
             "kline_rule": "K線型態只能根據 kline_structure、technical_profile 與 daily_bars_1m 判讀，不可自行補價格；輸出時優先使用 *_label 與 risk_flag_labels，不要把工程 enum 直接寫進報告。",
         },
@@ -4053,6 +4059,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
         codex_context["observation_plans"] = json.loads(plans_path.read_text(encoding="utf-8"))["plans"]
         codex_context["plan_evaluations"] = validate_prior_plans(
             _report_log_dir(), report_date, lambda ticker: _fetch_recent_daily_rows(base_url, ticker, period="6mo"))
+        codex_context["decision_feedback"] = build_feedback(_report_log_dir(), codex_context)
         plans_by_ticker = {p["ticker"]: p for p in codex_context["observation_plans"]}
         for signal in daily_signals:
             signal["observation_plan"] = plans_by_ticker.get(signal["ticker"])

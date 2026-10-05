@@ -2,6 +2,7 @@
 from collections import Counter
 import hashlib
 import json
+from .feedback import feedback_lines
 
 
 def snapshot_id(context):
@@ -46,5 +47,7 @@ def decision_lines(context, *, degraded=False):
         assessment = item.get("assessment") or {}
         reasons = "；".join(assessment.get("reasons") or []) or "仍須跨盤勢與前向驗證"
         lines.append(f"- Bot {item.get('bot_id')}／{item.get('family', '研究')}：成熟交易{assessment.get('sample_size', 0)}筆；{reasons}。")
+    if context.get('decision_feedback'):
+        lines.extend(feedback_lines(context))
     lines += ["- 風險提醒：所有候選是觀察清單，歷史與模擬績效不保證未來收益；資料缺漏、跳空與流動性可能擴大損失。", ""]
     return lines
