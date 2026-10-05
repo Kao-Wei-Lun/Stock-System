@@ -319,6 +319,9 @@ class PaperAccount:
             "daily_realized_pnl": round(self.daily_realized_pnl, 2),
             "peak_equity": round(self.peak_equity, 2),
             "current_drawdown_pct": round(self.current_drawdown_pct, 4),
+            "max_drawdown_pct": round(self.max_drawdown_pct, 4),
+            "daily_total_pnl": round(self.daily_total_pnl, 2),
+            "daily_start_equity": round(self.daily_start_equity, 2),
             "position": self.position.to_dict() if self.position else None,
             "trade_count": len(self.trades),
             "cooldown_remaining_bars": self.cooldown_remaining_bars,
@@ -433,7 +436,7 @@ class PaperAccount:
                 "max_loss": 0.0,
                 "profit_factor": 0.0,
                 "total_return_pct": 0.0,
-                "max_drawdown_pct": 0.0,
+                "max_drawdown_pct": round(self.max_drawdown_pct * 100, 2),
             }
 
         wins = [t for t in self.trades if t.net_pnl > 0]

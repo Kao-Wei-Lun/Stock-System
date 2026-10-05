@@ -12,6 +12,9 @@ from paper_trading.strategy_engine import StrategyConfig
 
 
 def main():
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description="固定版本的時間順序期貨研究；不下單、不改資料庫")
     parser.add_argument("input", type=Path, help="含 tx_bars、product_bars 及設定的 JSON")
     parser.add_argument("--out-dir", type=Path, default=Path("log/strategy_research"))

@@ -56,16 +56,16 @@ def assemble_source_data(
 
     try:
         screener_value = http_json(
-        f"{base_url}/api/screener/run",
-        method="POST",
-        json_body={
-            "filters": {
-                "market": "TW",
-                "setup_type": "accumulation",
-                "sort_by": "accumulation_score",
-                "limit": screener_limit,
-            }
-        },
+            f"{base_url}/api/screener/run",
+            method="POST",
+            json_body={
+                "filters": {
+                    "market": "TW",
+                    "setup_type": "accumulation",
+                    "sort_by": "accumulation_score",
+                    "limit": screener_limit,
+                }
+            },
             timeout=180,
         )
     except Exception as exc:

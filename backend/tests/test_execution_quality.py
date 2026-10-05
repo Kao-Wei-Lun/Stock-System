@@ -63,3 +63,11 @@ def test_costs_can_make_one_contract_unaffordable():
         futures_capital=100000, point_value=10, initial_margin=1000, stop_loss_points=100,
         single_trade_risk_pct=.01, total_position_risk_pct=1, estimated_cost_per_contract=60))
     assert result.suggested_contracts == 0
+def test_new_runs_upgrade_stored_legacy_costs_without_rewriting_history():
+    from paper_trading.cost_model import CostModel
+    stored = {'cost_model_version': 'v1.0', 'broker_fee_per_side': 15, 'futures_tax_per_side': 0}
+    model = CostModel.for_new_run(stored)
+    assert model.cost_model_version == 'v2.0'
+    assert model.fee_per_side(25000) == 22  # fee17 + notional tax5
+    assert stored['cost_model_version'] == 'v1.0'
+    assert CostModel.for_new_run(stored, {'cost_model_version': 'v1.0'}).fee_per_side(25000) == 17

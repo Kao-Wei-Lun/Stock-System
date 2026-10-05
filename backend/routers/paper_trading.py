@@ -181,6 +181,10 @@ async def _build_position_sizing_input(payload: FuturesPositionSizePayload) -> F
         user_max_contracts=payload.user_max_contracts,
         open_contracts=int(open_contracts or 0),
         margin_used=float(margin_used or 0),
+        estimated_cost_per_contract=(payload.estimated_cost_per_contract
+            if payload.estimated_cost_per_contract is not None else
+            CostModel().total_estimated_cost(1, product=product, price=payload.reference_price)
+            if payload.reference_price is not None else 0.0),
     )
 
 
@@ -188,7 +192,11 @@ async def _build_position_sizing_input(payload: FuturesPositionSizePayload) -> F
 async def calculate_futures_position_size(payload: FuturesPositionSizePayload):
     sizing_input = await _build_position_sizing_input(payload)
     result = calculate_futures_position_sizing(sizing_input)
-    return {"sizing": result.to_dict()}
+    return {"sizing": {**result.to_dict(),
+        "estimated_cost_per_contract": sizing_input.estimated_cost_per_contract,
+        "cost_included": payload.reference_price is not None or payload.estimated_cost_per_contract is not None,
+        "cost_note": "含所提供／v2日盤估計成本；夜盤或跳空請提高估值。" if payload.reference_price is not None or payload.estimated_cost_per_contract is not None
+            else "未提供價格與成本，此預覽未含費稅滑價；實際模擬仍會扣除成本。"}}
 
 
 @router.post("/orders/validate")
@@ -385,7 +393,7 @@ async def _start_paper_trading_bot_by_id(
     strategy_config = StrategyConfig.from_dict(
         bot_record.get("strategy_config") or account.get("strategy_config") or {},
     )
-    cost_model = CostModel.from_dict(account.get("cost_model", {}))
+    cost_model = CostModel.for_new_run(account.get("cost_model", {}))
     requested_product_symbol = str(bot_record.get("product_symbol") or "TMF").strip().upper()
     requested_direction_symbol = str(bot_record.get("direction_symbol") or "TXF").strip().upper()
     product_resolution = await _resolve_nearest_futopt_contract(requested_product_symbol, role="paper trading product")
@@ -929,7 +937,7 @@ async def run_paper_trading_replay(payload: PaperTradingReplayPayload):
         or risk_config.initial_margin_per_contract
     )
     strategy_config = StrategyConfig.from_dict(payload.strategy_config)
-    cost_model = CostModel.from_dict(account.get("cost_model", {}) or payload.cost_model)
+    cost_model = CostModel.for_new_run(account.get("cost_model", {}), payload.cost_model)
     product = get_product_spec(product_symbol)
 
     engine = ReplayEngine(

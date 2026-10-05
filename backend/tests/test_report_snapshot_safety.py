@@ -19,7 +19,9 @@ def test_snapshot_rejects_stale_context_preview_or_ai(tmp_path, monkeypatch):
     context['snapshot_id'] = snapshot_id(context)
     text = json.dumps(context)
     path.write_text(text, encoding='utf-8')
-    sender._freeze_snapshot('2026-10-02', 'preview')
+    with pytest.raises(RuntimeError, match='不同步'):
+        sender._freeze_snapshot('2026-10-02', 'wrong preview')
+    sender._freeze_snapshot('2026-10-02', 'preview ' + context['snapshot_id'])
     analysis = f"<!-- snapshot_id: {context['snapshot_id']} -->"
     sender._verify_snapshot('2026-10-02', analysis)
     with pytest.raises(RuntimeError, match='snapshot_id'):
@@ -71,3 +73,28 @@ def test_date_lookup_never_uses_future_or_past_as_missing_match():
     from scripts.ai_daily_report_tw import _first_row_on_or_after, _latest_row_on_or_before
     assert _latest_row_on_or_before([{'date': '2026-10-03'}], '2026-10-02') is None
     assert _first_row_on_or_after([{'date': '2026-10-01'}], '2026-10-02') is None
+
+
+def test_full_degraded_report_snapshot_to_dry_run_without_network_or_email(tmp_path, monkeypatch):
+    from scripts import ai_daily_report_tw as report
+    from report_validation import validate_daily_tw_report_sections
+    monkeypatch.setattr(report, '_report_log_dir', lambda: tmp_path / 'log')
+    monkeypatch.setattr(report, '_http_json', lambda *args, **kwargs: {})
+    monkeypatch.setattr(report, '_market_news_records', lambda *args, **kwargs: [])
+    monkeypatch.setenv('DAILY_REPORT_AI_ANALYSIS_ENABLED', 'false')
+    markdown = report.build_report(base_url='http://example.invalid', report_date='2026-10-02')
+    validate_daily_tw_report_sections(markdown)
+    assert '新機會不可判定' in markdown
+    monkeypatch.setattr(sender, 'PROJECT_ROOT', tmp_path)
+    monkeypatch.setattr(sender, '_load_dotenv', lambda _: None)
+    monkeypatch.setattr(sender, '_send_via_backend_email_api', lambda **kwargs: pytest.fail('must not send'))
+    monkeypatch.setattr(sender, '_send_with_smtp', lambda *args: pytest.fail('must not send'))
+    sender._freeze_snapshot('2026-10-02', markdown)
+    context = json.loads((tmp_path / 'log/codex_report_context_2026-10-02.json').read_text(encoding='utf-8'))
+    sender._codex_analysis_path('2026-10-02').write_text(
+        f"<!-- snapshot_id: {context['snapshot_id']} -->\n### 一句話結論\n資料不足，暫無可判定新機會。", encoding='utf-8')
+    monkeypatch.setattr(sys, 'argv', ['send_daily_tw_report_email.py', '--date', '2026-10-02',
+        '--skip-data-ready-wait', '--require-snapshot', '--dry-run', '--to', 'test@example.com'])
+    assert sender.main() == 0
+    assert (tmp_path / 'log/ai_daily_tw_report_2026-10-02.eml').exists()
+    assert not (tmp_path / 'log/report_deliveries').exists()

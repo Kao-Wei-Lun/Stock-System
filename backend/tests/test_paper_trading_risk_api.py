@@ -25,6 +25,18 @@ def test_paper_trading_position_size_api_returns_contract_breakdown(client):
     assert sizing["stress_contracts"] == 1
     assert sizing["risk_contracts"] == 3
     assert sizing["suggested_contracts"] == 1
+    assert sizing['cost_included'] is False
+
+
+def test_risk_api_with_price_includes_notional_tax_and_slippage(client):
+    response = client.post('/api/paper-trading/risk/position-size', json={
+        'product_symbol': 'TMF', 'futures_capital': 100000, 'initial_margin': 28900,
+        'stop_loss_points': 60, 'reference_price': 25000})
+    sizing = response.json()['sizing']
+    assert sizing['cost_included'] is True
+    assert sizing['estimated_cost_per_contract'] == 74  # fees44 + tax10 + slip20
+    assert sizing['loss_per_contract_at_stop'] == 674
+    assert sizing['risk_contracts'] == 2
 
 
 def test_paper_trading_order_validate_blocks_oversized_order(client):

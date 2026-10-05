@@ -6,6 +6,7 @@
     </div>
 
     <div v-if="error" class="frs-error">{{ error }}</div>
+    <p v-if="sizing" class="frs-muted">{{ sizing.cost_note || '成本估算未提供，口數僅供研究。' }}</p>
 
     <div v-if="sizing" class="frs-grid">
       <div class="frs-main">

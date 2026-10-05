@@ -488,6 +488,8 @@ class PaperTradingReplayPayload(BaseModel):
 
 
 class FuturesPositionSizePayload(BaseModel):
+    reference_price: float | None = Field(None, gt=0, allow_inf_nan=False)
+    estimated_cost_per_contract: float | None = Field(None, ge=0, allow_inf_nan=False)
     account_id: int | None = None
     product_symbol: str = Field("TMF", max_length=32)
     futures_capital: float | None = Field(None, gt=0)

@@ -55,6 +55,8 @@ def _freeze_snapshot(report_date, preview):
     context = json.loads(context_text)
     if not context.get('snapshot_id'):
         raise RuntimeError('資料快照未建立，不能交給AI產製正式報告。')
+    if context.get('report_date') != report_date or context['snapshot_id'] not in preview:
+        raise RuntimeError('新預覽與資料快照不同步，不能沿用舊快照。')
     _write_text(_context_preview_path(report_date), preview)
     manifest = {'snapshot_id': context['snapshot_id'], 'context_sha256': content_hash(context_text),
                 'preview_sha256': content_hash(preview), 'report_date': report_date}
@@ -381,15 +383,21 @@ def _report_from_context_preview(report_date: str, *, require_snapshot=False) ->
         _verify_snapshot(report_date, raw_analysis)
     analysis, _removed_sections = _sanitize_codex_analysis_text(raw_analysis)
     if not analysis:
+        if require_snapshot or _snapshot_manifest(report_date).exists():
+            raise RuntimeError('AI分析內容為空，拒絕重新生成不同版本的報告。')
         return None, None
 
     start = preview.find("## 1A)")
     if start < 0:
+        if require_snapshot:
+            raise RuntimeError('固定預覽缺少AI章節。')
         return None, f"Context preview exists but section 1A was not found: {preview_path}"
     next_heading = preview.find("\n## 1B)", start)
     if next_heading < 0:
         next_heading = preview.find("\n## 2)", start)
     if next_heading < 0:
+        if require_snapshot:
+            raise RuntimeError('固定預覽缺少AI後續章節。')
         return None, f"Context preview exists but section 1B/2 was not found after 1A: {preview_path}"
 
     section = (
@@ -582,6 +590,10 @@ def main() -> int:
         print(f"HTML written to: {html_path}")
         return 0
 
+    if args.send_mode in {'auto', 'backend'} and (
+            md_path.resolve() != (PROJECT_ROOT / 'log' / f'ai_daily_tw_report_{report_date}.md').resolve() or
+            html_path.resolve() != (PROJECT_ROOT / 'log' / f'ai_daily_tw_report_{report_date}.html').resolve()):
+        raise RuntimeError('後端寄送僅接受標準報告路徑；自訂輸出請使用dry-run或direct。')
     delivery_claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries' / 'cli',
         report_date=report_date, recipients=_recipient_list(to), markdown=report, html=html_text)
     if args.send_mode in {"auto", "backend"}:

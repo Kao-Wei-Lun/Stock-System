@@ -183,6 +183,12 @@ class CostModel:
         }
 
     @classmethod
+    def for_new_run(cls, stored: dict, override: Optional[dict] = None) -> "CostModel":
+        """New runs use current tax rules; only explicit replay overrides use v1."""
+        values = {**(stored or {}), "cost_model_version": "v2.0", **(override or {})}
+        return cls.from_dict(values)
+
+    @classmethod
     def from_dict(cls, data: dict) -> "CostModel":
         return cls(
             broker_fee_per_side=float(data.get("broker_fee_per_side", 20.0)),
