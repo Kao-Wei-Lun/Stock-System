@@ -1,0 +1,2528 @@
+{
+  "research_date": "2026-10-05",
+  "objective": "balance_drawdown_and_opportunity",
+  "status": "no_strategy_passed",
+  "variants": {
+    "v2": {
+      "experiment_id": "487c0ab0a6338c6c3921714f4919d44f969473270c52b29c88ce85d657bffe0e",
+      "dataset_sha256": "15d2e7a99e91f28918c665523068c0a8d6bd82af524292256396b057f22035dc",
+      "data_quality": {
+        "tx_bar_count": 121299,
+        "product_bar_count": 122186,
+        "missing_direction_minutes": 1039,
+        "continuous_alias_warning": "Continuous aliases can contain roll gaps; no roll-adjustment or imputation applied."
+      },
+      "partitions": {
+        "train": [
+          "2026-04-24",
+          "2026-04-27",
+          "2026-04-28",
+          "2026-04-29",
+          "2026-04-30",
+          "2026-05-01",
+          "2026-05-04",
+          "2026-05-05",
+          "2026-05-06",
+          "2026-05-07",
+          "2026-05-08",
+          "2026-05-09",
+          "2026-05-11",
+          "2026-05-12",
+          "2026-05-13",
+          "2026-05-14",
+          "2026-05-15",
+          "2026-05-16",
+          "2026-05-18",
+          "2026-05-19",
+          "2026-05-20",
+          "2026-05-21",
+          "2026-05-22",
+          "2026-05-23",
+          "2026-05-25",
+          "2026-05-26",
+          "2026-05-27",
+          "2026-05-28",
+          "2026-05-29",
+          "2026-05-30",
+          "2026-06-01",
+          "2026-06-02",
+          "2026-06-03",
+          "2026-06-04",
+          "2026-06-05",
+          "2026-06-06",
+          "2026-06-08",
+          "2026-06-09",
+          "2026-06-10",
+          "2026-06-11",
+          "2026-06-12",
+          "2026-06-13",
+          "2026-06-15",
+          "2026-06-16",
+          "2026-06-17",
+          "2026-06-18",
+          "2026-06-19",
+          "2026-06-22",
+          "2026-06-23",
+          "2026-06-24",
+          "2026-06-25",
+          "2026-06-26",
+          "2026-06-27",
+          "2026-06-29",
+          "2026-06-30",
+          "2026-07-01",
+          "2026-07-02",
+          "2026-07-03",
+          "2026-07-04",
+          "2026-07-06",
+          "2026-07-07",
+          "2026-07-08",
+          "2026-07-09",
+          "2026-07-13",
+          "2026-07-14",
+          "2026-07-15",
+          "2026-07-16",
+          "2026-07-17",
+          "2026-07-18",
+          "2026-07-20",
+          "2026-07-21",
+          "2026-07-22",
+          "2026-07-23",
+          "2026-07-24",
+          "2026-07-25",
+          "2026-07-27",
+          "2026-07-28",
+          "2026-07-29"
+        ],
+        "validation": [
+          "2026-07-31",
+          "2026-08-01",
+          "2026-08-03",
+          "2026-08-04",
+          "2026-08-05",
+          "2026-08-06",
+          "2026-08-07",
+          "2026-08-08",
+          "2026-08-10",
+          "2026-08-11",
+          "2026-08-12",
+          "2026-08-13",
+          "2026-08-14",
+          "2026-08-15",
+          "2026-08-17",
+          "2026-08-18",
+          "2026-08-19",
+          "2026-08-20",
+          "2026-08-21",
+          "2026-08-22",
+          "2026-08-24",
+          "2026-08-25",
+          "2026-08-26",
+          "2026-08-27",
+          "2026-08-28"
+        ],
+        "holdout": [
+          "2026-08-31",
+          "2026-09-01",
+          "2026-09-02",
+          "2026-09-03",
+          "2026-09-04",
+          "2026-09-05",
+          "2026-09-07",
+          "2026-09-08",
+          "2026-09-09",
+          "2026-09-10",
+          "2026-09-11",
+          "2026-09-12",
+          "2026-09-14",
+          "2026-09-15",
+          "2026-09-16",
+          "2026-09-17",
+          "2026-09-18",
+          "2026-09-19",
+          "2026-09-23",
+          "2026-09-24",
+          "2026-09-25",
+          "2026-09-29",
+          "2026-09-30",
+          "2026-10-01",
+          "2026-10-02",
+          "2026-10-03"
+        ],
+        "embargo_days": 1
+      },
+      "configuration": {
+        "strategy": {
+          "strategy_type": "v2",
+          "day_open_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "day_regular_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "night_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "day_open_phase_minutes": 45,
+          "v2_atr_period": 30,
+          "v2_noise_lookback_bars": 60,
+          "v2_initial_stop_atr_mult": 2.5,
+          "v2_trailing_stop_atr_mult": 2.0,
+          "v2_overheat_trailing_atr_mult": 1.0,
+          "v2_trailing_activation_atr_mult": 2.0,
+          "v2_pyramid_atr_mult": 1.0,
+          "v2_day_open_initial_stop_pct": 0.003,
+          "v2_day_open_trailing_stop_pct": 0.0022,
+          "v2_day_open_overheat_trailing_pct": 0.0015,
+          "v2_day_open_activation_pct": 0.003,
+          "v2_day_open_pyramid_pct": 0.0015,
+          "v2_regular_initial_stop_pct": 0.002,
+          "v2_regular_trailing_stop_pct": 0.0015,
+          "v2_regular_overheat_trailing_pct": 0.0012,
+          "v2_regular_activation_pct": 0.002,
+          "v2_regular_pyramid_pct": 0.0012,
+          "v2_night_initial_stop_pct": 0.0025,
+          "v2_night_trailing_stop_pct": 0.0018,
+          "v2_night_overheat_trailing_pct": 0.0013,
+          "v2_night_activation_pct": 0.0025,
+          "v2_night_pyramid_pct": 0.0013,
+          "v2_initial_noise_percentile": 0.9,
+          "v2_trailing_noise_percentile": 0.75,
+          "v2_overheat_noise_percentile": 0.75,
+          "v2_activation_noise_percentile": 0.9,
+          "v2_pyramid_noise_percentile": 0.75,
+          "v2_initial_noise_mult": 1.1,
+          "v2_trailing_noise_mult": 1.2,
+          "v2_overheat_noise_mult": 1.0,
+          "v2_activation_noise_mult": 1.0,
+          "v2_pyramid_noise_mult": 1.0,
+          "v2_variant": "baseline",
+          "v2_entry_breakout_lookback": null,
+          "v2_entry_min_vwap_deviation": 0.0,
+          "v2_entry_max_vwap_deviation": null,
+          "v2_entry_atr_cap": null,
+          "v2_entry_breakout_atr_buffer_mult": 0.0,
+          "v2_reversal_confirm_5m_bars": 0,
+          "v2_initial_stop_cap_points": null,
+          "v2_early_fail_bars": 0,
+          "v2_early_fail_min_progress_atr_mult": 0.0,
+          "v2_vwap_loss_exit_after_early_fail": false,
+          "indicator_entry_timeframe_minutes": 1,
+          "indicator_trend_timeframe_minutes": 5,
+          "indicator_entry_type": "pullback_breakout",
+          "indicator_longs_enabled": true,
+          "indicator_shorts_enabled": false,
+          "indicator_kd_long_max": 85.0,
+          "indicator_kd_short_min": 15.0,
+          "indicator_atr_stop_mult": 1.0,
+          "indicator_atr_target_mult": 1.0,
+          "indicator_touch_atr_mult": 0.15,
+          "indicator_trend_hist_min": 0.0,
+          "indicator_entry_hist_min": 0.0,
+          "indicator_require_psar_entry": false,
+          "indicator_trail_psar": true,
+          "indicator_trail_after_bars": 1,
+          "indicator_min_hold_bars": 1,
+          "indicator_cooldown_bars": 2
+        },
+        "risk": {
+          "starting_equity": 250000,
+          "initial_margin_per_contract": 28900.0,
+          "maintenance_margin_per_contract": 20150.0,
+          "max_contracts_hard": 1,
+          "max_margin_usage_pct": 0.3,
+          "margin_usage_limit": 0.3,
+          "risk_per_trade_pct": 0.005,
+          "single_trade_risk_pct": 0.005,
+          "stress_points": 2000.0,
+          "total_position_risk_pct": 0.2,
+          "user_max_contracts": 1,
+          "daily_loss_limit_pct": 0.02,
+          "max_drawdown_pct": 0.08,
+          "max_open_loss_base": 5000.0,
+          "cooldown_bars": 3,
+          "flatten_before_close_minutes": 5,
+          "no_new_position_before_close_minutes": 15,
+          "holding_policy": "day_only",
+          "no_open_on_expiry_day": true,
+          "no_open_days_before_expiry": 0,
+          "max_quote_age_seconds": 30.0
+        },
+        "cost": {
+          "broker_fee_per_side": 20.0,
+          "exchange_fee_per_side": 2.0,
+          "futures_tax_per_side": 0.0,
+          "slippage_ticks_day": 1.0,
+          "slippage_ticks_night": 2.0,
+          "cost_model_version": "v2.0",
+          "futures_tax_rate": 2e-05
+        },
+        "product": "FuturesProductSpec(symbol='TMF', name='微型臺指期貨', point_value=10.0, tick_size=1.0, initial_margin=28900.0, maintenance_margin=20150.0, currency='TWD', exchange='TAIFEX')",
+        "engine_source_hashes": {
+          "__init__.py": "599fb7521d9ea2ac84dcb3f47527bfe2fe8f0798d109040c9cdc4866894313fe",
+          "bot_runner.py": "1f05cf48365d124419708f8051d0faa668ed26666ac6dac2c56b50abeaf781f8",
+          "cost_model.py": "3355d29898ac859b03d319300c700e2e3c3668fb99003d332aeb8f6afc4915f9",
+          "futures_risk_sizing.py": "ad0370eb8970efe70d54c6b7f99edc4be2a87837e69e0ee86871556287883cf6",
+          "indicator_combo_strategy.py": "badef3e2339c00858d06004d55f04c25c859f63a785fb1752db6149aeb8fb2a0",
+          "margin_sync.py": "b93b67a4256c636f9111d23985eb95e5c8b2e094b08f811884017c3060a1ee3c",
+          "paper_account.py": "74c74f1be80c9d49150e25232027ba60d9116b9e4176c1a00cb422aa7b9e9254",
+          "regime_pullback_strategy.py": "8d5a8e1e74304dcff1a5168566e0f1203adb3ec6f3b2608da771e2419f82dc77",
+          "replay_engine.py": "cad2fa9029d056b5af79dba54566128c06002bc1066bafb76b6aa3ede34aa37f",
+          "research.py": "a6979cda4f2a708d72e5644f237062f869cb468b4b961727c1db369ac8196d49",
+          "risk_engine.py": "795b7c2068d4cc1fca36580951bcfe5e5d8733fe1a7f89a053f95248025bc969",
+          "simulation_broker.py": "5e640c44da60d2b1ebea4966b0f8c0b5685a77c2707f302e762f4b9660baf9c3",
+          "strategy_engine.py": "eed2e619bf39cecd3d4246c065c1ca93db2600611ed52a977e4a28f77286cfcf",
+          "strategy_v2.py": "b831afab7f1f9ee27f965effe9fb980a5487f5f0b1a80cc7c7a75ce485e0a914",
+          "tmf_kd_macd_ma_strategy.py": "94791e010b7327240e8a284861d977d71975d75ee6a0e20df531b8ab0d1caf5d"
+        }
+      },
+      "segments": {
+        "train": {
+          "base": {
+            "summary": {
+              "trade_count": 274,
+              "win_count": 92,
+              "loss_count": 182,
+              "win_rate": 33.58,
+              "total_pnl": -15880.0,
+              "avg_pnl": -57.96,
+              "max_win": 5220.0,
+              "max_loss": -1410.0,
+              "profit_factor": 0.83,
+              "total_return_pct": -6.35,
+              "max_drawdown_pct": 8.03,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 274,
+                "expectancy_net": -57.956204379562045,
+                "profit_factor": 0.8316726733093067,
+                "total_net_pnl": -15880.0,
+                "max_drawdown_pct": 8.025928108426635,
+                "win_rate_pct": 33.57664233576642,
+                "average_win": 852.8260869565217,
+                "average_loss": -527.0391061452514,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-04": {
+                    "trades": 60,
+                    "net_pnl": -7920.0
+                  },
+                  "2026-05": {
+                    "trades": 214,
+                    "net_pnl": -7960.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 145,
+                    "net_pnl": -7080.0
+                  },
+                  "sell": {
+                    "trades": 129,
+                    "net_pnl": -8800.0
+                  }
+                },
+                "entry_session": {
+                  "day": {
+                    "trades": 59,
+                    "net_pnl": 6390.0
+                  },
+                  "night": {
+                    "trades": 215,
+                    "net_pnl": -22270.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 11,
+              "worst_trade": -1410.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 274,
+              "expectancy_net": -57.956204379562045,
+              "profit_factor": 0.8316726733093067,
+              "total_net_pnl": -15880.0,
+              "max_drawdown_pct": 8.03,
+              "win_rate_pct": 33.57664233576642,
+              "average_win": 852.8260869565217,
+              "average_loss": -527.0391061452514,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 206,
+              "win_count": 66,
+              "loss_count": 140,
+              "win_rate": 32.04,
+              "total_pnl": -16520.0,
+              "avg_pnl": -80.19,
+              "max_win": 5200.0,
+              "max_loss": -1380.0,
+              "profit_factor": 0.78,
+              "total_return_pct": -6.61,
+              "max_drawdown_pct": 8.1,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 206,
+                "expectancy_net": -80.19417475728156,
+                "profit_factor": 0.7765151515151515,
+                "total_net_pnl": -16520.0,
+                "max_drawdown_pct": 8.104065808635415,
+                "win_rate_pct": 32.038834951456316,
+                "average_win": 869.6969696969697,
+                "average_loss": -539.5620437956204,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-04": {
+                    "trades": 58,
+                    "net_pnl": -8580.0
+                  },
+                  "2026-05": {
+                    "trades": 148,
+                    "net_pnl": -7940.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 99,
+                    "net_pnl": -11120.0
+                  },
+                  "sell": {
+                    "trades": 107,
+                    "net_pnl": -5400.0
+                  }
+                },
+                "entry_session": {
+                  "day": {
+                    "trades": 50,
+                    "net_pnl": 7160.0
+                  },
+                  "night": {
+                    "trades": 156,
+                    "net_pnl": -23680.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 10,
+              "worst_trade": -1380.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 206,
+              "expectancy_net": -80.19417475728156,
+              "profit_factor": 0.7765151515151515,
+              "total_net_pnl": -16520.0,
+              "max_drawdown_pct": 8.1,
+              "win_rate_pct": 32.038834951456316,
+              "average_win": 869.6969696969697,
+              "average_loss": -539.5620437956204,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        },
+        "validation": {
+          "base": {
+            "summary": {
+              "trade_count": 97,
+              "win_count": 35,
+              "loss_count": 62,
+              "win_rate": 36.08,
+              "total_pnl": -19069.0,
+              "avg_pnl": -196.59,
+              "max_win": 3358.0,
+              "max_loss": -4152.0,
+              "profit_factor": 0.62,
+              "total_return_pct": -7.63,
+              "max_drawdown_pct": 8.1,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 97,
+                "expectancy_net": -196.58762886597938,
+                "profit_factor": 0.6236703439837382,
+                "total_net_pnl": -19069.0,
+                "max_drawdown_pct": 8.096308824992537,
+                "win_rate_pct": 36.08247422680412,
+                "average_win": 902.9142857142857,
+                "average_loss": -817.2741935483871,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-07": {
+                    "trades": 12,
+                    "net_pnl": 648.0
+                  },
+                  "2026-08": {
+                    "trades": 85,
+                    "net_pnl": -19717.0
+                  }
+                },
+                "side": {
+                  "sell": {
+                    "trades": 49,
+                    "net_pnl": -14469.0
+                  },
+                  "buy": {
+                    "trades": 48,
+                    "net_pnl": -4600.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 43,
+                    "net_pnl": -8031.0
+                  },
+                  "day": {
+                    "trades": 54,
+                    "net_pnl": -11038.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 8,
+              "worst_trade": -4152.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 97,
+              "expectancy_net": -196.58762886597938,
+              "profit_factor": 0.6236703439837382,
+              "total_net_pnl": -19069.0,
+              "max_drawdown_pct": 8.1,
+              "win_rate_pct": 36.08247422680412,
+              "average_win": 902.9142857142857,
+              "average_loss": -817.2741935483871,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 41,
+              "win_count": 10,
+              "loss_count": 31,
+              "win_rate": 24.39,
+              "total_pnl": -19177.0,
+              "avg_pnl": -467.73,
+              "max_win": 3338.0,
+              "max_loss": -4182.0,
+              "profit_factor": 0.36,
+              "total_return_pct": -7.67,
+              "max_drawdown_pct": 8.03,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 41,
+                "expectancy_net": -467.7317073170732,
+                "profit_factor": 0.3639258350194036,
+                "total_net_pnl": -19177.0,
+                "max_drawdown_pct": 8.033882232944336,
+                "win_rate_pct": 24.390243902439025,
+                "average_win": 1097.2,
+                "average_loss": -972.5483870967741,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-07": {
+                    "trades": 12,
+                    "net_pnl": -662.0
+                  },
+                  "2026-08": {
+                    "trades": 29,
+                    "net_pnl": -18515.0
+                  }
+                },
+                "side": {
+                  "sell": {
+                    "trades": 22,
+                    "net_pnl": -13435.0
+                  },
+                  "buy": {
+                    "trades": 19,
+                    "net_pnl": -5742.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 18,
+                    "net_pnl": -11741.0
+                  },
+                  "day": {
+                    "trades": 23,
+                    "net_pnl": -7436.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 8,
+              "worst_trade": -4182.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 41,
+              "expectancy_net": -467.7317073170732,
+              "profit_factor": 0.3639258350194036,
+              "total_net_pnl": -19177.0,
+              "max_drawdown_pct": 8.03,
+              "win_rate_pct": 24.390243902439025,
+              "average_win": 1097.2,
+              "average_loss": -972.5483870967741,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        },
+        "holdout": {
+          "base": {
+            "summary": {
+              "trade_count": 70,
+              "win_count": 26,
+              "loss_count": 44,
+              "win_rate": 37.14,
+              "total_pnl": -13003.0,
+              "avg_pnl": -185.76,
+              "max_win": 4698.0,
+              "max_loss": -1872.0,
+              "profit_factor": 0.57,
+              "total_return_pct": -5.2,
+              "max_drawdown_pct": 8.09,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 70,
+                "expectancy_net": -185.75714285714287,
+                "profit_factor": 0.5727054648220564,
+                "total_net_pnl": -13003.0,
+                "max_drawdown_pct": 8.090468046490523,
+                "win_rate_pct": 37.142857142857146,
+                "average_win": 670.3076923076923,
+                "average_loss": -691.6136363636364,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-08": {
+                    "trades": 6,
+                    "net_pnl": -1292.0
+                  },
+                  "2026-09": {
+                    "trades": 64,
+                    "net_pnl": -11711.0
+                  }
+                },
+                "side": {
+                  "sell": {
+                    "trades": 28,
+                    "net_pnl": -5836.0
+                  },
+                  "buy": {
+                    "trades": 42,
+                    "net_pnl": -7167.0
+                  }
+                },
+                "entry_session": {
+                  "day": {
+                    "trades": 52,
+                    "net_pnl": -9377.0
+                  },
+                  "night": {
+                    "trades": 18,
+                    "net_pnl": -3626.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 6,
+              "worst_trade": -1872.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 70,
+              "expectancy_net": -185.75714285714287,
+              "profit_factor": 0.5727054648220564,
+              "total_net_pnl": -13003.0,
+              "max_drawdown_pct": 8.09,
+              "win_rate_pct": 37.142857142857146,
+              "average_win": 670.3076923076923,
+              "average_loss": -691.6136363636364,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 63,
+              "win_count": 21,
+              "loss_count": 42,
+              "win_rate": 33.33,
+              "total_pnl": -12153.0,
+              "avg_pnl": -192.9,
+              "max_win": 4678.0,
+              "max_loss": -4212.0,
+              "profit_factor": 0.59,
+              "total_return_pct": -4.86,
+              "max_drawdown_pct": 8.03,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 63,
+                "expectancy_net": -192.9047619047619,
+                "profit_factor": 0.5881874555250585,
+                "total_net_pnl": -12153.0,
+                "max_drawdown_pct": 8.0326036942089,
+                "win_rate_pct": 33.33333333333333,
+                "average_win": 826.5714285714286,
+                "average_loss": -702.6428571428571,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-08": {
+                    "trades": 5,
+                    "net_pnl": -90.0
+                  },
+                  "2026-09": {
+                    "trades": 58,
+                    "net_pnl": -12063.0
+                  }
+                },
+                "side": {
+                  "sell": {
+                    "trades": 26,
+                    "net_pnl": -9706.0
+                  },
+                  "buy": {
+                    "trades": 37,
+                    "net_pnl": -2447.0
+                  }
+                },
+                "entry_session": {
+                  "day": {
+                    "trades": 63,
+                    "net_pnl": -12153.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 9,
+              "worst_trade": -4212.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 63,
+              "expectancy_net": -192.9047619047619,
+              "profit_factor": 0.5881874555250585,
+              "total_net_pnl": -12153.0,
+              "max_drawdown_pct": 8.03,
+              "win_rate_pct": 33.33333333333333,
+              "average_win": 826.5714285714286,
+              "average_loss": -702.6428571428571,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        }
+      }
+    },
+    "pullback": {
+      "experiment_id": "42e22a66028da576b35f257433b1fea4f56d3218e099c7c21ad65587f85ab304",
+      "dataset_sha256": "15d2e7a99e91f28918c665523068c0a8d6bd82af524292256396b057f22035dc",
+      "data_quality": {
+        "tx_bar_count": 121299,
+        "product_bar_count": 122186,
+        "missing_direction_minutes": 1039,
+        "continuous_alias_warning": "Continuous aliases can contain roll gaps; no roll-adjustment or imputation applied."
+      },
+      "partitions": {
+        "train": [
+          "2026-04-24",
+          "2026-04-27",
+          "2026-04-28",
+          "2026-04-29",
+          "2026-04-30",
+          "2026-05-01",
+          "2026-05-04",
+          "2026-05-05",
+          "2026-05-06",
+          "2026-05-07",
+          "2026-05-08",
+          "2026-05-09",
+          "2026-05-11",
+          "2026-05-12",
+          "2026-05-13",
+          "2026-05-14",
+          "2026-05-15",
+          "2026-05-16",
+          "2026-05-18",
+          "2026-05-19",
+          "2026-05-20",
+          "2026-05-21",
+          "2026-05-22",
+          "2026-05-23",
+          "2026-05-25",
+          "2026-05-26",
+          "2026-05-27",
+          "2026-05-28",
+          "2026-05-29",
+          "2026-05-30",
+          "2026-06-01",
+          "2026-06-02",
+          "2026-06-03",
+          "2026-06-04",
+          "2026-06-05",
+          "2026-06-06",
+          "2026-06-08",
+          "2026-06-09",
+          "2026-06-10",
+          "2026-06-11",
+          "2026-06-12",
+          "2026-06-13",
+          "2026-06-15",
+          "2026-06-16",
+          "2026-06-17",
+          "2026-06-18",
+          "2026-06-19",
+          "2026-06-22",
+          "2026-06-23",
+          "2026-06-24",
+          "2026-06-25",
+          "2026-06-26",
+          "2026-06-27",
+          "2026-06-29",
+          "2026-06-30",
+          "2026-07-01",
+          "2026-07-02",
+          "2026-07-03",
+          "2026-07-04",
+          "2026-07-06",
+          "2026-07-07",
+          "2026-07-08",
+          "2026-07-09",
+          "2026-07-13",
+          "2026-07-14",
+          "2026-07-15",
+          "2026-07-16",
+          "2026-07-17",
+          "2026-07-18",
+          "2026-07-20",
+          "2026-07-21",
+          "2026-07-22",
+          "2026-07-23",
+          "2026-07-24",
+          "2026-07-25",
+          "2026-07-27",
+          "2026-07-28",
+          "2026-07-29"
+        ],
+        "validation": [
+          "2026-07-31",
+          "2026-08-01",
+          "2026-08-03",
+          "2026-08-04",
+          "2026-08-05",
+          "2026-08-06",
+          "2026-08-07",
+          "2026-08-08",
+          "2026-08-10",
+          "2026-08-11",
+          "2026-08-12",
+          "2026-08-13",
+          "2026-08-14",
+          "2026-08-15",
+          "2026-08-17",
+          "2026-08-18",
+          "2026-08-19",
+          "2026-08-20",
+          "2026-08-21",
+          "2026-08-22",
+          "2026-08-24",
+          "2026-08-25",
+          "2026-08-26",
+          "2026-08-27",
+          "2026-08-28"
+        ],
+        "holdout": [
+          "2026-08-31",
+          "2026-09-01",
+          "2026-09-02",
+          "2026-09-03",
+          "2026-09-04",
+          "2026-09-05",
+          "2026-09-07",
+          "2026-09-08",
+          "2026-09-09",
+          "2026-09-10",
+          "2026-09-11",
+          "2026-09-12",
+          "2026-09-14",
+          "2026-09-15",
+          "2026-09-16",
+          "2026-09-17",
+          "2026-09-18",
+          "2026-09-19",
+          "2026-09-23",
+          "2026-09-24",
+          "2026-09-25",
+          "2026-09-29",
+          "2026-09-30",
+          "2026-10-01",
+          "2026-10-02",
+          "2026-10-03"
+        ],
+        "embargo_days": 1
+      },
+      "configuration": {
+        "strategy": {
+          "strategy_type": "tmf_pullback_breakout",
+          "day_open_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "day_regular_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "night_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "day_open_phase_minutes": 45,
+          "v2_atr_period": 30,
+          "v2_noise_lookback_bars": 60,
+          "v2_initial_stop_atr_mult": 2.5,
+          "v2_trailing_stop_atr_mult": 2.0,
+          "v2_overheat_trailing_atr_mult": 1.0,
+          "v2_trailing_activation_atr_mult": 2.0,
+          "v2_pyramid_atr_mult": 1.0,
+          "v2_day_open_initial_stop_pct": 0.003,
+          "v2_day_open_trailing_stop_pct": 0.0022,
+          "v2_day_open_overheat_trailing_pct": 0.0015,
+          "v2_day_open_activation_pct": 0.003,
+          "v2_day_open_pyramid_pct": 0.0015,
+          "v2_regular_initial_stop_pct": 0.002,
+          "v2_regular_trailing_stop_pct": 0.0015,
+          "v2_regular_overheat_trailing_pct": 0.0012,
+          "v2_regular_activation_pct": 0.002,
+          "v2_regular_pyramid_pct": 0.0012,
+          "v2_night_initial_stop_pct": 0.0025,
+          "v2_night_trailing_stop_pct": 0.0018,
+          "v2_night_overheat_trailing_pct": 0.0013,
+          "v2_night_activation_pct": 0.0025,
+          "v2_night_pyramid_pct": 0.0013,
+          "v2_initial_noise_percentile": 0.9,
+          "v2_trailing_noise_percentile": 0.75,
+          "v2_overheat_noise_percentile": 0.75,
+          "v2_activation_noise_percentile": 0.9,
+          "v2_pyramid_noise_percentile": 0.75,
+          "v2_initial_noise_mult": 1.1,
+          "v2_trailing_noise_mult": 1.2,
+          "v2_overheat_noise_mult": 1.0,
+          "v2_activation_noise_mult": 1.0,
+          "v2_pyramid_noise_mult": 1.0,
+          "v2_variant": "baseline",
+          "v2_entry_breakout_lookback": null,
+          "v2_entry_min_vwap_deviation": 0.0,
+          "v2_entry_max_vwap_deviation": null,
+          "v2_entry_atr_cap": null,
+          "v2_entry_breakout_atr_buffer_mult": 0.0,
+          "v2_reversal_confirm_5m_bars": 0,
+          "v2_initial_stop_cap_points": null,
+          "v2_early_fail_bars": 0,
+          "v2_early_fail_min_progress_atr_mult": 0.0,
+          "v2_vwap_loss_exit_after_early_fail": false,
+          "indicator_entry_timeframe_minutes": 1,
+          "indicator_trend_timeframe_minutes": 5,
+          "indicator_entry_type": "pullback_breakout",
+          "indicator_longs_enabled": true,
+          "indicator_shorts_enabled": false,
+          "indicator_kd_long_max": 85.0,
+          "indicator_kd_short_min": 15.0,
+          "indicator_atr_stop_mult": 1.0,
+          "indicator_atr_target_mult": 1.0,
+          "indicator_touch_atr_mult": 0.15,
+          "indicator_trend_hist_min": 0.0,
+          "indicator_entry_hist_min": 0.0,
+          "indicator_require_psar_entry": false,
+          "indicator_trail_psar": true,
+          "indicator_trail_after_bars": 1,
+          "indicator_min_hold_bars": 5,
+          "indicator_cooldown_bars": 2
+        },
+        "risk": {
+          "starting_equity": 250000,
+          "initial_margin_per_contract": 28900.0,
+          "maintenance_margin_per_contract": 20150.0,
+          "max_contracts_hard": 1,
+          "max_margin_usage_pct": 0.3,
+          "margin_usage_limit": 0.3,
+          "risk_per_trade_pct": 0.005,
+          "single_trade_risk_pct": 0.005,
+          "stress_points": 2000.0,
+          "total_position_risk_pct": 0.2,
+          "user_max_contracts": 1,
+          "daily_loss_limit_pct": 0.02,
+          "max_drawdown_pct": 0.08,
+          "max_open_loss_base": 5000.0,
+          "cooldown_bars": 3,
+          "flatten_before_close_minutes": 5,
+          "no_new_position_before_close_minutes": 15,
+          "holding_policy": "day_only",
+          "no_open_on_expiry_day": true,
+          "no_open_days_before_expiry": 0,
+          "max_quote_age_seconds": 30.0
+        },
+        "cost": {
+          "broker_fee_per_side": 20.0,
+          "exchange_fee_per_side": 2.0,
+          "futures_tax_per_side": 0.0,
+          "slippage_ticks_day": 1.0,
+          "slippage_ticks_night": 2.0,
+          "cost_model_version": "v2.0",
+          "futures_tax_rate": 2e-05
+        },
+        "product": "FuturesProductSpec(symbol='TMF', name='微型臺指期貨', point_value=10.0, tick_size=1.0, initial_margin=28900.0, maintenance_margin=20150.0, currency='TWD', exchange='TAIFEX')",
+        "engine_source_hashes": {
+          "__init__.py": "599fb7521d9ea2ac84dcb3f47527bfe2fe8f0798d109040c9cdc4866894313fe",
+          "bot_runner.py": "1f05cf48365d124419708f8051d0faa668ed26666ac6dac2c56b50abeaf781f8",
+          "cost_model.py": "3355d29898ac859b03d319300c700e2e3c3668fb99003d332aeb8f6afc4915f9",
+          "futures_risk_sizing.py": "ad0370eb8970efe70d54c6b7f99edc4be2a87837e69e0ee86871556287883cf6",
+          "indicator_combo_strategy.py": "badef3e2339c00858d06004d55f04c25c859f63a785fb1752db6149aeb8fb2a0",
+          "margin_sync.py": "b93b67a4256c636f9111d23985eb95e5c8b2e094b08f811884017c3060a1ee3c",
+          "paper_account.py": "74c74f1be80c9d49150e25232027ba60d9116b9e4176c1a00cb422aa7b9e9254",
+          "regime_pullback_strategy.py": "8d5a8e1e74304dcff1a5168566e0f1203adb3ec6f3b2608da771e2419f82dc77",
+          "replay_engine.py": "cad2fa9029d056b5af79dba54566128c06002bc1066bafb76b6aa3ede34aa37f",
+          "research.py": "a6979cda4f2a708d72e5644f237062f869cb468b4b961727c1db369ac8196d49",
+          "risk_engine.py": "795b7c2068d4cc1fca36580951bcfe5e5d8733fe1a7f89a053f95248025bc969",
+          "simulation_broker.py": "5e640c44da60d2b1ebea4966b0f8c0b5685a77c2707f302e762f4b9660baf9c3",
+          "strategy_engine.py": "eed2e619bf39cecd3d4246c065c1ca93db2600611ed52a977e4a28f77286cfcf",
+          "strategy_v2.py": "b831afab7f1f9ee27f965effe9fb980a5487f5f0b1a80cc7c7a75ce485e0a914",
+          "tmf_kd_macd_ma_strategy.py": "94791e010b7327240e8a284861d977d71975d75ee6a0e20df531b8ab0d1caf5d"
+        }
+      },
+      "segments": {
+        "train": {
+          "base": {
+            "summary": {
+              "trade_count": 303,
+              "win_count": 118,
+              "loss_count": 185,
+              "win_rate": 38.94,
+              "total_pnl": -17684.0,
+              "avg_pnl": -58.36,
+              "max_win": 1210.0,
+              "max_loss": -992.0,
+              "profit_factor": 0.61,
+              "total_return_pct": -7.07,
+              "max_drawdown_pct": 8.02,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 303,
+                "expectancy_net": -58.363036303630366,
+                "profit_factor": 0.6058485267240227,
+                "total_net_pnl": -17684.0,
+                "max_drawdown_pct": 8.019163004315635,
+                "win_rate_pct": 38.943894389438945,
+                "average_win": 230.35593220338984,
+                "average_loss": -245.1693989071038,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-04": {
+                    "trades": 36,
+                    "net_pnl": -170.0
+                  },
+                  "2026-05": {
+                    "trades": 212,
+                    "net_pnl": -13104.0
+                  },
+                  "2026-06": {
+                    "trades": 55,
+                    "net_pnl": -4410.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 303,
+                    "net_pnl": -17684.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 234,
+                    "net_pnl": -22600.0
+                  },
+                  "day": {
+                    "trades": 69,
+                    "net_pnl": 4916.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 10,
+              "worst_trade": -992.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 303,
+              "expectancy_net": -58.363036303630366,
+              "profit_factor": 0.6058485267240227,
+              "total_net_pnl": -17684.0,
+              "max_drawdown_pct": 8.02,
+              "win_rate_pct": 38.943894389438945,
+              "average_win": 230.35593220338984,
+              "average_loss": -245.1693989071038,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 166,
+              "win_count": 50,
+              "loss_count": 116,
+              "win_rate": 30.12,
+              "total_pnl": -18760.0,
+              "avg_pnl": -113.01,
+              "max_win": 1190.0,
+              "max_loss": -620.0,
+              "profit_factor": 0.35,
+              "total_return_pct": -7.5,
+              "max_drawdown_pct": 8.02,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 166,
+                "expectancy_net": -113.01204819277109,
+                "profit_factor": 0.34793187347931875,
+                "total_net_pnl": -18760.0,
+                "max_drawdown_pct": 8.022751680521857,
+                "win_rate_pct": 30.120481927710845,
+                "average_win": 200.2,
+                "average_loss": -250.17391304347825,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-04": {
+                    "trades": 34,
+                    "net_pnl": -3290.0
+                  },
+                  "2026-05": {
+                    "trades": 132,
+                    "net_pnl": -15470.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 166,
+                    "net_pnl": -18760.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 130,
+                    "net_pnl": -18870.0
+                  },
+                  "day": {
+                    "trades": 36,
+                    "net_pnl": 110.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 10,
+              "worst_trade": -620.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 166,
+              "expectancy_net": -113.01204819277109,
+              "profit_factor": 0.34793187347931875,
+              "total_net_pnl": -18760.0,
+              "max_drawdown_pct": 8.02,
+              "win_rate_pct": 30.120481927710845,
+              "average_win": 200.2,
+              "average_loss": -250.17391304347825,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        },
+        "validation": {
+          "base": {
+            "summary": {
+              "trade_count": 208,
+              "win_count": 88,
+              "loss_count": 120,
+              "win_rate": 42.31,
+              "total_pnl": -14556.0,
+              "avg_pnl": -69.98,
+              "max_win": 1228.0,
+              "max_loss": -1062.0,
+              "profit_factor": 0.6,
+              "total_return_pct": -5.82,
+              "max_drawdown_pct": 5.82,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 208,
+                "expectancy_net": -69.98076923076923,
+                "profit_factor": 0.5972329828444937,
+                "total_net_pnl": -14556.0,
+                "max_drawdown_pct": 5.8224,
+                "win_rate_pct": 42.30769230769231,
+                "average_win": 245.27272727272728,
+                "average_loss": -301.1666666666667,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-07": {
+                    "trades": 6,
+                    "net_pnl": -3412.0
+                  },
+                  "2026-08": {
+                    "trades": 202,
+                    "net_pnl": -11144.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 208,
+                    "net_pnl": -14556.0
+                  }
+                },
+                "entry_session": {
+                  "day": {
+                    "trades": 56,
+                    "net_pnl": -2122.0
+                  },
+                  "night": {
+                    "trades": 152,
+                    "net_pnl": -12434.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 10,
+              "worst_trade": -1062.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 208,
+              "expectancy_net": -69.98076923076923,
+              "profit_factor": 0.5972329828444937,
+              "total_net_pnl": -14556.0,
+              "max_drawdown_pct": 5.82,
+              "win_rate_pct": 42.30769230769231,
+              "average_win": 245.27272727272728,
+              "average_loss": -301.1666666666667,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 172,
+              "win_count": 60,
+              "loss_count": 112,
+              "win_rate": 34.88,
+              "total_pnl": -20034.0,
+              "avg_pnl": -116.48,
+              "max_win": 1208.0,
+              "max_loss": -1102.0,
+              "profit_factor": 0.45,
+              "total_return_pct": -8.01,
+              "max_drawdown_pct": 8.01,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 172,
+                "expectancy_net": -116.47674418604652,
+                "profit_factor": 0.4489189635253342,
+                "total_net_pnl": -20034.0,
+                "max_drawdown_pct": 8.0136,
+                "win_rate_pct": 34.883720930232556,
+                "average_win": 272.0,
+                "average_loss": -324.5892857142857,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-07": {
+                    "trades": 6,
+                    "net_pnl": -3622.0
+                  },
+                  "2026-08": {
+                    "trades": 166,
+                    "net_pnl": -16412.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 172,
+                    "net_pnl": -20034.0
+                  }
+                },
+                "entry_session": {
+                  "day": {
+                    "trades": 45,
+                    "net_pnl": -3320.0
+                  },
+                  "night": {
+                    "trades": 127,
+                    "net_pnl": -16714.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 12,
+              "worst_trade": -1102.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 172,
+              "expectancy_net": -116.47674418604652,
+              "profit_factor": 0.4489189635253342,
+              "total_net_pnl": -20034.0,
+              "max_drawdown_pct": 8.01,
+              "win_rate_pct": 34.883720930232556,
+              "average_win": 272.0,
+              "average_loss": -324.5892857142857,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        },
+        "holdout": {
+          "base": {
+            "summary": {
+              "trade_count": 152,
+              "win_count": 41,
+              "loss_count": 111,
+              "win_rate": 26.97,
+              "total_pnl": -20034.0,
+              "avg_pnl": -131.8,
+              "max_win": 688.0,
+              "max_loss": -832.0,
+              "profit_factor": 0.27,
+              "total_return_pct": -8.01,
+              "max_drawdown_pct": 8.01,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 152,
+                "expectancy_net": -131.80263157894737,
+                "profit_factor": 0.27452471482889734,
+                "total_net_pnl": -20034.0,
+                "max_drawdown_pct": 8.0136,
+                "win_rate_pct": 26.973684210526315,
+                "average_win": 184.90243902439025,
+                "average_loss": -248.78378378378378,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-08": {
+                    "trades": 7,
+                    "net_pnl": -1984.0
+                  },
+                  "2026-09": {
+                    "trades": 145,
+                    "net_pnl": -18050.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 152,
+                    "net_pnl": -20034.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 111,
+                    "net_pnl": -17302.0
+                  },
+                  "day": {
+                    "trades": 41,
+                    "net_pnl": -2732.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 10,
+              "worst_trade": -832.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 152,
+              "expectancy_net": -131.80263157894737,
+              "profit_factor": 0.27452471482889734,
+              "total_net_pnl": -20034.0,
+              "max_drawdown_pct": 8.01,
+              "win_rate_pct": 26.973684210526315,
+              "average_win": 184.90243902439025,
+              "average_loss": -248.78378378378378,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 122,
+              "win_count": 27,
+              "loss_count": 95,
+              "win_rate": 22.13,
+              "total_pnl": -20300.0,
+              "avg_pnl": -166.39,
+              "max_win": 668.0,
+              "max_loss": -872.0,
+              "profit_factor": 0.21,
+              "total_return_pct": -8.12,
+              "max_drawdown_pct": 8.12,
+              "entry_filter_counts": {},
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 122,
+                "expectancy_net": -166.39344262295083,
+                "profit_factor": 0.2138791000271076,
+                "total_net_pnl": -20300.0,
+                "max_drawdown_pct": 8.12,
+                "win_rate_pct": 22.131147540983605,
+                "average_win": 204.55555555555554,
+                "average_loss": -271.82105263157894,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-08": {
+                    "trades": 7,
+                    "net_pnl": -2164.0
+                  },
+                  "2026-09": {
+                    "trades": 115,
+                    "net_pnl": -18136.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 122,
+                    "net_pnl": -20300.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 91,
+                    "net_pnl": -18432.0
+                  },
+                  "day": {
+                    "trades": 31,
+                    "net_pnl": -1868.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 13,
+              "worst_trade": -872.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 122,
+              "expectancy_net": -166.39344262295083,
+              "profit_factor": 0.2138791000271076,
+              "total_net_pnl": -20300.0,
+              "max_drawdown_pct": 8.12,
+              "win_rate_pct": 22.131147540983605,
+              "average_win": 204.55555555555554,
+              "average_loss": -271.82105263157894,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        }
+      }
+    },
+    "regime": {
+      "experiment_id": "096ca3836db0f70fa0ad8f450b8690fafedfde36caa4b0e01ac3cb35ae348a13",
+      "dataset_sha256": "15d2e7a99e91f28918c665523068c0a8d6bd82af524292256396b057f22035dc",
+      "data_quality": {
+        "tx_bar_count": 121299,
+        "product_bar_count": 122186,
+        "missing_direction_minutes": 1039,
+        "continuous_alias_warning": "Continuous aliases can contain roll gaps; no roll-adjustment or imputation applied."
+      },
+      "partitions": {
+        "train": [
+          "2026-04-24",
+          "2026-04-27",
+          "2026-04-28",
+          "2026-04-29",
+          "2026-04-30",
+          "2026-05-01",
+          "2026-05-04",
+          "2026-05-05",
+          "2026-05-06",
+          "2026-05-07",
+          "2026-05-08",
+          "2026-05-09",
+          "2026-05-11",
+          "2026-05-12",
+          "2026-05-13",
+          "2026-05-14",
+          "2026-05-15",
+          "2026-05-16",
+          "2026-05-18",
+          "2026-05-19",
+          "2026-05-20",
+          "2026-05-21",
+          "2026-05-22",
+          "2026-05-23",
+          "2026-05-25",
+          "2026-05-26",
+          "2026-05-27",
+          "2026-05-28",
+          "2026-05-29",
+          "2026-05-30",
+          "2026-06-01",
+          "2026-06-02",
+          "2026-06-03",
+          "2026-06-04",
+          "2026-06-05",
+          "2026-06-06",
+          "2026-06-08",
+          "2026-06-09",
+          "2026-06-10",
+          "2026-06-11",
+          "2026-06-12",
+          "2026-06-13",
+          "2026-06-15",
+          "2026-06-16",
+          "2026-06-17",
+          "2026-06-18",
+          "2026-06-19",
+          "2026-06-22",
+          "2026-06-23",
+          "2026-06-24",
+          "2026-06-25",
+          "2026-06-26",
+          "2026-06-27",
+          "2026-06-29",
+          "2026-06-30",
+          "2026-07-01",
+          "2026-07-02",
+          "2026-07-03",
+          "2026-07-04",
+          "2026-07-06",
+          "2026-07-07",
+          "2026-07-08",
+          "2026-07-09",
+          "2026-07-13",
+          "2026-07-14",
+          "2026-07-15",
+          "2026-07-16",
+          "2026-07-17",
+          "2026-07-18",
+          "2026-07-20",
+          "2026-07-21",
+          "2026-07-22",
+          "2026-07-23",
+          "2026-07-24",
+          "2026-07-25",
+          "2026-07-27",
+          "2026-07-28",
+          "2026-07-29"
+        ],
+        "validation": [
+          "2026-07-31",
+          "2026-08-01",
+          "2026-08-03",
+          "2026-08-04",
+          "2026-08-05",
+          "2026-08-06",
+          "2026-08-07",
+          "2026-08-08",
+          "2026-08-10",
+          "2026-08-11",
+          "2026-08-12",
+          "2026-08-13",
+          "2026-08-14",
+          "2026-08-15",
+          "2026-08-17",
+          "2026-08-18",
+          "2026-08-19",
+          "2026-08-20",
+          "2026-08-21",
+          "2026-08-22",
+          "2026-08-24",
+          "2026-08-25",
+          "2026-08-26",
+          "2026-08-27",
+          "2026-08-28"
+        ],
+        "holdout": [
+          "2026-08-31",
+          "2026-09-01",
+          "2026-09-02",
+          "2026-09-03",
+          "2026-09-04",
+          "2026-09-05",
+          "2026-09-07",
+          "2026-09-08",
+          "2026-09-09",
+          "2026-09-10",
+          "2026-09-11",
+          "2026-09-12",
+          "2026-09-14",
+          "2026-09-15",
+          "2026-09-16",
+          "2026-09-17",
+          "2026-09-18",
+          "2026-09-19",
+          "2026-09-23",
+          "2026-09-24",
+          "2026-09-25",
+          "2026-09-29",
+          "2026-09-30",
+          "2026-10-01",
+          "2026-10-02",
+          "2026-10-03"
+        ],
+        "embargo_days": 1
+      },
+      "configuration": {
+        "strategy": {
+          "strategy_type": "tmf_regime_pullback_v1",
+          "day_open_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "day_regular_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "night_profile": {
+            "stop_loss_points": 60.0,
+            "take_profit_points": 120.0,
+            "trail_stop_points": null,
+            "max_qty": 5,
+            "volume_threshold": 0,
+            "slippage_assumption": 1.0,
+            "breakout_lookback": 5
+          },
+          "day_open_phase_minutes": 45,
+          "v2_atr_period": 30,
+          "v2_noise_lookback_bars": 60,
+          "v2_initial_stop_atr_mult": 2.5,
+          "v2_trailing_stop_atr_mult": 2.0,
+          "v2_overheat_trailing_atr_mult": 1.0,
+          "v2_trailing_activation_atr_mult": 2.0,
+          "v2_pyramid_atr_mult": 1.0,
+          "v2_day_open_initial_stop_pct": 0.003,
+          "v2_day_open_trailing_stop_pct": 0.0022,
+          "v2_day_open_overheat_trailing_pct": 0.0015,
+          "v2_day_open_activation_pct": 0.003,
+          "v2_day_open_pyramid_pct": 0.0015,
+          "v2_regular_initial_stop_pct": 0.002,
+          "v2_regular_trailing_stop_pct": 0.0015,
+          "v2_regular_overheat_trailing_pct": 0.0012,
+          "v2_regular_activation_pct": 0.002,
+          "v2_regular_pyramid_pct": 0.0012,
+          "v2_night_initial_stop_pct": 0.0025,
+          "v2_night_trailing_stop_pct": 0.0018,
+          "v2_night_overheat_trailing_pct": 0.0013,
+          "v2_night_activation_pct": 0.0025,
+          "v2_night_pyramid_pct": 0.0013,
+          "v2_initial_noise_percentile": 0.9,
+          "v2_trailing_noise_percentile": 0.75,
+          "v2_overheat_noise_percentile": 0.75,
+          "v2_activation_noise_percentile": 0.9,
+          "v2_pyramid_noise_percentile": 0.75,
+          "v2_initial_noise_mult": 1.1,
+          "v2_trailing_noise_mult": 1.2,
+          "v2_overheat_noise_mult": 1.0,
+          "v2_activation_noise_mult": 1.0,
+          "v2_pyramid_noise_mult": 1.0,
+          "v2_variant": "baseline",
+          "v2_entry_breakout_lookback": null,
+          "v2_entry_min_vwap_deviation": 0.0,
+          "v2_entry_max_vwap_deviation": null,
+          "v2_entry_atr_cap": null,
+          "v2_entry_breakout_atr_buffer_mult": 0.0,
+          "v2_reversal_confirm_5m_bars": 0,
+          "v2_initial_stop_cap_points": null,
+          "v2_early_fail_bars": 0,
+          "v2_early_fail_min_progress_atr_mult": 0.0,
+          "v2_vwap_loss_exit_after_early_fail": false,
+          "indicator_entry_timeframe_minutes": 1,
+          "indicator_trend_timeframe_minutes": 5,
+          "indicator_entry_type": "pullback_breakout",
+          "indicator_longs_enabled": true,
+          "indicator_shorts_enabled": false,
+          "indicator_kd_long_max": 85.0,
+          "indicator_kd_short_min": 15.0,
+          "indicator_atr_stop_mult": 1.0,
+          "indicator_atr_target_mult": 1.0,
+          "indicator_touch_atr_mult": 0.15,
+          "indicator_trend_hist_min": 0.0,
+          "indicator_entry_hist_min": 0.0,
+          "indicator_require_psar_entry": false,
+          "indicator_trail_psar": true,
+          "indicator_trail_after_bars": 1,
+          "indicator_min_hold_bars": 1,
+          "indicator_cooldown_bars": 2
+        },
+        "risk": {
+          "starting_equity": 250000,
+          "initial_margin_per_contract": 28900.0,
+          "maintenance_margin_per_contract": 20150.0,
+          "max_contracts_hard": 1,
+          "max_margin_usage_pct": 0.3,
+          "margin_usage_limit": 0.3,
+          "risk_per_trade_pct": 0.005,
+          "single_trade_risk_pct": 0.005,
+          "stress_points": 2000.0,
+          "total_position_risk_pct": 0.2,
+          "user_max_contracts": 1,
+          "daily_loss_limit_pct": 0.02,
+          "max_drawdown_pct": 0.08,
+          "max_open_loss_base": 5000.0,
+          "cooldown_bars": 3,
+          "flatten_before_close_minutes": 5,
+          "no_new_position_before_close_minutes": 15,
+          "holding_policy": "day_only",
+          "no_open_on_expiry_day": true,
+          "no_open_days_before_expiry": 0,
+          "max_quote_age_seconds": 30.0
+        },
+        "cost": {
+          "broker_fee_per_side": 20.0,
+          "exchange_fee_per_side": 2.0,
+          "futures_tax_per_side": 0.0,
+          "slippage_ticks_day": 1.0,
+          "slippage_ticks_night": 2.0,
+          "cost_model_version": "v2.0",
+          "futures_tax_rate": 2e-05
+        },
+        "product": "FuturesProductSpec(symbol='TMF', name='微型臺指期貨', point_value=10.0, tick_size=1.0, initial_margin=28900.0, maintenance_margin=20150.0, currency='TWD', exchange='TAIFEX')",
+        "engine_source_hashes": {
+          "__init__.py": "599fb7521d9ea2ac84dcb3f47527bfe2fe8f0798d109040c9cdc4866894313fe",
+          "bot_runner.py": "1f05cf48365d124419708f8051d0faa668ed26666ac6dac2c56b50abeaf781f8",
+          "cost_model.py": "3355d29898ac859b03d319300c700e2e3c3668fb99003d332aeb8f6afc4915f9",
+          "futures_risk_sizing.py": "ad0370eb8970efe70d54c6b7f99edc4be2a87837e69e0ee86871556287883cf6",
+          "indicator_combo_strategy.py": "badef3e2339c00858d06004d55f04c25c859f63a785fb1752db6149aeb8fb2a0",
+          "margin_sync.py": "b93b67a4256c636f9111d23985eb95e5c8b2e094b08f811884017c3060a1ee3c",
+          "paper_account.py": "74c74f1be80c9d49150e25232027ba60d9116b9e4176c1a00cb422aa7b9e9254",
+          "regime_pullback_strategy.py": "8d5a8e1e74304dcff1a5168566e0f1203adb3ec6f3b2608da771e2419f82dc77",
+          "replay_engine.py": "cad2fa9029d056b5af79dba54566128c06002bc1066bafb76b6aa3ede34aa37f",
+          "research.py": "a6979cda4f2a708d72e5644f237062f869cb468b4b961727c1db369ac8196d49",
+          "risk_engine.py": "795b7c2068d4cc1fca36580951bcfe5e5d8733fe1a7f89a053f95248025bc969",
+          "simulation_broker.py": "5e640c44da60d2b1ebea4966b0f8c0b5685a77c2707f302e762f4b9660baf9c3",
+          "strategy_engine.py": "eed2e619bf39cecd3d4246c065c1ca93db2600611ed52a977e4a28f77286cfcf",
+          "strategy_v2.py": "b831afab7f1f9ee27f965effe9fb980a5487f5f0b1a80cc7c7a75ce485e0a914",
+          "tmf_kd_macd_ma_strategy.py": "94791e010b7327240e8a284861d977d71975d75ee6a0e20df531b8ab0d1caf5d"
+        }
+      },
+      "segments": {
+        "train": {
+          "base": {
+            "summary": {
+              "trade_count": 52,
+              "win_count": 22,
+              "loss_count": 30,
+              "win_rate": 42.31,
+              "total_pnl": -6683.0,
+              "avg_pnl": -128.52,
+              "max_win": 1376.0,
+              "max_loss": -1672.0,
+              "profit_factor": 0.68,
+              "total_return_pct": -2.67,
+              "max_drawdown_pct": 4.06,
+              "entry_filter_counts": {
+                "entry_time_window": 2147,
+                "warmup": 14,
+                "range_regime": 8040,
+                "chase_limit": 1188,
+                "no_pullback_trigger": 676,
+                "low_volume": 1189,
+                "cooldown": 133,
+                "volatility_shock": 85,
+                "cost_too_large": 87,
+                "session_signal_cap": 651,
+                "direction_data_stale": 11
+              },
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 52,
+                "expectancy_net": -128.51923076923077,
+                "profit_factor": 0.6765716498088371,
+                "total_net_pnl": -6683.0,
+                "max_drawdown_pct": 4.058593904025867,
+                "win_rate_pct": 42.30769230769231,
+                "average_win": 635.4545454545455,
+                "average_loss": -688.7666666666667,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-04": {
+                    "trades": 2,
+                    "net_pnl": 1490.0
+                  },
+                  "2026-05": {
+                    "trades": 20,
+                    "net_pnl": -3094.0
+                  },
+                  "2026-06": {
+                    "trades": 21,
+                    "net_pnl": -2721.0
+                  },
+                  "2026-07": {
+                    "trades": 9,
+                    "net_pnl": -2358.0
+                  }
+                },
+                "side": {
+                  "sell": {
+                    "trades": 6,
+                    "net_pnl": 48.0
+                  },
+                  "buy": {
+                    "trades": 46,
+                    "net_pnl": -6731.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 46,
+                    "net_pnl": -5909.0
+                  },
+                  "day": {
+                    "trades": 6,
+                    "net_pnl": -774.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 7,
+              "worst_trade": -1672.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 52,
+              "expectancy_net": -128.51923076923077,
+              "profit_factor": 0.6765716498088371,
+              "total_net_pnl": -6683.0,
+              "max_drawdown_pct": 4.06,
+              "win_rate_pct": 42.30769230769231,
+              "average_win": 635.4545454545455,
+              "average_loss": -688.7666666666667,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 44,
+              "win_count": 20,
+              "loss_count": 24,
+              "win_rate": 45.45,
+              "total_pnl": -5148.0,
+              "avg_pnl": -117.0,
+              "max_win": 1356.0,
+              "max_loss": -1344.0,
+              "profit_factor": 0.71,
+              "total_return_pct": -2.06,
+              "max_drawdown_pct": 3.42,
+              "entry_filter_counts": {
+                "entry_time_window": 2188,
+                "warmup": 14,
+                "range_regime": 8119,
+                "chase_limit": 1109,
+                "no_pullback_trigger": 598,
+                "low_volume": 1051,
+                "cooldown": 111,
+                "volatility_shock": 88,
+                "cost_too_large": 558,
+                "session_signal_cap": 424,
+                "direction_data_stale": 11
+              },
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 44,
+                "expectancy_net": -117.0,
+                "profit_factor": 0.7094808126410835,
+                "total_net_pnl": -5148.0,
+                "max_drawdown_pct": 3.4243971968167237,
+                "win_rate_pct": 45.45454545454545,
+                "average_win": 628.6,
+                "average_loss": -738.3333333333334,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-04": {
+                    "trades": 2,
+                    "net_pnl": 1410.0
+                  },
+                  "2026-05": {
+                    "trades": 17,
+                    "net_pnl": -2148.0
+                  },
+                  "2026-06": {
+                    "trades": 18,
+                    "net_pnl": -2856.0
+                  },
+                  "2026-07": {
+                    "trades": 7,
+                    "net_pnl": -1554.0
+                  }
+                },
+                "side": {
+                  "sell": {
+                    "trades": 6,
+                    "net_pnl": -192.0
+                  },
+                  "buy": {
+                    "trades": 38,
+                    "net_pnl": -4956.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 38,
+                    "net_pnl": -4254.0
+                  },
+                  "day": {
+                    "trades": 6,
+                    "net_pnl": -894.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 4,
+              "worst_trade": -1344.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 44,
+              "expectancy_net": -117.0,
+              "profit_factor": 0.7094808126410835,
+              "total_net_pnl": -5148.0,
+              "max_drawdown_pct": 3.42,
+              "win_rate_pct": 45.45454545454545,
+              "average_win": 628.6,
+              "average_loss": -738.3333333333334,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        },
+        "validation": {
+          "base": {
+            "summary": {
+              "trade_count": 13,
+              "win_count": 3,
+              "loss_count": 10,
+              "win_rate": 23.08,
+              "total_pnl": -4776.0,
+              "avg_pnl": -367.38,
+              "max_win": 1178.0,
+              "max_loss": -1382.0,
+              "profit_factor": 0.39,
+              "total_return_pct": -1.91,
+              "max_drawdown_pct": 2.29,
+              "entry_filter_counts": {
+                "warmup": 20,
+                "range_regime": 2696,
+                "entry_time_window": 675,
+                "low_volume": 340,
+                "no_pullback_trigger": 200,
+                "chase_limit": 315,
+                "session_signal_cap": 280,
+                "volatility_shock": 15,
+                "cooldown": 38,
+                "direction_data_stale": 3,
+                "cost_too_large": 38
+              },
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "insufficient_evidence",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 13,
+                "expectancy_net": -367.38461538461536,
+                "profit_factor": 0.3884763124199744,
+                "total_net_pnl": -4776.0,
+                "max_drawdown_pct": 2.2932,
+                "win_rate_pct": 23.076923076923077,
+                "average_win": 1011.3333333333334,
+                "average_loss": -781.0,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-08": {
+                    "trades": 13,
+                    "net_pnl": -4776.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 9,
+                    "net_pnl": -3708.0
+                  },
+                  "sell": {
+                    "trades": 4,
+                    "net_pnl": -1068.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 10,
+                    "net_pnl": -3440.0
+                  },
+                  "day": {
+                    "trades": 3,
+                    "net_pnl": -1336.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 6,
+              "worst_trade": -1382.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "insufficient_evidence",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 13,
+              "expectancy_net": -367.38461538461536,
+              "profit_factor": 0.3884763124199744,
+              "total_net_pnl": -4776.0,
+              "max_drawdown_pct": 2.29,
+              "win_rate_pct": 23.076923076923077,
+              "average_win": 1011.3333333333334,
+              "average_loss": -781.0,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 10,
+              "win_count": 2,
+              "loss_count": 8,
+              "win_rate": 20.0,
+              "total_pnl": -5770.0,
+              "avg_pnl": -577.0,
+              "max_win": 1158.0,
+              "max_loss": -1402.0,
+              "profit_factor": 0.26,
+              "total_return_pct": -2.31,
+              "max_drawdown_pct": 2.7,
+              "entry_filter_counts": {
+                "warmup": 20,
+                "range_regime": 2761,
+                "entry_time_window": 690,
+                "low_volume": 278,
+                "no_pullback_trigger": 175,
+                "chase_limit": 288,
+                "session_signal_cap": 202,
+                "volatility_shock": 15,
+                "cost_too_large": 184,
+                "cooldown": 30,
+                "direction_data_stale": 3
+              },
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "insufficient_evidence",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 10,
+                "expectancy_net": -577.0,
+                "profit_factor": 0.26082500640532924,
+                "total_net_pnl": -5770.0,
+                "max_drawdown_pct": 2.7036000000000002,
+                "win_rate_pct": 20.0,
+                "average_win": 1018.0,
+                "average_loss": -975.75,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-08": {
+                    "trades": 10,
+                    "net_pnl": -5770.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 6,
+                    "net_pnl": -4182.0
+                  },
+                  "sell": {
+                    "trades": 4,
+                    "net_pnl": -1588.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 7,
+                    "net_pnl": -4374.0
+                  },
+                  "day": {
+                    "trades": 3,
+                    "net_pnl": -1396.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 5,
+              "worst_trade": -1402.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "insufficient_evidence",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 10,
+              "expectancy_net": -577.0,
+              "profit_factor": 0.26082500640532924,
+              "total_net_pnl": -5770.0,
+              "max_drawdown_pct": 2.7,
+              "win_rate_pct": 20.0,
+              "average_win": 1018.0,
+              "average_loss": -975.75,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        },
+        "holdout": {
+          "base": {
+            "summary": {
+              "trade_count": 20,
+              "win_count": 8,
+              "loss_count": 12,
+              "win_rate": 40.0,
+              "total_pnl": -4963.0,
+              "avg_pnl": -248.15,
+              "max_win": 1446.0,
+              "max_loss": -2282.0,
+              "profit_factor": 0.51,
+              "total_return_pct": -1.99,
+              "max_drawdown_pct": 2.51,
+              "entry_filter_counts": {
+                "entry_time_window": 710,
+                "warmup": 14,
+                "range_regime": 2750,
+                "chase_limit": 347,
+                "low_volume": 335,
+                "no_pullback_trigger": 173,
+                "cooldown": 52,
+                "volatility_shock": 12,
+                "direction_data_stale": 16,
+                "cost_too_large": 96,
+                "session_signal_cap": 120
+              },
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "review_required",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 20,
+                "expectancy_net": -248.15,
+                "profit_factor": 0.5077853813349201,
+                "total_net_pnl": -4963.0,
+                "max_drawdown_pct": 2.5076,
+                "win_rate_pct": 40.0,
+                "average_win": 640.0,
+                "average_loss": -840.25,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-09": {
+                    "trades": 16,
+                    "net_pnl": -6067.0
+                  },
+                  "2026-10": {
+                    "trades": 4,
+                    "net_pnl": 1104.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 14,
+                    "net_pnl": -5621.0
+                  },
+                  "sell": {
+                    "trades": 6,
+                    "net_pnl": 658.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 16,
+                    "net_pnl": -3889.0
+                  },
+                  "day": {
+                    "trades": 4,
+                    "net_pnl": -1074.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 5,
+              "worst_trade": -2282.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "review_required",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 20,
+              "expectancy_net": -248.15,
+              "profit_factor": 0.5077853813349201,
+              "total_net_pnl": -4963.0,
+              "max_drawdown_pct": 2.51,
+              "win_rate_pct": 40.0,
+              "average_win": 640.0,
+              "average_loss": -840.25,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          },
+          "double_slippage": {
+            "summary": {
+              "trade_count": 11,
+              "win_count": 4,
+              "loss_count": 7,
+              "win_rate": 36.36,
+              "total_pnl": -2700.0,
+              "avg_pnl": -245.45,
+              "max_win": 1426.0,
+              "max_loss": -1332.0,
+              "profit_factor": 0.56,
+              "total_return_pct": -1.08,
+              "max_drawdown_pct": 1.51,
+              "entry_filter_counts": {
+                "entry_time_window": 727,
+                "warmup": 14,
+                "range_regime": 2834,
+                "chase_limit": 292,
+                "low_volume": 248,
+                "no_pullback_trigger": 150,
+                "cooldown": 29,
+                "volatility_shock": 14,
+                "direction_data_stale": 16,
+                "cost_too_large": 339,
+                "session_signal_cap": 36
+              },
+              "research_assessment": {
+                "policy_version": "research-gates-v1",
+                "status": "insufficient_evidence",
+                "reasons": [
+                  "成熟交易少於100筆，樣本不足",
+                  "成本後每筆期望值非正"
+                ],
+                "sample_size": 11,
+                "expectancy_net": -245.45454545454547,
+                "profit_factor": 0.5638126009693053,
+                "total_net_pnl": -2700.0,
+                "max_drawdown_pct": 1.5100356031151727,
+                "win_rate_pct": 36.36363636363637,
+                "average_win": 872.5,
+                "average_loss": -884.2857142857143,
+                "cost_model_version": "v2.0",
+                "live_trading_authorized": false
+              }
+            },
+            "stability": {
+              "realized_groups": {
+                "month": {
+                  "2026-09": {
+                    "trades": 8,
+                    "net_pnl": -3308.0
+                  },
+                  "2026-10": {
+                    "trades": 3,
+                    "net_pnl": 608.0
+                  }
+                },
+                "side": {
+                  "buy": {
+                    "trades": 6,
+                    "net_pnl": -2370.0
+                  },
+                  "sell": {
+                    "trades": 5,
+                    "net_pnl": -330.0
+                  }
+                },
+                "entry_session": {
+                  "night": {
+                    "trades": 7,
+                    "net_pnl": -1546.0
+                  },
+                  "day": {
+                    "trades": 4,
+                    "net_pnl": -1154.0
+                  }
+                }
+              },
+              "max_consecutive_losses": 3,
+              "worst_trade": -1332.0
+            },
+            "assessment": {
+              "policy_version": "research-gates-v1",
+              "status": "insufficient_evidence",
+              "reasons": [
+                "成熟交易少於100筆，樣本不足",
+                "成本後每筆期望值非正"
+              ],
+              "sample_size": 11,
+              "expectancy_net": -245.45454545454547,
+              "profit_factor": 0.5638126009693053,
+              "total_net_pnl": -2700.0,
+              "max_drawdown_pct": 1.51,
+              "win_rate_pct": 36.36363636363637,
+              "average_win": 872.5,
+              "average_loss": -884.2857142857143,
+              "cost_model_version": "v2.0",
+              "live_trading_authorized": false
+            }
+          }
+        }
+      }
+    }
+  }
+}
