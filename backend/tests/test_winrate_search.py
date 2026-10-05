@@ -10,6 +10,7 @@ import pytest
 from paper_trading.strategy_engine import StrategyConfig
 from paper_trading.winrate_search import candidate_grid, ranked, run_search, select_candidates
 from paper_trading.winrate_search import HIGH_FREQUENCY_POLICY, frequency_diagnostics
+from paper_trading.winrate_search import COST_REGIME_POLICY
 
 
 def row(cid, rate=60, n=100, expectancy=10, pf=1.2, dd=3):
@@ -189,3 +190,28 @@ def test_frequency_policy_rejects_different_data_before_creating_output(cli, tmp
     with pytest.raises(ValueError, match="preregistered snapshot"):
         cli.main()
     assert not output.exists()
+
+
+def test_cost_regime_grid_has_paired_controls_and_roundtrips():
+    grid = candidate_grid(COST_REGIME_POLICY)
+    assert len(grid) == len({c["candidate_id"] for c in grid}) == 12
+    for anchor in {c["anchor_id"] for c in grid}:
+        settings = [c["strategy_config"] for c in grid if c["anchor_id"] == anchor]
+        assert {(c["indicator_min_target_cost_ratio"], c["indicator_min_trend_efficiency"]) for c in settings} == {
+            (cost, regime) for cost in (0, 2, 3) for regime in (0, .3)}
+    for c in grid:
+        assert StrategyConfig.from_dict(c["strategy_config"]).to_dict() == c["strategy_config"]
+        assert c["strategy_config"]["indicator_max_tx_age_seconds"] == 60
+
+
+def test_ablations_evaluate_small_controls_but_cannot_select_them():
+    saved, calls = {}, []
+    def evaluate(segment, candidates, scenario):
+        calls.append((segment, len(candidates), scenario))
+        if segment == "holdout":
+            assert "selection" in saved
+        return [row(c["candidate_id"], n=59 if segment == "train" else 100) for c in candidates]
+    result = run_search(evaluate, lambda name, value: saved.update({name: deepcopy(value)}), COST_REGIME_POLICY)
+    assert calls[:2] == [("train", 12, "base"), ("validation", 12, "base")]
+    assert result["selection"]["highest_winrate_id"] is None
+    assert result["historical_test"] == []

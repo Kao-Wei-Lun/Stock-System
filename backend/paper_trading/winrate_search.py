@@ -19,6 +19,7 @@ class SearchPolicy:
     validation_min_trades: int = VALIDATION_MIN_TRADES
     shortlist_size: int = SHORTLIST_SIZE
     required_dataset_sha256: str | None = None
+    evaluate_all_candidates: bool = False
 
     def to_dict(self):
         return asdict(self)
@@ -29,9 +30,13 @@ DEFAULT_POLICY = SearchPolicy()
 # This policy is bound to the SAME snapshot, not portable thresholds for new dates.
 HIGH_FREQUENCY_POLICY = SearchPolicy("minute-frequency-grid-v1", 179, 82, 6,
     "15d2e7a99e91f28918c665523068c0a8d6bd82af524292256396b057f22035dc")
+COST_REGIME_POLICY = SearchPolicy("minute-cost-regime-grid-v1", 60, 20, 12,
+    HIGH_FREQUENCY_POLICY.required_dataset_sha256, True)
 
 
 def candidate_grid(policy: SearchPolicy = DEFAULT_POLICY) -> list[dict]:
+    if policy.version == COST_REGIME_POLICY.version:
+        return cost_regime_grid()
     if policy.version == HIGH_FREQUENCY_POLICY.version:
         return frequency_grid()
     if policy.version != DEFAULT_POLICY.version:
@@ -95,6 +100,32 @@ def frequency_diagnostics(trades, bars) -> dict:
             "fees_and_tax": sum(t["fee_total"] for t in trades)}
 
 
+def cost_regime_grid() -> list[dict]:
+    anchors = {"hf_kd_momentum_3m_s2_t0.5", "hf_pullback_reclaim_3m_s2_t1"}
+    candidates = []
+    for base in frequency_grid():
+        if base["candidate_id"] not in anchors:
+            continue
+        for ratio in (0, 2, 3):
+            for regime in (False, True):
+                config = {**base["strategy_config"],
+                          "indicator_min_target_cost_ratio": float(ratio),
+                          "indicator_min_trend_efficiency": .3 if regime else 0,
+                          "indicator_max_chase_atr": 1.5 if regime else 0,
+                          "indicator_max_tx_age_seconds": 60.0}
+                candidates.append({"candidate_id": f"cr_{base['candidate_id']}_c{ratio}_r{int(regime)}",
+                                   "anchor_id": base["candidate_id"], "strategy_config": config})
+    return candidates
+
+
+def validation_shortlist(training, policy):
+    # Ablations must retain low-sample and losing controls for fair comparison.
+    # Selection still requires BOTH minimum sample counts below.
+    if policy.evaluate_all_candidates:
+        return training
+    return ranked(training, policy.train_min_trades)[:policy.shortlist_size]
+
+
 def ranked(rows: list[dict], minimum_trades: int = 0) -> list[dict]:
     # Rank net winning trades, including losses/zero trades in the denominator.
     # Profitability is intentionally NOT an eligibility rule for the hit-rate table.
@@ -114,14 +145,15 @@ def balanced_eligible(row: dict) -> bool:
 
 
 def select_candidates(training: list[dict], validation: list[dict], policy: SearchPolicy = DEFAULT_POLICY) -> dict:
-    shortlist = ranked(training, policy.train_min_trades)[:policy.shortlist_size]
+    shortlist = validation_shortlist(training, policy)
     ids = {r["candidate_id"] for r in shortlist}
     if len({r["candidate_id"] for r in validation}) != len(validation):
         raise ValueError("Duplicate selection results")
     if {r["candidate_id"] for r in validation} != ids:
         raise ValueError("Selection must contain exactly the frozen training shortlist")
-    eligible = ranked(validation, policy.validation_min_trades)
     train_by_id = {r["candidate_id"]: r for r in shortlist}
+    eligible = [r for r in ranked(validation, policy.validation_min_trades)
+                if train_by_id[r["candidate_id"]]["assessment"]["sample_size"] >= policy.train_min_trades]
     balanced = [r for r in eligible if balanced_eligible(r) and balanced_eligible(train_by_id[r["candidate_id"]])]
     return {"policy_version": policy.version, "shortlist": sorted(ids),
             "highest_winrate_id": eligible[0]["candidate_id"] if eligible else None,
@@ -141,7 +173,7 @@ def run_search(evaluate_phase, persist, policy: SearchPolicy = DEFAULT_POLICY) -
     training = evaluate_phase("train", grid, "base")
     persist("training", training)
     train_ranking = ranked(training)
-    shortlist = ranked(training, policy.train_min_trades)[:policy.shortlist_size]
+    shortlist = validation_shortlist(training, policy)
     by_id = {c["candidate_id"]: c for c in grid}
     validation = evaluate_phase("validation", [by_id[r["candidate_id"]] for r in shortlist], "base")
     persist("validation", validation)

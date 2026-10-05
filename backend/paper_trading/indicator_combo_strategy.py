@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
-from paper_trading.cost_model import OrderSide, SessionType
+from paper_trading.cost_model import CostModel, OrderSide, SessionType, TMF_SPEC
 from paper_trading.simulation_broker import Bar
 from paper_trading.strategy_engine import (
     Signal,
@@ -99,8 +100,18 @@ class ClockBarAggregator:
 class IndicatorComboStrategyEngine:
     """TMF strategies built from TXF EMA/MACD trend and TMF KD/PSAR/ATR timing."""
 
-    def __init__(self, config: Optional[StrategyConfig] = None):
+    def __init__(self, config: Optional[StrategyConfig] = None, cost_model=None, product=TMF_SPEC):
         self.config = config or StrategyConfig.from_dict({"strategy_type": "tmf_pullback_breakout"})
+        self.cost_model, self.product = cost_model or CostModel(), product
+        self._last_tx_time = None
+        self.filter_counts = Counter()
+        for name in ("indicator_min_target_cost_ratio", "indicator_min_trend_efficiency",
+                     "indicator_max_chase_atr", "indicator_max_tx_age_seconds"):
+            value = float(self._setting(name))
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"Invalid entry gate: {name}")
+        if self._setting("indicator_min_trend_efficiency") > 1:
+            raise ValueError("Trend efficiency must be between zero and one")
         self._tx_aggregator = ClockBarAggregator(self._setting("indicator_trend_timeframe_minutes"))
         self._tmf_aggregator = ClockBarAggregator(self._setting("indicator_entry_timeframe_minutes"))
         self._trend_bars: list[Bar] = []
@@ -132,6 +143,7 @@ class IndicatorComboStrategyEngine:
         return float(self._entry_snapshot.get("atr14") or 0.0)
 
     def update_tx_bar(self, bar: Bar) -> None:
+        self._last_tx_time = bar.time
         completed = self._tx_aggregator.update(bar)
         if completed is None:
             return
@@ -251,6 +263,7 @@ class IndicatorComboStrategyEngine:
         self.clear_position_info()
         self.signals.clear()
         self._cooldown_remaining = 0
+        self.filter_counts.clear()
 
     def _setting(self, name: str):
         getter = getattr(self.config, "indicator_setting", None)
@@ -289,6 +302,55 @@ class IndicatorComboStrategyEngine:
         ):
             return SignalDirection.SHORT
         return SignalDirection.NEUTRAL
+
+    def _entry_gates_pass(self, bar: Bar, session: SessionType) -> bool:
+        """Only called for an otherwise valid entry; never gates position exits.
+
+        The first failed filter is counted, so counts are NOT independent effects.
+        Target/cost is potential price travel, not an estimate of expected profit.
+        """
+        cost_ratio = self._setting("indicator_min_target_cost_ratio")
+        min_er = self._setting("indicator_min_trend_efficiency")
+        chase = self._setting("indicator_max_chase_atr")
+        max_age = self._setting("indicator_max_tx_age_seconds")
+        if not any((cost_ratio, min_er, chase, max_age)):
+            return True
+
+        def block(reason):
+            self.filter_counts[reason] += 1
+            return False
+
+        if max_age:
+            age = (bar.time - self._last_tx_time).total_seconds() if self._last_tx_time else math.inf
+            if not 0 <= age <= max_age:
+                return block("direction_data_stale")
+        snapshot = self._entry_snapshot or {}
+        atr = snapshot.get("atr14")
+        if not _finite(atr, bar.close) or atr <= 0 or bar.close <= 0:
+            return block("invalid_gate_input")
+        if cost_ratio:
+            cost = self.cost_model.total_estimated_cost(1, session, self.product, bar.close)
+            target_value = atr * self._setting("indicator_atr_target_mult") * self.product.point_value
+            if not _finite(cost, target_value) or cost < 0 or target_value <= 0:
+                return block("invalid_gate_input")
+            if target_value < cost_ratio * cost:
+                return block("target_cost_ratio")
+        if min_er:
+            if len(self._trend_bars) < 21:
+                return block("regime_warmup")
+            closes = [b.close for b in self._trend_bars[-21:]]
+            if not _finite(*closes):
+                return block("invalid_gate_input")
+            path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
+            er = abs(closes[-1] - closes[0]) / path if path else 0.0
+            if er < min_er:
+                return block("range_regime")
+        if chase:
+            ma = snapshot.get("ema20")
+            if not _finite(ma) or abs(bar.close - ma) > chase * atr:
+                return block("chase_limit")
+        self.filter_counts["entry_gates_passed"] += 1
+        return True
 
     def _check_entry(self, bar: Bar, session: SessionType) -> Optional[Signal]:
         snapshot = self._entry_snapshot
@@ -362,6 +424,13 @@ class IndicatorComboStrategyEngine:
         if bool(self._setting("indicator_require_psar_entry")):
             long_trigger = long_trigger and snapshot["ptrend"] == 1 and snapshot["psar"] < bar.close
             short_trigger = short_trigger and snapshot["ptrend"] == -1 and snapshot["psar"] > bar.close
+
+        long_candidate = (bool(self._setting("indicator_longs_enabled"))
+                          and self._current_direction == SignalDirection.LONG and kd_long and macd_long and long_trigger)
+        short_candidate = (bool(self._setting("indicator_shorts_enabled"))
+                           and self._current_direction == SignalDirection.SHORT and kd_short and macd_short and short_trigger)
+        if (long_candidate or short_candidate) and not self._entry_gates_pass(bar, session):
+            return None
 
         if (
             bool(self._setting("indicator_longs_enabled"))

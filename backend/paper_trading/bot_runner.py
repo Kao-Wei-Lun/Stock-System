@@ -128,7 +128,7 @@ class PaperTradingBot:
             self.strategy = TmfKdMacdMaStrategyEngine(self.strategy_config)
         elif self.strategy_config.strategy_type in INDICATOR_STRATEGY_TYPES:
             from paper_trading.indicator_combo_strategy import IndicatorComboStrategyEngine
-            self.strategy = IndicatorComboStrategyEngine(self.strategy_config)
+            self.strategy = IndicatorComboStrategyEngine(self.strategy_config, self.cost_model, self.product)
         else:
             self.strategy = StrategyEngine(self.strategy_config)
 

@@ -18,7 +18,7 @@ from paper_trading.replay_engine import ReplayEngine
 from paper_trading.research import assess_strategy, chronological_partitions, trade_stability_breakdown
 from paper_trading.risk_engine import RiskConfig
 from paper_trading.strategy_engine import StrategyConfig
-from paper_trading.winrate_search import (DEFAULT_POLICY, HIGH_FREQUENCY_POLICY,
+from paper_trading.winrate_search import (DEFAULT_POLICY, HIGH_FREQUENCY_POLICY, COST_REGIME_POLICY,
                                         candidate_grid, frequency_diagnostics, run_search)
 
 _SEGMENTS = {}
@@ -72,9 +72,10 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--workers", type=int, choices=(1, 2), default=2)
-    parser.add_argument("--policy", choices=("original", "higher-frequency"), default="original")
+    policies = {"original": DEFAULT_POLICY, "higher-frequency": HIGH_FREQUENCY_POLICY, "cost-regime": COST_REGIME_POLICY}
+    parser.add_argument("--policy", choices=policies, default="original")
     args = parser.parse_args()
-    policy = HIGH_FREQUENCY_POLICY if args.policy == "higher-frequency" else DEFAULT_POLICY
+    policy = policies[args.policy]
     raw = args.input.read_bytes()
     data = json.loads(raw)
     quality = validate_data(data)
@@ -82,7 +83,7 @@ def main():
     chronological_partitions(data["tx_bars"])
     dataset_hash = hashlib.sha256(raw).hexdigest()
     if policy.required_dataset_sha256 and dataset_hash != policy.required_dataset_sha256:
-        raise ValueError("Frequency baseline requires the preregistered snapshot; register a new policy for other data")
+        raise ValueError("Research baseline requires the preregistered snapshot; register a new policy for other data")
     sources = sorted((ROOT / "backend" / "paper_trading").glob("*.py")) + [Path(__file__).resolve(),
                 ROOT / "scripts" / "compare_futures_strategy.py"]
     manifest = {"policy_version": policy.version, "policy": policy.to_dict(),

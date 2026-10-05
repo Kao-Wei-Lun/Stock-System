@@ -264,6 +264,11 @@ class StrategyConfig:
     indicator_trail_after_bars: int = 1
     indicator_min_hold_bars: int = 1
     indicator_cooldown_bars: int = 2
+    # Optional research entry gates; zero preserves every legacy preset.
+    indicator_min_target_cost_ratio: float = 0.0
+    indicator_min_trend_efficiency: float = 0.0
+    indicator_max_chase_atr: float = 0.0
+    indicator_max_tx_age_seconds: float = 0.0
 
     def v2_setting(self, name: str):
         value = getattr(self, name)
@@ -357,6 +362,10 @@ class StrategyConfig:
             "indicator_trail_after_bars": self.indicator_setting("indicator_trail_after_bars"),
             "indicator_min_hold_bars": self.indicator_setting("indicator_min_hold_bars"),
             "indicator_cooldown_bars": self.indicator_setting("indicator_cooldown_bars"),
+            "indicator_min_target_cost_ratio": self.indicator_min_target_cost_ratio,
+            "indicator_min_trend_efficiency": self.indicator_min_trend_efficiency,
+            "indicator_max_chase_atr": self.indicator_max_chase_atr,
+            "indicator_max_tx_age_seconds": self.indicator_max_tx_age_seconds,
         }
 
     @classmethod
@@ -449,6 +458,10 @@ class StrategyConfig:
             indicator_trail_after_bars=int(indicator_value("indicator_trail_after_bars", 1)),
             indicator_min_hold_bars=int(indicator_value("indicator_min_hold_bars", 1)),
             indicator_cooldown_bars=int(indicator_value("indicator_cooldown_bars", 2)),
+            indicator_min_target_cost_ratio=float(data.get("indicator_min_target_cost_ratio", 0)),
+            indicator_min_trend_efficiency=float(data.get("indicator_min_trend_efficiency", 0)),
+            indicator_max_chase_atr=float(data.get("indicator_max_chase_atr", 0)),
+            indicator_max_tx_age_seconds=float(data.get("indicator_max_tx_age_seconds", 0)),
         )
 
 
