@@ -4,6 +4,7 @@ import asyncio
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Sequence
+from asset_return_metrics import cash_flow_adjusted_metrics
 
 
 BASE_CURRENCY = "TWD"
@@ -1594,6 +1595,7 @@ async def build_asset_performance_report(
                 "net_flow_base": 0.0,
                 "true_performance_base": 0.0,
                 "true_return_pct": 0.0,
+                **cash_flow_adjusted_metrics([]),
                 **daily_metadata,
                 "high_water_mark_base": 0.0,
                 "max_drawdown_pct": 0.0,
@@ -1712,6 +1714,7 @@ async def build_asset_performance_report(
             "net_flow_base": round(end_net_flow_base, 6),
             "true_performance_base": round(true_performance_base, 6),
             "true_return_pct": round(true_return_pct, 4),
+            **cash_flow_adjusted_metrics(series),
             **daily_metadata,
             "high_water_mark_base": round(high_water_mark, 6),
             "max_drawdown_pct": round(max_drawdown_pct, 4),

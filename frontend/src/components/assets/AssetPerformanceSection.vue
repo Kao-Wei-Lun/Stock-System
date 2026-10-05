@@ -45,6 +45,7 @@
     <div v-else class="asset-empty-state">
       目前沒有足夠的歷史快照可繪製資產走勢。
     </div>
+    <p v-for="warning in assetPerformanceSummary.return_warnings || []" :key="warning">{{ warning }}</p>
   </section>
 </template>
 
@@ -161,22 +162,40 @@ const summaryRows = computed(() => [
   },
   {
     key: "return",
-    label: "總報酬率",
+    label: "期初資產簡單報酬率",
     value: formatPercent(props.assetPerformanceSummary?.true_return_pct),
     tone: toneForValue(props.assetPerformanceSummary?.true_return_pct),
   },
   {
+    key: "twr",
+    label: "時間加權報酬（近似）",
+    value: formatPercent(props.assetPerformanceSummary?.twr_pct),
+    tone: toneForValue(props.assetPerformanceSummary?.twr_pct),
+  },
+  {
+    key: "mwr",
+    label: "資金加權期間報酬",
+    value: formatPercent(props.assetPerformanceSummary?.mwr_period_pct),
+    tone: toneForValue(props.assetPerformanceSummary?.mwr_period_pct),
+  },
+  {
     key: "annualized",
-    label: "年化報酬率",
-    value: EMPTY_MARK,
-    tone: "neutral",
-    title: "目前 API 尚未提供可靠年化報酬率欄位。",
+    label: "資金加權年化報酬",
+    value: formatPercent(props.assetPerformanceSummary?.mwr_annualized_pct),
+    tone: toneForValue(props.assetPerformanceSummary?.mwr_annualized_pct),
+    title: "至少365日且現金流有明確單一解才提供。",
   },
   {
     key: "drawdown",
-    label: "最大回撤",
+    label: "資產總額最大回撤",
     value: formatPercent(props.assetPerformanceSummary?.max_drawdown_pct),
     tone: toneForValue(props.assetPerformanceSummary?.max_drawdown_pct),
+  },
+  {
+    key: "twr-drawdown",
+    label: "排除入出金回撤（近似）",
+    value: formatPercent(props.assetPerformanceSummary?.twr_max_drawdown_pct),
+    tone: toneForValue(props.assetPerformanceSummary?.twr_max_drawdown_pct),
   },
 ]);
 
