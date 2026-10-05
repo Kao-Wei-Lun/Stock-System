@@ -19,7 +19,7 @@ def build_feedback(log_dir, context):
             old = json.loads(path.read_text(encoding='utf-8'))
             history.append({'date': old['report_date'], 'market_context': old.get('market_context', {}),
                             'data_quality': old.get('data_quality', {}),
-                            'plan_count': len([p for p in old.get('observation_plans', []) if p.get('plan_id')])})
+                            'plan_count': len([p for p in old.get('observation_plans', []) if p.get('plan_id')]) if 'observation_plans' in old else None})
         except (ValueError, KeyError):
             warnings.append(f'{path.name} 無法讀取')
     history = history[-5:]
@@ -79,12 +79,15 @@ def feedback_lines(context):
     lines += ['', '### 近五次市場快照變化', '', '| 日期 | 風險 | 盤勢 | 操作姿態 | 合格計畫數 |', '|---|---|---|---|---:|']
     history = feedback.get('market_history', [])
     labels = {'high': '高', 'medium': '中', 'low': '低', 'unknown': '未知', 'risk_off': '風險趨避',
-              'risk_on': '偏多', 'neutral': '中性', 'offensive': '偏進攻', 'defensive': '偏防守', 'balanced': '均衡'}
+              'risk_on': '風險偏好', 'neutral': '中性', 'offensive': '偏進攻', 'defensive': '偏防守', 'balanced': '均衡',
+              'bullish': '偏多', 'bearish': '偏空', 'aggressive': '積極', 'conservative': '保守', 'wait': '觀望',
+              'selective_rotation': '選擇性輪動', 'selective': '選擇性觀察', 'selective_watchlist': '精選觀察清單'}
     for item in history + [{'date': context.get('report_date'), 'market_context': context.get('market_context', {}),
-                           'plan_count': len([p for p in context.get('observation_plans', []) if p.get('plan_id')])}]:
+                           'plan_count': len([p for p in context.get('observation_plans', []) if p.get('plan_id')]) if 'observation_plans' in context else None}]:
         market = item['market_context']
         values = [labels.get(market.get(k), str(market.get(k) or '未提供')) for k in ('overall_risk', 'regime', 'trade_posture')]
-        lines.append(f"| {item['date']} | {' | '.join(values)} | {item['plan_count']} |")
+        count = item['plan_count'] if item['plan_count'] is not None else '舊格式未提供'
+        lines.append(f"| {item['date']} | {' | '.join(values)} | {count} |")
     if len(history) < 3:
         lines.append('- 歷史快照不足三次，暫不宣稱已有跨日確認。')
     lines += ['', '### 策略計畫驗證與不追價名單', '', '| 策略 | 獨立型態 | 成熟筆數 | 成本後勝率 | 平均／中位報酬 |', '|---|---:|---:|---:|---|']

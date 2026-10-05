@@ -55,4 +55,6 @@ article { border-top: 1px solid var(--border, #555); padding-top: 10px; margin-t
 dl { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 12px; }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 button, summary { cursor: pointer; }
+button { color: var(--text1, #e5f5ff); background: transparent; border: 1px solid var(--border, #415565); border-radius: 5px; padding: 4px 8px; }
+button:disabled { opacity: .6; cursor: wait; }
 </style>

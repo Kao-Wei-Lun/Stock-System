@@ -21,8 +21,10 @@ if str(BACKEND_DIR) not in sys.path:
 
 try:
     from daily_report.delivery import build_delivery_bodies
+    from daily_report.feedback import build_feedback, feedback_lines
 except ImportError:
     from scripts.daily_report.delivery import build_delivery_bodies
+    from scripts.daily_report.feedback import build_feedback, feedback_lines
 
 from database import db
 
@@ -519,6 +521,8 @@ def build_report(ctx: dict[str, Any], analysis: str, base: str) -> str:
         f"- Codex/AI 分析輸入 JSON 已保存：`{PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'}`",
         "- 風險提醒：本報告不下單、不保證報酬，所有候選僅作觀察清單。",
     ]
+    feedback_context = {**ctx, 'decision_feedback': ctx.get('decision_feedback') or build_feedback(PROJECT_ROOT / 'log', ctx)}
+    lines.extend(['', '## 盤中追蹤與計畫檢討（備援資料）', *feedback_lines(feedback_context)])
     return "\n".join(lines).strip() + "\n"
 
 

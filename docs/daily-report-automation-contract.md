@@ -2,7 +2,7 @@
 
 排程維持平日19:30、本機專案、原模型與收件人設定。使用專案 `venv/Scripts/python.exe`，先產製 context-only，再由 Codex 閱讀固定快照撰寫分析，最後以 `--require-snapshot` 寄送。休市日須依官方公告確認並跳過；目前 readiness 的日期函式只辨識週末，尚非完整交易所行事曆。
 
-分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 observation_plans、plan_evaluations、signal_backtest_summary、futures_research_health。不得自訂替代評分，不把未成熟算失败，不推算未提供的持倉／期貨觸發價，不宣稱新策略已證實獲利。所有原有完整章節與風險提醒保留。
+分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、plan_evaluations、signal_backtest_summary、futures_research_health。decision_feedback 提供盤中條件事件、近五次市場快照、去除重複型態後的成熟計畫統計；觸發不是成交，日 K 模擬績效與盤中事件不能混算。不得自訂替代評分，不把未成熟算失敗，不推算未提供的持倉／期貨觸發價，不宣稱新策略已證實獲利。所有原有完整章節與風險提醒保留。
 
 產製階段會固定預覽，記錄 `log/report_snapshot_DATE.json`；正式階段驗證 context、preview 的 SHA-256 與 AI 的 snapshot_id，任何不符應重做整個快照與分析。`log/report_deliveries` 保存寄送狀態，只含雜湊與日期，不保存收件人。相同日期、內容與收件人集合不得重寄；pending_or_unknown 不能因逾時而自動解鎖，須先核對 SMTP 紀錄。確定尚未送出的失敗可人工留存舊紀錄後處理，不得自動刪除紀錄。
 

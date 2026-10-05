@@ -1,4 +1,5 @@
 import json
+import pytest
 from scripts.daily_report.feedback import build_feedback, feedback_lines
 from scripts.daily_report.decision import decision_lines, snapshot_id
 
@@ -21,6 +22,7 @@ def test_history_excludes_today_future_and_uses_last_five(tmp_path):
         (tmp_path / f'codex_report_context_{date}.json').write_text(json.dumps({'report_date': date, 'market_context': {'regime': 'neutral'}}))
     result = build_feedback(tmp_path, {'report_date': '2026-10-08'})
     assert [r['date'] for r in result['market_history']] == [f'2026-10-{n:02}' for n in range(3, 8)]
+    assert result['market_history'][0]['plan_count'] is None  # Old format is not zero opportunities.
 
 
 def test_feedback_is_hashed_and_rendered_without_removing_existing_sections(tmp_path):
@@ -34,3 +36,16 @@ def test_feedback_is_hashed_and_rendered_without_removing_existing_sections(tmp_
     assert '今日盤中計畫追蹤' in text
     assert '不能解讀為沒有交易機會' in text
     assert '歷史快照不足三次' in text
+
+
+@pytest.mark.parametrize('name', ['codex_daily_report_fallback', 'codex_daily_report_direct_db'])
+def test_fallback_reports_include_shared_feedback(name, tmp_path, monkeypatch):
+    import importlib
+    report = importlib.import_module('scripts.' + name)
+    monkeypatch.setattr(report, 'PROJECT_ROOT', tmp_path)
+    context = {'report_date': '2026-10-05', 'coverage': {}, 'analysis_coverage': {}, 'chip_coverage': {},
+               'taifex': {}, 'stock_candidates': [], 'etf_fund_reit_candidates': [], 'sector_rotation': [],
+               'signal_validation': []}
+    text = report.build_report(context, '測試分析', 'http://localhost')
+    assert '今日盤中計畫追蹤' in text and '盤中追蹤與計畫檢討（備援資料）' in text
+    assert '不下單' in text
