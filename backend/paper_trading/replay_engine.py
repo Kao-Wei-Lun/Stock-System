@@ -494,6 +494,9 @@ class ReplayEngine:
         return result
 
     def _make_strategy(self):
+        if self.strategy_config.strategy_type == "tmf_opening_range_retest_v1":
+            from paper_trading.opening_range_strategy import OpeningRangeRetestStrategyEngine
+            return OpeningRangeRetestStrategyEngine(self.strategy_config, self.cost_model, self.product)
         if self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
             from paper_trading.regime_pullback_strategy import RegimePullbackStrategyEngine
             return RegimePullbackStrategyEngine(self.strategy_config, self.cost_model, self.product)

@@ -393,6 +393,8 @@ async def _start_paper_trading_bot_by_id(
     strategy_config = StrategyConfig.from_dict(
         bot_record.get("strategy_config") or account.get("strategy_config") or {},
     )
+    if strategy_config.strategy_type == 'tmf_opening_range_retest_v1':
+        raise HTTPException(400, '開盤區間回測策略目前僅供歷史研究，尚未開放即時 Bot')
     cost_model = CostModel.for_new_run(account.get("cost_model", {}))
     requested_product_symbol = str(bot_record.get("product_symbol") or "TMF").strip().upper()
     requested_direction_symbol = str(bot_record.get("direction_symbol") or "TXF").strip().upper()
@@ -719,7 +721,8 @@ async def get_strategy_research_health():
 @router.get("/research/strategies")
 async def get_available_research_strategies():
     """Capability check prevents new clients silently falling back on old servers."""
-    return {'strategy_types': ['tmf_regime_pullback_v1'], 'cost_model_version': 'v2.0',
+    return {'strategy_types': ['tmf_regime_pullback_v1', 'tmf_opening_range_retest_v1'], 'cost_model_version': 'v2.0',
+            'replay_only': ['tmf_opening_range_retest_v1'],
             'mode': 'paper_research', 'auto_activation': False}
 
 
