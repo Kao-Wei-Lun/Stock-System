@@ -49,7 +49,7 @@ def test_delivery_guard_blocks_pending_and_sent_reruns(tmp_path):
 def test_empty_and_degraded_front_page_does_not_invent_opportunities():
     report = '\n'.join(decision_lines({}, degraded=True))
     assert '新機會不可判定' in report and '尚無合格計畫' in report
-    assert '未取得真實持倉' in report and '未取得新版策略健康度' in report
+    assert '未取得真實持倉' in report and '期貨' not in report
 
 
 def test_smtp_timeout_after_data_is_not_retried(monkeypatch):
@@ -79,22 +79,42 @@ def test_full_degraded_report_snapshot_to_dry_run_without_network_or_email(tmp_p
     from scripts import ai_daily_report_tw as report
     from report_validation import validate_daily_tw_report_sections
     monkeypatch.setattr(report, '_report_log_dir', lambda: tmp_path / 'log')
-    monkeypatch.setattr(report, '_http_json', lambda *args, **kwargs: {})
+    requests = []
+    def fake_http(url, **kwargs):
+        requests.append(url)
+        if '/taifex/institutional' in url:
+            return {'spot_reference': [{'ticker': '^TWII', 'price': 22000, 'low': 21900}],
+                    'futures': {'private_derivative_marker': 'must_not_appear'}}
+        return {}
+    monkeypatch.setattr(report, '_http_json', fake_http)
     monkeypatch.setattr(report, '_market_news_records', lambda *args, **kwargs: [])
     monkeypatch.setenv('DAILY_REPORT_AI_ANALYSIS_ENABLED', 'false')
     markdown = report.build_report(base_url='http://example.invalid', report_date='2026-10-02')
     validate_daily_tw_report_sections(markdown)
     assert '新機會不可判定' in markdown
+    assert '大盤（^TWII）' in markdown and '22000.00' in markdown
+    assert '期貨' not in markdown and '選擇權' not in markdown and '夜盤' not in markdown
+    assert not any('/structured/' in url or '/research/health' in url for url in requests)
     monkeypatch.setattr(sender, 'PROJECT_ROOT', tmp_path)
     monkeypatch.setattr(sender, '_load_dotenv', lambda _: None)
     monkeypatch.setattr(sender, '_send_via_backend_email_api', lambda **kwargs: pytest.fail('must not send'))
     monkeypatch.setattr(sender, '_send_with_smtp', lambda *args: pytest.fail('must not send'))
     sender._freeze_snapshot('2026-10-02', markdown)
     context = json.loads((tmp_path / 'log/codex_report_context_2026-10-02.json').read_text(encoding='utf-8'))
+    assert 'taifex_summary' not in context and 'futures_research_health' not in context
+    assert 'must_not_appear' not in json.dumps(context)
     sender._codex_analysis_path('2026-10-02').write_text(
-        f"<!-- snapshot_id: {context['snapshot_id']} -->\n### 一句話結論\n資料不足，暫無可判定新機會。", encoding='utf-8')
+        f"<!-- snapshot_id: {context['snapshot_id']} -->\n### 一句話結論\n資料不足，暫無可判定新機會。\n### 期貨策略\nTMF 舊建議\n#### 訊號\n舊部位內容\n### 今日不做什麼\n不追價", encoding='utf-8')
     monkeypatch.setattr(sys, 'argv', ['send_daily_tw_report_email.py', '--date', '2026-10-02',
         '--skip-data-ready-wait', '--require-snapshot', '--dry-run', '--to', 'test@example.com'])
     assert sender.main() == 0
     assert (tmp_path / 'log/ai_daily_tw_report_2026-10-02.eml').exists()
     assert not (tmp_path / 'log/report_deliveries').exists()
+    from email import policy
+    from email.parser import BytesParser
+    message = BytesParser(policy=policy.default).parsebytes((tmp_path / 'log/ai_daily_tw_report_2026-10-02.eml').read_bytes())
+    for part in message.walk():
+        if part.get_content_type() in ('text/plain', 'text/html'):
+            body = part.get_content()
+            assert '期貨' not in body and 'TMF' not in body and '舊部位內容' not in body
+            assert '不追價' in body and '風險提醒' in body

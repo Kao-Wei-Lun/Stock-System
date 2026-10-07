@@ -102,7 +102,8 @@ def test_data_assembly_keeps_required_and_optional_sources_separate():
     assert assembled.momentum_candidates_raw == []
     assert assembled.taifex is None
     assert assembled.structured["futures"] == {"items": []}
-    assert any("taifex/institutional" in url for url in requests)
+    assert any("taifex/institutional" in url for url in requests)  # Still supplies spot index cards.
+    assert not any("/structured/" in url for url in requests)
 
 
 def test_rendering_facade_and_delivery_bodies_are_equivalent():

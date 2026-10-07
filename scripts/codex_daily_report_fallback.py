@@ -20,9 +20,11 @@ if str(BACKEND_DIR) not in sys.path:
 try:
     from daily_report.delivery import build_delivery_bodies
     from daily_report.feedback import build_feedback, feedback_lines
+    from daily_report.scope import REPORT_SCOPE, stock_only_markdown
 except ImportError:
     from scripts.daily_report.delivery import build_delivery_bodies
     from scripts.daily_report.feedback import build_feedback, feedback_lines
+    from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown
 
 
 def http_json(url: str, *, method: str = "GET", body: object | None = None, timeout: int = 180) -> object:
@@ -223,7 +225,6 @@ def build_context(base: str, report_date: str) -> dict:
     running = http_json(f"{base}/api/tw/history/status?interval=1d&status=running&limit=5000", timeout=60)
     pending = http_json(f"{base}/api/tw/history/status?interval=1d&status=pending&limit=5000", timeout=60)
     chips = http_json(f"{base}/api/tw/chips/coverage?date={report_date}", timeout=60)
-    taifex = http_json(f"{base}/api/taifex/institutional?date={report_date}", timeout=60)
     screener = http_json(
         f"{base}/api/screener/run",
         method="POST",
@@ -240,6 +241,7 @@ def build_context(base: str, report_date: str) -> dict:
         item["daily_bars_1m"] = fetch_recent_rows(base, str(item.get("ticker") or ""))
     return {
         "report_date": report_date,
+        "report_scope": REPORT_SCOPE,
         "generated_at_taipei": datetime.now().astimezone().isoformat(),
         "source_posture": "fallback_context_from_local_api_after_official_build_report_timed_out",
         "coverage": coverage,
@@ -247,7 +249,6 @@ def build_context(base: str, report_date: str) -> dict:
         "running_count": len(running.get("items") or []) if isinstance(running, dict) else None,
         "pending_count": len(pending.get("items") or []) if isinstance(pending, dict) else None,
         "chip_coverage": chips,
-        "taifex": taifex,
         "market_context": screener.get("market_context") if isinstance(screener, dict) else {},
         "candidates": items[:60],
         "stock_candidates": [x for x in items if not is_etf_like(x)][:30],
@@ -321,7 +322,7 @@ def analysis_markdown(ctx: dict) -> str:
         "| 防守 | 回測支撐不破但未突破 | 等二次放量或收盤確認，不追第一根急拉。 | 若資料池或 API 狀態轉差，所有候選降權。 |",
         "| 觀望 | 跌破失敗線、量縮或法人轉弱 | 保留觀察清單，等待新訊號。 | 不用新聞或單日分數取代風險控管。 |",
     ]
-    return "\n".join(lines).strip() + "\n"
+    return stock_only_markdown("\n".join(lines))
 
 
 def build_report(ctx: dict, analysis_text: str, base: str) -> str:
@@ -330,7 +331,6 @@ def build_report(ctx: dict, analysis_text: str, base: str) -> str:
     analysis_cov = ctx.get("analysis_coverage") or {}
     chips = ctx.get("chip_coverage") or {}
     market = ctx.get("market_context") or {}
-    taifex = ctx.get("taifex") or {}
     stocks = ctx.get("stock_candidates") or []
     etfs = ctx.get("etf_fund_reit_candidates") or []
     sectors = ctx.get("sector_rotation") or []
@@ -411,14 +411,13 @@ def build_report(ctx: dict, analysis_text: str, base: str) -> str:
         f"- GET /api/tw/universe/coverage?interval=1d：覆蓋率={fmt_num(coverage.get('coverage_pct'), 2)}%（{fmt_int(coverage.get('covered_count'))}/{fmt_int(coverage.get('universe_count'))}），最舊/最新資料日期={cell(coverage.get('oldest_latest_date'))} → {cell(coverage.get('newest_latest_date'))}",
         f"- GET /api/tw/universe/analysis-coverage?interval=1d：最新覆蓋率={fmt_num(analysis_cov.get('latest_coverage_pct'), 2)}%",
         f"- GET /api/tw/chips/coverage?date={report_date}：覆蓋率={fmt_num(chips.get('coverage_pct'), 2)}%，resolved_date={cell(chips.get('resolved_date'))}",
-        f"- GET /api/taifex/institutional?date={report_date}：resolved_date={cell(taifex.get('resolved_date'))}",
         f"- running={ctx.get('running_count')}；pending={ctx.get('pending_count')}",
         f"- Codex/AI 分析輸入 JSON 已保存：`{PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'}`",
         "- 風險提醒：本報告不下單、不保證報酬，所有候選僅作觀察清單。",
     ]
     feedback_context = {**ctx, 'decision_feedback': ctx.get('decision_feedback') or build_feedback(PROJECT_ROOT / 'log', ctx)}
     lines.extend(['', '## 盤中追蹤與計畫檢討（備援資料）', *feedback_lines(feedback_context)])
-    return "\n".join(lines).strip() + "\n"
+    return stock_only_markdown("\n".join(lines))
 
 
 def main() -> int:

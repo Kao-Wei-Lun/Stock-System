@@ -32,7 +32,7 @@ def test_feedback_is_hashed_and_rendered_without_removing_existing_sections(tmp_
     assert old_hash != snapshot_id(context)
     text = '\n'.join(decision_lines(context))
     assert '前次計畫與訊號驗證' in text
-    assert '期貨策略研究健康度' in text
+    assert '期貨' not in text
     assert '今日盤中計畫追蹤' in text
     assert '不能解讀為沒有交易機會' in text
     assert '歷史快照不足三次' in text
@@ -46,6 +46,8 @@ def test_fallback_reports_include_shared_feedback(name, tmp_path, monkeypatch):
     context = {'report_date': '2026-10-05', 'coverage': {}, 'analysis_coverage': {}, 'chip_coverage': {},
                'taifex': {}, 'stock_candidates': [], 'etf_fund_reit_candidates': [], 'sector_rotation': [],
                'signal_validation': []}
-    text = report.build_report(context, '測試分析', 'http://localhost')
+    text = report.build_report(context, '### 股票觀察\n保留股票分析\n### 期貨策略\n舊分析不應出現\n#### 部位\n不可洩漏\n### 風險提醒\n保留風險', 'http://localhost')
+    assert '期貨' not in text and '不可洩漏' not in text and '舊分析不應出現' not in text
+    assert '保留股票分析' in text and '保留風險' in text
     assert '今日盤中計畫追蹤' in text and '盤中追蹤與計畫檢討（備援資料）' in text
     assert '不下單' in text

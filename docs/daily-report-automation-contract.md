@@ -2,12 +2,12 @@
 
 排程維持平日19:30、本機專案、原模型與收件人設定。使用專案 `venv/Scripts/python.exe`，先產製 context-only，再由 Codex 閱讀固定快照撰寫分析，最後以 `--require-snapshot` 寄送。休市日須依官方公告確認並跳過；目前 readiness 的日期函式只辨識週末，尚非完整交易所行事曆。
 
-分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、plan_evaluations、signal_backtest_summary、futures_research_health。decision_feedback 提供盤中條件事件、近五次市場快照、去除重複型態後的成熟計畫統計；觸發不是成交，日 K 模擬績效與盤中事件不能混算。不得自訂替代評分，不把未成熟算失敗，不推算未提供的持倉／期貨觸發價，不宣稱新策略已證實獲利。所有原有完整章節與風險提醒保留。
+分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、plan_evaluations、signal_backtest_summary。decision_feedback 提供盤中條件事件、近五次市場快照、去除重複型態後的成熟計畫統計；觸發不是成交，日 K 模擬績效與盤中事件不能混算。不得自訂替代評分，不把未成熟算失敗，不推算未提供的持倉或觸發價，不宣稱新策略已證實獲利。每日報告僅分析股票、ETF、基金、REIT 與現貨大盤；不加入期貨／選擇權籌碼、夜盤資訊、期貨 Bot 健康度或相關策略。其餘原有完整章節與風險提醒保留。
 
 產製階段會固定預覽，記錄 `log/report_snapshot_DATE.json`；正式階段驗證 context、preview 的 SHA-256 與 AI 的 snapshot_id，任何不符應重做整個快照與分析。`log/report_deliveries` 保存寄送狀態，只含雜湊與日期，不保存收件人。相同日期、內容與收件人集合不得重寄；pending_or_unknown 不能因逾時而自動解鎖，須先核對 SMTP 紀錄。確定尚未送出的失敗可人工留存舊紀錄後處理，不得自動刪除紀錄。
 
 `auto` 與 `backend` 寄送失敗均停止，避免 API 已成功寄出但回應逾時後再次 SMTP 寄送。SMTP DATA 開始後的錯誤及部分收件人拒收視為結果未明，不自動重試。context-only 及 dry-run 不寄信；測試不接觸真實收件人。
 
-已經運行中的後端需在保存模擬狀態並正常維護重啟後載入新程式。未重啟前，期貨健康度欄位會明示不可用。排程不應自行停止既有 Bot。
+報告腳本於每次執行載入新版程式，本次報告範圍調整無須重啟後端。排程不應自行停止既有 Bot。
 
 排程機制參考：[OpenAI 官方排程文件](https://learn.chatgpt.com/docs/automations?surface=app)。本文件記錄本專案的流程規則，實際排程設定透過 Codex automation 工具更新。

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
 import os
@@ -111,21 +110,7 @@ def assemble_source_data(
         "futures": {"items": []},
         "options": {"items": []},
     }
-    try:
-        futures_url = (
-            f"{base_url}/api/taifex/structured/futures?date={report_date}&commodity="
-            + urllib.parse.quote("臺股期貨")
-            + "&limit=50"
-        )
-        options_url = (
-            f"{base_url}/api/taifex/structured/options?date={report_date}&commodity="
-            + urllib.parse.quote("臺指選擇權")
-            + "&limit=50"
-        )
-        structured["futures"] = http_json(futures_url, timeout=60)
-        structured["options"] = http_json(options_url, timeout=60)
-    except Exception:  # noqa: BLE001 - preserve available partial structured data
-        pass
+    # Keep the source container compatible; daily reports no longer fetch derivatives.
 
     return DailyReportSourceData(
         coverage=coverage,

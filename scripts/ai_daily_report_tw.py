@@ -28,6 +28,7 @@ try:
     from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from daily_report.decision import decision_lines, snapshot_id
     from daily_report.feedback import build_feedback
+    from daily_report.scope import REPORT_SCOPE, stock_only_markdown
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
     from scripts.daily_report import classification as report_classification
     from scripts.daily_report import rendering as report_rendering
@@ -37,6 +38,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from scripts.daily_report.decision import decision_lines, snapshot_id
     from scripts.daily_report.feedback import build_feedback
+    from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown
 
 
 def _now_tw() -> datetime:
@@ -929,7 +931,7 @@ def _news_relevance(record: dict, *, candidate_tickers: set[str], sectors: set[s
     for sector in sectors:
         if sector and sector in text:
             return 80, f"新聞提及候選族群：{sector}"
-    if any(keyword in text for keyword in ["台股", "盤後", "法人", "期貨", "選擇權", "費半", "美元", "美債", "VIX"]):
+    if any(keyword in text for keyword in ["台股", "盤後", "法人", "費半", "美元", "美債", "VIX"]):
         return 65, "市場或風險因子相關"
     if any(keyword.lower() in text.lower() for keyword in ["nvidia", "walmart", "sox", "nasdaq"]):
         return 55, "國際事件可能影響風險偏好"
@@ -1241,7 +1243,7 @@ def _fetch_google_news_records(
 
 def _market_news_records(sector_rows: list[dict], *, report_date: str, limit: int = 12) -> list[dict]:
     queries = [
-        f"台股 盤後 法人 期貨 選擇權 {report_date}",
+        f"台股 盤後 法人 現貨 {report_date}",
         f"台股 族群 轉強 {report_date}",
         f"台股 半導體 AI 伺服器 {report_date}",
     ]
@@ -2207,6 +2209,7 @@ def _build_codex_analysis_context(
         "report_date": report_date,
         "codex_analysis_output_path": str(_codex_automation_analysis_path(report_date)),
         "ai_output_contract": {
+            "scope": REPORT_SCOPE,
             "allowed_sections": [
                 "一句話結論",
                 "主線排序",
@@ -2254,7 +2257,7 @@ def _build_codex_analysis_context(
         "memo_policy": {
             "style": "盤後決策 Memo，不重述表格，不寫固定模板句。",
             "must_explain": ["為什麼列入", "如果判斷錯了看什麼反證", "隔日只觀察哪些價格或條件"],
-            "feedback_rule": "優先解釋 decision_feedback 中昨日計畫的觸發／失效與近3至5次快照變化；盤中事件不是成交，未成熟或缺資料不推算勝率。19:30期貨資訊為夜盤進行中快照。",
+            "feedback_rule": "優先解釋 decision_feedback 中昨日計畫的觸發／失效與近3至5次快照變化；盤中事件不是成交，未成熟或缺資料不推算勝率。",
             "watchlist_only": "候選標的是觀察清單，不是買賣建議。",
             "kline_rule": "K線型態只能根據 kline_structure、technical_profile 與 daily_bars_1m 判讀，不可自行補價格；輸出時優先使用 *_label 與 risk_flag_labels，不要把工程 enum 直接寫進報告。",
         },
@@ -2262,10 +2265,6 @@ def _build_codex_analysis_context(
         "history_status_counts": dict(status_counts),
         "data_quality_flags": _data_quality_flags_for_ai(coverage=coverage, status_counts=status_counts, taifex=taifex),
         "market_context": market_context,
-        "taifex_summary": {
-            "resolved_date": (taifex or {}).get("resolved_date") if isinstance(taifex, dict) else None,
-            "position_summary": _summarize_taifex_position(structured),
-        },
         "electronic_theme_rotation": electronic_theme_rows[:8],
         "theme_rotation": theme_rows[:10],
         "sector_rotation": sector_rows[:8],
@@ -2364,7 +2363,7 @@ def _sanitize_codex_analysis_text(text: str) -> tuple[str, list[str]]:
     removed: list[str] = []
     kept: list[str] = []
     skipping = False
-    for raw_line in text.splitlines():
+    for raw_line in stock_only_markdown(text).splitlines():
         line = raw_line.rstrip()
         heading = re.match(r"^(#{1,4})\s+(.+?)\s*$", line)
         if heading:
@@ -2398,7 +2397,8 @@ def _call_openai_for_codex_analysis(context: dict) -> tuple[str | None, str | No
     max_output_tokens = _env_int("DAILY_REPORT_AI_MAX_OUTPUT_TOKENS", 2200, minimum=600, maximum=6000)
     timeout_seconds = _env_int("DAILY_REPORT_AI_TIMEOUT_SECONDS", 90, minimum=20, maximum=300)
     instructions = (
-        "你是保守、嚴謹的台股盤後交易策略分析助理。"
+        REPORT_SCOPE
+        + "你是保守、嚴謹的台股盤後交易策略分析助理。"
         "只能根據輸入 JSON 的資料解讀，不得編造未提供的價格、新聞、財報或籌碼。"
         "請使用繁體中文，輸出 Markdown。"
         "請把輸出寫成『Codex/AI 盤後決策 Memo』，不是一般摘要。"
@@ -4050,10 +4050,6 @@ def build_report(*, base_url: str, report_date: str) -> str:
     codex_context_error: str | None = None
     codex_context["data_quality"] = {"degraded": data_pool_incomplete, "reasons": data_warning_reasons}
     try:
-        codex_context["futures_research_health"] = _http_json(f"{base_url}/api/paper-trading/research/health", timeout=5)
-    except Exception:
-        codex_context["futures_research_health"] = {"status": "unavailable", "items": []}
-    try:
         plans_path = persist_plans(_report_log_dir(), report_date, codex_context["observation_plans"])
         # Reruns consume the frozen plans, never replace them with hindsight.
         codex_context["observation_plans"] = json.loads(plans_path.read_text(encoding="utf-8"))["plans"]
@@ -4133,8 +4129,6 @@ def build_report(*, base_url: str, report_date: str) -> str:
         lines.append(
             f"- 櫃買（^TWOII）收={_fmt_num(twoii.get('price'),2)}，漲跌={_fmt_num(twoii.get('change'),2)}（{_fmt_num(twoii.get('change_pct'),2)}%）"
         )
-    if isinstance(structured.get("futures"), dict) and isinstance(structured.get("options"), dict):
-        lines.append(f"- 期貨/選擇權籌碼（TAIFEX 結構化）：{_summarize_taifex_position(structured)}")
     lines.append("- 交易執行：以「突破確認」為主；未達確認不追價，優先控風險與倉位。")
     if data_pool_incomplete:
         lines.append("- 風險提醒：資料池尚未完整，候選僅視為觀察清單，交易前請以下單軟體再核對。")
@@ -4306,7 +4300,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
     lines.append("- 資金控管：降低槓桿、分批進出")
     lines.append("")
     lines.append("### C. 觀望（假突破/風險升溫）")
-    lines.append("- 不交易條件：大盤跌破今日低點、外資期貨 OI 淨空單擴大且價格轉弱、或資料狀態出現重大警示")
+    lines.append("- 不交易條件：大盤跌破今日低點、個股跌破計畫失效價、或資料狀態出現重大警示")
     lines.append("- 行動：只保留觀察清單，等待「突破確認」或「回測不破」再出手")
     lines.append("")
 
@@ -4333,7 +4327,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
     if codex_context_error:
         lines.append(f"- Codex/AI 分析輸入保存失敗：{_table_cell(codex_context_error, width=120)}")
 
-    return "\n".join(lines).strip() + "\n"
+    return stock_only_markdown("\n".join(lines))
 
 
 def main() -> int:

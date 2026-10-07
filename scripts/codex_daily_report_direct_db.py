@@ -22,9 +22,11 @@ if str(BACKEND_DIR) not in sys.path:
 try:
     from daily_report.delivery import build_delivery_bodies
     from daily_report.feedback import build_feedback, feedback_lines
+    from daily_report.scope import REPORT_SCOPE, stock_only_markdown
 except ImportError:
     from scripts.daily_report.delivery import build_delivery_bodies
     from scripts.daily_report.feedback import build_feedback, feedback_lines
+    from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown
 
 from database import db
 
@@ -423,7 +425,7 @@ def build_analysis(ctx: dict[str, Any]) -> str:
         "| 防守 | 回測失敗線不破但未突破 | 等二次放量或收盤確認，不追第一根急拉。 | 若 API 或資料池狀態轉差，全部候選降權。 |",
         "| 觀望 | 跌破失敗線、量縮或法人轉弱 | 保留觀察清單，等待新訊號。 | 不用新聞或單日分數取代風險控管。 |",
     ]
-    return "\n".join(lines).strip() + "\n"
+    return stock_only_markdown("\n".join(lines))
 
 
 def build_report(ctx: dict[str, Any], analysis: str, base: str) -> str:
@@ -431,7 +433,6 @@ def build_report(ctx: dict[str, Any], analysis: str, base: str) -> str:
     coverage = ctx["coverage"] or {}
     analysis_cov = ctx["analysis_coverage"] or {}
     chips = ctx["chip_coverage"] or {}
-    taifex = ctx["taifex"] or {}
     stocks = ctx["stock_candidates"]
     etfs = ctx["etf_fund_reit_candidates"]
     sectors = ctx["sector_rotation"]
@@ -516,14 +517,13 @@ def build_report(ctx: dict[str, Any], analysis: str, base: str) -> str:
         f"- GET /api/tw/universe/coverage?interval=1d：覆蓋率={num(coverage.get('coverage_pct'))}%（{integer(coverage.get('covered_count'))}/{integer(coverage.get('universe_count'))}），最舊/最新資料日期={cell(coverage.get('oldest_latest_date'))} → {cell(coverage.get('newest_latest_date'))}",
         f"- GET /api/tw/universe/analysis-coverage?interval=1d：最新覆蓋率={num(analysis_cov.get('latest_coverage_pct'))}%",
         f"- GET /api/tw/chips/coverage?date={report_date}：覆蓋率={num(chips.get('coverage_pct'))}%，resolved_date={cell(chips.get('resolved_date'))}",
-        f"- GET /api/taifex/institutional?date={report_date}：resolved_date={cell(taifex.get('resolved_date'))}",
         f"- running={ctx.get('running_count')}；pending={ctx.get('pending_count')}",
         f"- Codex/AI 分析輸入 JSON 已保存：`{PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'}`",
         "- 風險提醒：本報告不下單、不保證報酬，所有候選僅作觀察清單。",
     ]
     feedback_context = {**ctx, 'decision_feedback': ctx.get('decision_feedback') or build_feedback(PROJECT_ROOT / 'log', ctx)}
     lines.extend(['', '## 盤中追蹤與計畫檢討（備援資料）', *feedback_lines(feedback_context)])
-    return "\n".join(lines).strip() + "\n"
+    return stock_only_markdown("\n".join(lines))
 
 
 async def build_all(args: argparse.Namespace) -> None:
@@ -550,11 +550,11 @@ async def build_all(args: argparse.Namespace) -> None:
         await db.close()
 
     chips = http_json(f"{base}/api/tw/chips/coverage?date={urllib.parse.quote(args.date)}", timeout=60)
-    taifex = http_json(f"{base}/api/taifex/institutional?date={urllib.parse.quote(args.date)}", timeout=60)
     stocks = [x for x in candidates if not is_etf_like(x)]
     etfs = [x for x in candidates if is_etf_like(x)]
     ctx = {
         "report_date": args.date,
+        "report_scope": REPORT_SCOPE,
         "generated_at_taipei": datetime.now().astimezone().isoformat(),
         "source_posture": "direct_db_context_after_screener_api_timeout",
         "coverage": coverage,
@@ -562,7 +562,6 @@ async def build_all(args: argparse.Namespace) -> None:
         "running_count": len(running),
         "pending_count": len(pending),
         "chip_coverage": chips if isinstance(chips, dict) else {},
-        "taifex": taifex if isinstance(taifex, dict) else {},
         "market_context": {"regime": "direct_db_fallback", "overall_risk": "screener_timeout", "trade_posture": "selective"},
         "candidates": candidates[:80],
         "stock_candidates": stocks[:40],
