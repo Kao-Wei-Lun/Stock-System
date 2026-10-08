@@ -21,6 +21,7 @@ def build_stock_plan(signal: dict, bars: list[dict], report_date: str) -> dict:
     """Fixed research defaults are versioned; missing evidence blocks eligibility."""
     rows = sorted([r for r in bars if str(r.get("date", ""))[:10] <= report_date], key=lambda r: str(r.get("date")))
     base = {"ticker": signal.get("ticker"), "signal_date": report_date,
+            "sector": signal.get("sector") or signal.get("industry") or "未分類",
             "strategy_version": PLAN_VERSION, "execution_status": "not_eligible",
             "watchlist_only": True, "reasons": [], "signal_status": signal.get("signal_status")}
     if signal.get("instrument_type") not in ("個股", "stock", "common_stock"):

@@ -1,9 +1,10 @@
 """Bounded scheduled minute-data refresh for frozen stock watch plans."""
 import asyncio
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from opportunity_tracking import TZ, evaluate_intraday_plan, load_frozen_plans, persist_snapshot, read_opportunity_snapshot
+from opportunity_context import build_intraday_context
 
 
 class OpportunityService:
@@ -34,12 +35,16 @@ class OpportunityService:
                             await asyncio.wait_for(self.fetcher.fetch_and_store(ticker, period='5d', interval='1m', include_info=False), timeout=8)
                         except Exception:
                             pass  # Stored bars are still evaluated with freshness checks.
-                        start = min(p['signal_date'] for p in plans[:20] if p['ticker'] == ticker)
+                        start = min((now.date() - timedelta(days=30)).isoformat(),
+                                    min(p['signal_date'] for p in plans[:20] if p['ticker'] == ticker))
                         minute = await self.db.get_ohlcv_range(ticker, start, now.isoformat(), interval='1m')
                         daily = await self.db.get_ohlcv_range(ticker, start, now.date().isoformat(), interval='1d')
-                        cache[ticker] = (minute, [str(r['date'])[:10] for r in daily])
-                    minute, dates = cache[ticker]
-                    items.append(evaluate_intraday_plan(plan, minute, now, dates))
+                        cache[ticker] = (minute, [str(r['date'])[:10] for r in daily], build_intraday_context(minute, daily, now))
+                    minute, dates, context = cache[ticker]
+                    item = evaluate_intraday_plan(plan, minute, now, dates)
+                    item.update(context)
+                    item['same_time_volume_ratio'] = context['same_time_volume']['ratio']
+                    items.append(item)
                 except Exception as exc:
                     items.append({**plan, 'execution_status': 'data_unavailable', 'status_label': '資料不足',
                                   'quality': 'unavailable', 'reasons': [f'資料讀取失敗：{type(exc).__name__}'],

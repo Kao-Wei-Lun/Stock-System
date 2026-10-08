@@ -104,6 +104,30 @@ def test_service_uses_existing_bars_on_provider_failure(tmp_path):
     asyncio.run(service.evaluate(datetime(2026, 10, 5, 9, 4, tzinfo=TZ)))
     assert calls == ['1m', '1d']
     assert service.snapshot('2026-10-05')['items'][0]['quality'] == 'current'
+    assert service.snapshot('2026-10-05')['items'][0]['same_time_volume_ratio'] is None
+
+
+def test_service_reuses_history_per_ticker_and_persists_context(tmp_path):
+    folder = tmp_path / 'trade_plans'; folder.mkdir()
+    (folder / 'plans_2026-10-02.json').write_text(json.dumps({'plans': [plan(), {**plan(), 'plan_id': 'p2', 'setup_id': 's2'}]}))
+    requests = []
+    history = []
+    days = ['2026-09-28', '2026-09-29', '2026-09-30', '2026-10-01', '2026-10-02']
+    for day in days + ['2026-10-05']:
+        history.extend({**row, 'date': day + row['date'][10:], 'source': 'fubon_neo',
+                        'volume': 40 if day == '2026-10-05' else 20} for row in bars())
+    async def fetch(*args, **kwargs): requests.append('fetch')
+    async def get_rows(ticker, start, end, **kwargs):
+        requests.append(kwargs['interval'])
+        assert start <= '2026-09-28'
+        return history if kwargs['interval'] == '1m' else [dict(date=d, close=99) for d in days]
+    service = OpportunityService(SimpleNamespace(get_ohlcv_range=get_rows), SimpleNamespace(fetch_and_store=fetch), tmp_path)
+    asyncio.run(service.evaluate(datetime(2026, 10, 5, 9, 4, tzinfo=TZ)))
+    snapshot = service.snapshot('2026-10-05')
+    assert requests == ['fetch', '1m', '1d']
+    assert all(item['same_time_volume_ratio'] == 2 for item in snapshot['items'])
+    assert snapshot['watchlist_breadth']['total_count'] == 1
+    assert snapshot['watchlist_breadth']['up'] == 1
 
 
 def test_api_is_read_only_and_validates_dates(client, monkeypatch):

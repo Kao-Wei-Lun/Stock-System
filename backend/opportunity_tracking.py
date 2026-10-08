@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from opportunity_context import summarize_watchlist
 
 TZ = ZoneInfo('Asia/Taipei')
 VERSION = 'stock-intraday-observation-v1'
@@ -25,7 +26,7 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
               'execution_status': 'pending_trigger', 'events': [], 'as_of': now.isoformat(),
               'quality': 'unavailable', 'reasons': [], 'last_bar_time': None,
               'same_time_volume_ratio': None, 'portfolio_risk': None,
-              'notice': '價格條件觸發不等於成交；缺少相同時段歷史量與個人持倉時不推估。'}
+              'notice': '價格條件觸發不等於成交；量比需完整同來源歷史，個人持倉未知時不推估風險額度。'}
     if not plan.get('plan_id') or plan.get('signal_date', '') >= now.date().isoformat():
         result.update(execution_status='not_eligible', reasons=['只追蹤先前已凍結的一般股票計畫'])
         return result
@@ -167,6 +168,7 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None):
     snapshot = {'version': VERSION, 'status': 'available' if items else 'awaiting_plans', 'date': day, 'as_of': now.isoformat(),
                 'items': items, 'events': list(events.values()), 'counts': dict(Counter(i['execution_status'] for i in items)),
                 'omitted_plans': omitted, 'new_events': new, 'watchlist_only': True,
+                'watchlist_breadth': summarize_watchlist(items),
                 'notice': '觀察條件不是成交或獲利保證；未連接真實下單。' if items else '尚無盤後凍結計畫；下一次報告產生合格計畫後才開始追蹤。'}
     folder = Path(log_dir) / 'opportunities'
     folder.mkdir(parents=True, exist_ok=True)
