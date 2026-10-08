@@ -42,6 +42,7 @@ def test_current_incomplete_or_incomparable_volume_is_unknown(mode):
     else: rows[-1]['source'] = 'yahoo'
     result = build_intraday_context(rows, daily, NOW)['same_time_volume']
     assert result['status'] == 'unavailable' and result['ratio'] is None
+    assert result['sample_count'] is None  # A failed current prefix is not zero historical coverage.
 
 
 def test_missing_history_does_not_cherry_pick_older_day_or_mix_sources():

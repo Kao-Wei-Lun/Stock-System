@@ -11,3 +11,5 @@
 報告腳本於每次執行載入新版程式，本次報告範圍調整無須重啟後端。排程不應自行停止既有 Bot。
 
 排程機制參考：[OpenAI 官方排程文件](https://learn.chatgpt.com/docs/automations?surface=app)。本文件記錄本專案的流程規則，實際排程設定透過 Codex automation 工具更新。
+
+盤中量能與廣度：`decision_feedback.intraday` 的 `same_time_volume` 和 `watchlist_breadth` 為已保存快照。量比僅在至少三天完整同來源同時段資料時提供；廣度只代表本輪追蹤股票名單，不能稱全市場廣度。應引用樣本數、資料時間與缺資料原因；沒有數值或未計算不能寫成零、平盤或低勝率，也不可把新觀察指標宣稱為已驗證策略優勢。

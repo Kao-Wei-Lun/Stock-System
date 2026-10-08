@@ -97,7 +97,8 @@ def feedback_lines(context):
         detail = volume.get('cutoff') or volume.get('reason') or '舊快照未提供'
         if volume.get('status') != 'available' and volume.get('reason'):
             detail = f"{detail}；{volume['reason']}" if volume.get('cutoff') else volume['reason']
-        lines.append(f"| {item.get('ticker')} | {text} | {volume.get('sample_count', '—')} | {detail} |")
+        count = volume.get('sample_count')
+        lines.append(f"| {item.get('ticker')} | {text} | {count if count is not None else '未計算'} | {detail} |")
     if not seen:
         lines.append('| — | 未提供 | — | 尚無盤中量能快照 |')
     lines.append('- 量比使用前五個有日K交易日中至少三天完整、同來源同時段資料；僅供觀察，不改寫原觸發條件，也不是獲利或勝率證據。')

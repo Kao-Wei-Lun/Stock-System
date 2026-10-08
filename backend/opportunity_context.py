@@ -24,7 +24,7 @@ def _number(value):
 def build_intraday_context(minute_rows, daily_rows, now):
     now = _time(now)
     today = now.date().isoformat()
-    volume = {'status': 'unavailable', 'ratio': None, 'sample_count': 0, 'sample_dates': [],
+    volume = {'status': 'unavailable', 'ratio': None, 'sample_count': None, 'sample_dates': [],
               'excluded_dates': [], 'cutoff': None, 'source': None,
               'reason': '尚無今日已完成分鐘資料', 'baseline': '前五個有日K交易日，至少三天同來源完整同時段資料'}
     quote = {'status': 'unavailable', 'change_pct': None, 'reason': '缺少最新完成分鐘或前一交易日收盤'}
@@ -79,7 +79,10 @@ def build_intraday_context(minute_rows, daily_rows, now):
         sources = {str(row.get('source') or '').strip() for _, row in rows}
         if len(sources) != 1 or '' in sources:
             return None, None, '來源不明或同日混用來源'
-        return sum(values), sources.pop(), ''
+        total = sum(values)
+        if not math.isfinite(total):
+            return None, None, '累積成交量無效'
+        return total, sources.pop(), ''
 
     total, source, reason = cumulative(today)
     if reason:
