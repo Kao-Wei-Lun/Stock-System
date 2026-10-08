@@ -51,3 +51,20 @@ def test_fallback_reports_include_shared_feedback(name, tmp_path, monkeypatch):
     assert '保留股票分析' in text and '保留風險' in text
     assert '今日盤中計畫追蹤' in text and '盤中追蹤與計畫檢討（備援資料）' in text
     assert '不下單' in text
+
+
+def test_volume_and_breadth_use_saved_evidence_without_zero_filling(tmp_path):
+    from opportunity_context import summarize_watchlist
+    folder = tmp_path / 'opportunities'; folder.mkdir()
+    items = [dict(ticker='2330.TW', quality='current', sector='電子',
+                  price_context=dict(status='available', change_pct=2),
+                  same_time_volume=dict(status='available', ratio=1.5, sample_count=3, cutoff='2026-10-08T13:29:00+08:00')),
+             dict(ticker='2317.TW', quality='unavailable', same_time_volume=dict(status='unavailable', ratio=None, sample_count=0, reason='缺少歷史分鐘'))]
+    snapshot = dict(as_of='2026-10-08T13:31:00+08:00', status='available', items=items, events=[], watchlist_breadth=summarize_watchlist(items))
+    (folder / 'opportunities_2026-10-08.json').write_text(json.dumps(snapshot), encoding='utf-8')
+    context = dict(report_date='2026-10-08')
+    context['decision_feedback'] = build_feedback(tmp_path, context)
+    text = '\n'.join(feedback_lines(context))
+    assert '非全市場：可用 1／2 檔' in text and '1.50 倍' in text
+    assert '| 2317.TW | 未提供 | 0 | 缺少歷史分鐘 |' in text
+    assert '期貨' not in text

@@ -6,17 +6,31 @@
     <p v-else-if="!snapshot.items?.length">{{ snapshot.notice || '尚無可追蹤計畫，等待盤後產生條件完整的股票名單。' }}</p>
     <p v-if="snapshot.as_of">更新：{{ formatTime(snapshot.as_of) }}<span v-if="stale"> · 追蹤快照已超過 3 分鐘，請勿當成即時訊號</span></p>
     <p v-if="snapshot.omitted_plans">另有 {{ snapshot.omitted_plans }} 個計畫超過本輪追蹤上限。</p>
+    <div v-if="snapshot.watchlist_breadth" aria-label="觀察名單廣度">
+      <strong>追蹤股票名單廣度（非全市場）</strong>
+      <p>可用 {{ snapshot.watchlist_breadth.valid_count }}／{{ snapshot.watchlist_breadth.total_count }} 檔 · 漲 {{ snapshot.watchlist_breadth.up }}／跌 {{ snapshot.watchlist_breadth.down }}／平 {{ snapshot.watchlist_breadth.unchanged }} · 缺資料 {{ snapshot.watchlist_breadth.unavailable }}</p>
+      <details v-if="snapshot.watchlist_breadth.sectors?.length"><summary>名單內產業分布</summary>
+        <p v-for="sector in snapshot.watchlist_breadth.sectors" :key="sector.sector">{{ sector.sector }}：漲 {{ sector.up }}／跌 {{ sector.down }}／平 {{ sector.unchanged }} · 缺資料 {{ sector.unavailable }}</p>
+      </details>
+      <p>{{ snapshot.watchlist_breadth.notice }}</p>
+    </div>
     <article v-for="item in snapshot.items || []" :key="item.plan_id">
       <div class="head"><strong>{{ item.ticker }}</strong><span>{{ item.status_label || item.execution_status }}</span></div>
       <p>{{ strategyName(item.strategy_id) }} · {{ item.signal_date }} 的計畫</p>
       <dl><dt>觸發價</dt><dd>{{ price(item.entry_trigger) }}</dd><dt>追價上限</dt><dd>{{ price(item.max_entry_price) }}</dd><dt>失效價</dt><dd>{{ price(item.stop_price) }}</dd></dl>
       <p>資料：{{ qualityName(item.quality) }} · {{ formatTime(item.last_bar_time) }}</p>
+      <p v-if="item.same_time_volume?.status === 'available'">同時段累積量比：{{ price(item.same_time_volume.ratio) }} 倍 · {{ item.same_time_volume.sample_count }} 天完整歷史<br>截至 {{ formatTime(item.same_time_volume.cutoff) }}<br>樣本：{{ item.same_time_volume.sample_dates?.join('、') }}</p>
+      <p v-else>同時段累積量比：未提供 · {{ item.same_time_volume?.reason || '舊快照未提供，等待更新' }}</p>
+      <details v-if="item.same_time_volume?.excluded_dates?.length"><summary>未採用的歷史日期</summary>
+        <p v-for="day in item.same_time_volume.excluded_dates" :key="day.date">{{ day.date }}：{{ day.reason }}</p>
+      </details>
+      <p v-if="item.price_context?.status === 'available'">相對 {{ item.price_context.previous_date }} 收盤：{{ price(item.price_context.change_pct) }}%（未校正除權息）</p>
       <p v-for="reason in item.reasons || []" :key="reason">{{ reason }}</p>
     </article>
     <details v-if="snapshot.events?.length"><summary>今日狀態變化（{{ snapshot.events.length }}）</summary>
       <p v-for="event in snapshot.events" :key="event.event_id">{{ event.ticker }} · {{ event.label }} · {{ formatTime(event.bar_time) }}<br>{{ event.reason }}<span v-if="event.delayed_observation">（回補辨識）</span></p>
     </details>
-    <p>同時段量比、族群與個人部位資料不足時不推估風險額度。</p>
+    <p>量比僅比較同來源完整分鐘；名單廣度不代表全市場。兩者是觀察資料，未驗證能提高勝率。個人持倉未知時不推估風險額度。</p>
   </section>
 </template>
 

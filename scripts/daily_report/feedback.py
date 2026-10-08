@@ -76,6 +76,31 @@ def feedback_lines(context):
     for item in intraday.get('items', []):
         if item.get('quality') != 'current':
             lines.append(f"- {item.get('ticker')}：{'；'.join(item.get('reasons') or ['資料未驗證'])}。")
+    breadth = intraday.get('watchlist_breadth') or {}
+    lines += ['', '### 盤中量能與觀察名單廣度', '']
+    if breadth:
+        lines.append(f"- 僅追蹤股票名單，非全市場：可用 {breadth.get('valid_count', 0)}／{breadth.get('total_count', 0)} 檔；漲 {breadth.get('up', 0)}、跌 {breadth.get('down', 0)}、平 {breadth.get('unchanged', 0)}；缺資料 {breadth.get('unavailable', 0)}。")
+        for group in breadth.get('sectors', []):
+            lines.append(f"- 名單內 {group['sector']}：漲 {group['up']}／跌 {group['down']}／平 {group['unchanged']}，缺資料 {group['unavailable']}。")
+        lines.append(f"- {breadth.get('notice', '')}")
+    else:
+        lines.append('- 尚無新版名單廣度快照，不以缺資料推定市場平盤。')
+    lines += ['', '| 股票 | 同時段累積量比 | 完整歷史天數 | 分鐘截止／資料說明 |', '|---|---:|---:|---|']
+    seen = set()
+    for item in intraday.get('items', []):
+        if item.get('ticker') in seen:
+            continue
+        seen.add(item.get('ticker'))
+        volume = item.get('same_time_volume') or {}
+        value = volume.get('ratio')
+        text = f'{value:.2f} 倍' if volume.get('status') == 'available' and value is not None else '未提供'
+        detail = volume.get('cutoff') or volume.get('reason') or '舊快照未提供'
+        if volume.get('status') != 'available' and volume.get('reason'):
+            detail = f"{detail}；{volume['reason']}" if volume.get('cutoff') else volume['reason']
+        lines.append(f"| {item.get('ticker')} | {text} | {volume.get('sample_count', '—')} | {detail} |")
+    if not seen:
+        lines.append('| — | 未提供 | — | 尚無盤中量能快照 |')
+    lines.append('- 量比使用前五個有日K交易日中至少三天完整、同來源同時段資料；僅供觀察，不改寫原觸發條件，也不是獲利或勝率證據。')
     lines += ['', '### 近五次市場快照變化', '', '| 日期 | 風險 | 盤勢 | 操作姿態 | 合格計畫數 |', '|---|---|---|---|---:|']
     history = feedback.get('market_history', [])
     labels = {'high': '高', 'medium': '中', 'low': '低', 'unknown': '未知', 'risk_off': '風險趨避',
