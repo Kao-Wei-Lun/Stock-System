@@ -120,3 +120,14 @@ class StockCalendar:
 
 
 calendar = StockCalendar()
+
+
+def skip_closed_report(day):
+    """CLI gate runs before API calls, files, snapshot reuse, or delivery claims."""
+    session = calendar.session(day)
+    if session['status'] == 'unknown':
+        raise CalendarUnavailable(session['reason'])
+    if session['status'] == 'closed':
+        print(json.dumps({'status': 'skipped_market_closed', 'date': str(day), 'reason': session['reason']}))
+        return True
+    return False

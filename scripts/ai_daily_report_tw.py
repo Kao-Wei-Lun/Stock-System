@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -13,6 +14,11 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+from tw_trading_calendar import calendar, skip_closed_report
 
 try:
     import signal_validation
@@ -2207,6 +2213,7 @@ def _build_codex_analysis_context(
 
     return {
         "report_date": report_date,
+        "market_session": calendar.session(report_date),
         "codex_analysis_output_path": str(_codex_automation_analysis_path(report_date)),
         "ai_output_contract": {
             "scope": REPORT_SCOPE,
@@ -3857,6 +3864,7 @@ def _summarize_taifex_position(structured: dict) -> str:
 
 
 def build_report(*, base_url: str, report_date: str) -> str:
+    calendar.require_open(report_date)
     source_data = assemble_source_data(
         base_url=base_url,
         report_date=report_date,
@@ -4353,6 +4361,8 @@ def main() -> int:
         help="Optional output HTML path for email body rendering",
     )
     args = parser.parse_args()
+    if skip_closed_report(args.date):
+        return 0
 
     api = check_api(args.base)
     if not api.ok:

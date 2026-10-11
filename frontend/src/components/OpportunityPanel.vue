@@ -3,7 +3,8 @@
     <div class="head"><strong>盤中機會追蹤</strong><button @click="load" :disabled="loading">重新整理</button></div>
     <p>沿用盤後凍結計畫；價格觸發不是成交或獲利保證。</p>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-else-if="!snapshot.items?.length">{{ snapshot.notice || '尚無可追蹤計畫，等待盤後產生條件完整的股票名單。' }}</p>
+    <p v-if="snapshot.market_session && snapshot.market_session.status !== 'open'" role="status">{{ snapshot.notice }}</p>
+    <p v-else-if="!error && !snapshot.items?.length">{{ snapshot.notice || '尚無可追蹤計畫，等待盤後產生條件完整的股票名單。' }}</p>
     <p v-if="snapshot.as_of">更新：{{ formatTime(snapshot.as_of) }}<span v-if="stale"> · 追蹤快照已超過 3 分鐘，請勿當成即時訊號</span></p>
     <p v-if="snapshot.omitted_plans">另有 {{ snapshot.omitted_plans }} 個計畫超過本輪追蹤上限。</p>
     <div v-if="snapshot.watchlist_breadth" aria-label="觀察名單廣度">

@@ -41,6 +41,7 @@ from email_delivery import (
     smtp_failure_message as _shared_smtp_failure_message,
     socket_probe as _shared_socket_probe,
 )
+from tw_trading_calendar import calendar, skip_closed_report
 from report_validation import validate_daily_tw_report_sections
 from report_delivery_state import claim_delivery, mark_sent, content_hash
 
@@ -144,10 +145,7 @@ class DataReadiness:
 
 
 def _expected_latest_date(report_date: str) -> str:
-    current = datetime.strptime(report_date, "%Y-%m-%d").date()
-    while current.weekday() >= 5:
-        current -= timedelta(days=1)
-    return current.isoformat()
+    return calendar.previous_or_same(report_date)
 
 
 def _items_count(payload: object) -> int | None:
@@ -237,14 +235,13 @@ def check_data_readiness(
         errors.extend(analysis_errors)
     running = _fetch_json(base, "/api/tw/history/status?interval=1d&status=running&limit=5000", errors)
     pending = _fetch_json(base, "/api/tw/history/status?interval=1d&status=pending&limit=5000", errors)
-    taifex = _fetch_json(base, f"/api/taifex/institutional?date={expected_date}", errors)
     chips = _fetch_json(base, f"/api/tw/chips/coverage?date={expected_date}", errors)
 
     api_ok = isinstance(health, dict) and str(health.get("status") or "").lower() == "ok"
     running_count = _items_count(running)
     pending_count = _items_count(pending)
     kline_newest = _as_date_text((coverage or {}).get("newest_latest_date") if isinstance(coverage, dict) else None)
-    taifex_date = _as_date_text((taifex or {}).get("resolved_date") if isinstance(taifex, dict) else None)
+    taifex_date = None  # Legacy result field retained; stock reports do not wait on derivatives.
     chip_raw_date = None
     if isinstance(chips, dict):
         chip_raw_date = chips.get("resolved_date") or chips.get("latest_date")
@@ -265,8 +262,6 @@ def check_data_readiness(
         reasons.append(f"running count is {running_count}")
     if pending_count != 0:
         reasons.append(f"pending count is {pending_count}")
-    if taifex_date != expected_date:
-        reasons.append(f"TAIFEX date is {taifex_date}, expected {expected_date}")
     if kline_newest != expected_date:
         reasons.append(f"Kline newest date is {kline_newest}, expected {expected_date}")
     if chip_date != expected_date:
@@ -513,6 +508,8 @@ def main() -> int:
     args = parser.parse_args()
 
     report_date = args.date
+    if skip_closed_report(report_date):
+        return 0
     md_path = Path(args.out) if args.out else PROJECT_ROOT / "log" / f"ai_daily_tw_report_{report_date}.md"
     html_path = Path(args.html_out) if args.html_out else PROJECT_ROOT / "log" / f"ai_daily_tw_report_{report_date}.html"
     eml_path = Path(args.eml_out) if args.eml_out else PROJECT_ROOT / "log" / f"ai_daily_tw_report_{report_date}.eml"

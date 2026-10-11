@@ -17,6 +17,8 @@ BACKEND_DIR = PROJECT_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from tw_trading_calendar import calendar, skip_closed_report
+
 try:
     from daily_report.delivery import build_delivery_bodies
     from daily_report.feedback import build_feedback, feedback_lines
@@ -215,6 +217,7 @@ def fetch_recent_rows(base: str, ticker: str) -> list[dict]:
 
 
 def build_context(base: str, report_date: str) -> dict:
+    calendar.require_open(report_date)
     screener_limit = env_int("DAILY_REPORT_FALLBACK_SCREENER_LIMIT", 120, minimum=5, maximum=500)
     coverage = optional_http_json(f"{base}/api/tw/universe/coverage?interval=1d", timeout=25)
     if not isinstance(coverage, dict):
@@ -425,6 +428,8 @@ def main() -> int:
     parser.add_argument("--date", required=True)
     parser.add_argument("--base", default=os.environ.get("QV_API_BASE", "http://localhost:8001").rstrip("/"))
     args = parser.parse_args()
+    if skip_closed_report(args.date):
+        return 0
     log_dir = PROJECT_ROOT / "log"
     log_dir.mkdir(exist_ok=True)
     ctx = build_context(args.base, args.date)

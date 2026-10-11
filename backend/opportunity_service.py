@@ -3,8 +3,9 @@ import asyncio
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from opportunity_tracking import TZ, evaluate_intraday_plan, load_frozen_plans, persist_snapshot, read_opportunity_snapshot
+from opportunity_tracking import TZ, timestamp, evaluate_intraday_plan, load_frozen_plans, persist_snapshot, read_opportunity_snapshot
 from opportunity_context import build_intraday_context
+from tw_trading_calendar import calendar
 
 
 class OpportunityService:
@@ -14,8 +15,7 @@ class OpportunityService:
 
     async def evaluate(self, now=None):
         now = now or datetime.now(TZ)
-        # No assumed exchange calendar: never emit new signals without real bars.
-        if now.weekday() >= 5 or not time(9) <= now.time().replace(tzinfo=None) <= time(13, 35):
+        if calendar.session(now.date())['status'] != 'open' or not time(9) <= now.time().replace(tzinfo=None) <= time(13, 35):
             return 0
         if self.lock.locked():
             return 0
@@ -39,8 +39,15 @@ class OpportunityService:
                                     min(p['signal_date'] for p in plans[:20] if p['ticker'] == ticker))
                         minute = await self.db.get_ohlcv_range(ticker, start, now.isoformat(), interval='1m')
                         daily = await self.db.get_ohlcv_range(ticker, start, now.date().isoformat(), interval='1d')
+                        row_days = {timestamp(r.get('time') or r['date']).date().isoformat() for r in minute + daily}
+                        open_days = {d for d in row_days if calendar.session(d)['status'] == 'open'}
+                        minute = [r for r in minute if timestamp(r.get('time') or r['date']).date().isoformat() in open_days]
+                        daily = [r for r in daily if str(r['date'])[:10] in open_days]
                         cache[ticker] = (minute, [str(r['date'])[:10] for r in daily], build_intraday_context(minute, daily, now))
                     minute, dates, context = cache[ticker]
+                    # Include expected sessions even when both daily and minute
+                    # sources miss an entire trading day. Holidays add no age.
+                    dates = calendar.sessions_after(plan['signal_date'], now.date())
                     item = evaluate_intraday_plan(plan, minute, now, dates)
                     item.update(context)
                     item['same_time_volume_ratio'] = context['same_time_volume']['ratio']
@@ -53,4 +60,13 @@ class OpportunityService:
             return snapshot['new_events']
 
     def snapshot(self, day=None):
-        return read_opportunity_snapshot(self.log_dir, day or datetime.now(TZ).date().isoformat())
+        day = day or datetime.now(TZ).date().isoformat()
+        snapshot = read_opportunity_snapshot(self.log_dir, day)
+        session = calendar.session(day)
+        snapshot['market_session'] = session
+        if session['status'] != 'open':
+            snapshot['status'] = 'market_closed' if session['status'] == 'closed' else 'calendar_unavailable'
+            snapshot['notice'] = ('股票市場休市；舊紀錄僅供查閱。' if session['status'] == 'closed' else '日曆不可用，停止新觀察。') + session['reason']
+            for item in snapshot.get('items', []):
+                item['actionable_observation'] = False
+        return snapshot

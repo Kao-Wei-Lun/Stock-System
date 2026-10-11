@@ -19,6 +19,8 @@ BACKEND_DIR = PROJECT_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from tw_trading_calendar import calendar, skip_closed_report
+
 try:
     from daily_report.delivery import build_delivery_bodies
     from daily_report.feedback import build_feedback, feedback_lines
@@ -527,6 +529,7 @@ def build_report(ctx: dict[str, Any], analysis: str, base: str) -> str:
 
 
 async def build_all(args: argparse.Namespace) -> None:
+    calendar.require_open(args.date)
     base = args.base.rstrip("/")
     log_dir = PROJECT_ROOT / "log"
     log_dir.mkdir(exist_ok=True)
@@ -619,6 +622,8 @@ def main() -> int:
     parser.add_argument("--date", required=True)
     parser.add_argument("--base", default=os.environ.get("QV_API_BASE", "http://localhost:8001"))
     args = parser.parse_args()
+    if skip_closed_report(args.date):
+        return 0
     asyncio.run(build_all(args))
     return 0
 

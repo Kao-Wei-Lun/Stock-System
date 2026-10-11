@@ -36,5 +36,17 @@ test('does not present fetch failure as no opportunities', async () => {
   const wrapper = mount(OpportunityPanel);
   await flushPromises();
   expect(wrapper.get('[role="alert"]').text()).toContain('無法更新');
+  expect(wrapper.text()).not.toContain('尚無可追蹤計畫');
+  wrapper.unmount();
+});
+test('shows closed-session notice even with historical items', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    market_session: { status: 'closed' }, notice: '股票市場休市；舊紀錄僅供查閱。',
+    items: [{plan_id:'old', ticker:'2330.TW', actionable_observation:false}]
+  }) }));
+  const wrapper = mount(OpportunityPanel);
+  await flushPromises();
+  expect(wrapper.get('[role="status"]').text()).toContain('股票市場休市');
+  expect(wrapper.text()).toContain('2330.TW');
   wrapper.unmount();
 });

@@ -29,7 +29,7 @@ def test_check_data_readiness_accepts_complete_latest_data(monkeypatch):
         if "status=running" in path or "status=pending" in path:
             return {"items": []}
         if path == "/api/taifex/institutional?date=2026-05-13":
-            return {"resolved_date": "2026-05-13"}
+            raise AssertionError('Stock readiness must not query derivatives')
         if path == "/api/tw/chips/coverage?date=2026-05-13":
             return {"resolved_date": "2026-05-13"}
         raise AssertionError(path)
