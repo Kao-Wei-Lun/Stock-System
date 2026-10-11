@@ -1,0 +1,2 @@
+# Preserve downloaded bytes so the source checksum survives Windows checkouts.
+*.json -text
