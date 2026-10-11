@@ -1,6 +1,6 @@
 # 每日盤後 AI 報告執行契約
 
-排程維持平日19:30、本機專案、原模型與收件人設定。使用專案 `venv/Scripts/python.exe`，先產製 context-only，再由 Codex 閱讀固定快照撰寫分析，最後以 `--require-snapshot` 寄送。休市日須依官方公告確認並跳過；目前 readiness 的日期函式只辨識週末，尚非完整交易所行事曆。
+排程維持平日19:30、本機專案、原模型與收件人設定。使用專案 `venv/Scripts/python.exe`，先產製 context-only，再由 Codex 閱讀固定快照撰寫分析，最後以 `--require-snapshot` 寄送。主／備援腳本依共用官方股票年度日曆判斷；收到 skipped_market_closed 時應結束該次流程，不沿用舊 context 或繼續寄送。未知年份或無效日曆應停止並回報，不能自行假設平日開市。目前內附 2026 年；臨時休市仍須核對官方公告並更新覆寫檔，維護方式見 docs/trading-calendar-release-2026-10-12.md。
 
 分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、plan_evaluations、signal_backtest_summary。decision_feedback 提供盤中條件事件、近五次市場快照、去除重複型態後的成熟計畫統計；觸發不是成交，日 K 模擬績效與盤中事件不能混算。不得自訂替代評分，不把未成熟算失敗，不推算未提供的持倉或觸發價，不宣稱新策略已證實獲利。每日報告僅分析股票、ETF、基金、REIT 與現貨大盤；不加入期貨／選擇權籌碼、夜盤資訊、期貨 Bot 健康度或相關策略。其餘原有完整章節與風險提醒保留。
 
