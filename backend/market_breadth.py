@@ -19,7 +19,7 @@ REASONS = {
     'stale_quote': '報價超過三分鐘', 'market_closed': '非已確認交易日或尚未開盤',
 }
 NOTICE = ('依資料庫有效股票名冊及普通股篩選規則統計，非官方全市場完整率；'
-          'ETF、基金、REIT、指數等不納入。上漲占比分母為有效報價樣本；'
+          'ETF、基金、REIT、存託憑證、指數等不納入；產業沿用名冊標記，相近名稱未合併。上漲占比分母為有效報價樣本；'
           '缺資料不算平盤。單日廣度僅供觀察，不能證明勝率或保證獲利。')
 
 
@@ -33,7 +33,7 @@ def stock_candidate(row, market, *, universe=False):
             and bool(re.fullmatch(r'[0-9]{4}', symbol)) and not symbol.startswith('00')
             and kind == 'EQUITY' and row.get('is_etf') not in (True, 1, '1')
             and (not universe or row.get('is_active') in (True, 1, '1'))
-            and not any(word in description for word in ('ETF', 'ETN', 'REIT', 'FUND', '特別股', '受益', '基金')))
+            and not any(word in description for word in ('ETF', 'ETN', 'REIT', 'FUND', '特別股', '受益', '基金', '存託憑證')))
 
 
 def _finite(value):

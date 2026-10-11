@@ -36,6 +36,7 @@ def test_denominators_market_sector_and_identical_dedup():
 @pytest.mark.parametrize('updates', [dict(symbol='0050', is_etf=1), dict(symbol='006208'),
     dict(symbol='IX0001', security_type='INDEX'), dict(symbol='1234', sector='REIT'),
     dict(symbol='1234', name='測試基金'), dict(symbol='1234', name='測試特別股'),
+    dict(symbol='9103', sector='存託憑證'),
     dict(symbol='1234', security_type='UNKNOWN'), dict(symbol='1234', is_active=0)])
 def test_instrument_filters(updates):
     u, s = fixture()
