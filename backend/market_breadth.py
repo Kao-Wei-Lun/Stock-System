@@ -147,6 +147,7 @@ def build_market_breadth(universe, snapshots, now):
         stats['coverage_pct'] = None
     return {'version': 'stock-market-breadth-v1', 'scope': 'database_stock_universe',
             'source': 'fubon_neo', 'as_of': now.isoformat(), 'date': day,
+            'data_cutoff': min(now, datetime.combine(now.date(), time(13, 30), TZ)).isoformat(),
             'status': ('available' if all(m['status'] == 'available' for m in markets) else
                        'partial' if stats['valid_count'] else 'unavailable'),
             **stats, 'markets': markets,

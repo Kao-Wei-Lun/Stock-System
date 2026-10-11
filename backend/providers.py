@@ -34,11 +34,12 @@ from pathlib import Path
 _yahoo_fetcher = DataFetcher()
 fubon_manager = FubonSDKManager()
 fetcher = HybridDataFetcher(_yahoo_fetcher, fubon_manager)
-opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log')
 yahoo_quote_provider = YahooFinanceQuoteProvider(_yahoo_fetcher)
 fubon_quote_provider = FubonQuoteProvider(fubon_manager)
 fubon_futopt_provider = FubonFutoptProvider(fubon_manager)
 fubon_market_snapshot_provider = FubonMarketSnapshotProvider(fubon_manager, db=db)
+opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log',
+                                         snapshot_provider=fubon_market_snapshot_provider)
 
 
 async def _resolve_realtime_futopt_contract(ticker: str) -> dict | None:

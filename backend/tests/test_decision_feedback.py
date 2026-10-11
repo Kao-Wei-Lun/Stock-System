@@ -68,3 +68,26 @@ def test_volume_and_breadth_use_saved_evidence_without_zero_filling(tmp_path):
     assert '非全市場：可用 1／2 檔' in text and '1.50 倍' in text
     assert '| 2317.TW | 未提供 | 0 | 缺少歷史分鐘 |' in text
     assert '期貨' not in text
+
+
+def test_market_breadth_saved_provenance_partial_source_and_early_cutoff(tmp_path):
+    from test_market_breadth import fixture, NOW
+    from market_breadth import build_market_breadth
+    from scripts.daily_report.feedback import market_breadth_lines
+    universe, snapshots = fixture()
+    snapshots.pop('OTC')
+    breadth = build_market_breadth(universe, snapshots, NOW)
+    folder = tmp_path / 'opportunities'; folder.mkdir()
+    (folder / 'opportunities_2026-10-12.json').write_text(json.dumps(dict(
+        as_of=NOW.isoformat(), status='awaiting_plans', market_breadth=breadth)), encoding='utf-8')
+    context = dict(report_date='2026-10-12')
+    context['decision_feedback'] = build_feedback(tmp_path, context)
+    text = '\n'.join(feedback_lines(context))
+    assert '| 上市 | 2／2 | 100.00% | 1／1／0 | 50.00% |' in text
+    assert '| 上櫃 | 0／1 | 0.00% | 0／0／0 | 未提供 |' in text
+    assert '| 電子 | 2／3 | 1／1／0 | 50.00% | 1 |' in text
+    assert '部分資料可用' in text and '尚未涵蓋收盤' in text and '行情來源不可用' in text
+    assert '名冊行情日期 2026-10-08' in text and '不是官方全市場完整率' in text
+    assert '期貨' not in text
+    # A historical payload stored under a wrong filename is not today's evidence.
+    assert '尚無當日市場廣度' in '\n'.join(market_breadth_lines({'market_breadth': breadth}, '2026-10-13'))

@@ -5,6 +5,44 @@ import json
 import math
 from pathlib import Path
 from statistics import mean, median
+from zoneinfo import ZoneInfo
+
+
+def market_breadth_lines(intraday, report_date):
+    """Render only saved, dated evidence; sample share is not full-market share."""
+    lines = ['', '### 股票市場與產業廣度', '']
+    breadth = intraday.get('market_breadth') or {}
+    if not breadth or breadth.get('date') != report_date:
+        return lines + ['- 尚無當日市場廣度快照；不能以觀察名單推定全市場漲跌。']
+    labels = {'available': '名冊樣本資料可用', 'partial': '部分資料可用', 'unavailable': '資料不足'}
+    fmt = lambda value: '未提供' if value is None else f'{value:.2f}%'
+    lines += [f"- 狀態：{labels.get(breadth.get('status'), '未驗證')}；來源：{breadth.get('source', '未提供')}；資料截止：{breadth.get('data_cutoff', '未提供')}。",
+              '- 涵蓋率分母是資料庫股票名冊，上漲占比分母是有效報價樣本；不是官方全市場完整率。',
+              '', '| 市場 | 有效／名冊股票 | 名冊涵蓋率 | 漲／跌／平 | 有效樣本上漲占比 |', '|---|---:|---:|---|---:|']
+    market_notes = []
+    for market in breadth.get('markets', []):
+        name = {'TSE': '上市', 'OTC': '上櫃'}.get(market.get('market'), '未知')
+        lines.append(f"| {name} | {market['valid_count']}／{market['universe_count']} | {fmt(market.get('coverage_pct'))} | {market['up']}／{market['down']}／{market['unchanged']} | {fmt(market.get('observed_up_pct'))} |")
+        details = '；'.join(f"{r['reason']} {r['count']} 檔" for r in market.get('exclusions', []))
+        market_notes.append(f"- {name}：行情日期 {market.get('snapshot_date') or '未取得'}；名冊行情日期 {'、'.join(market.get('universe_dates', [])) or '未取得'}；未納入名冊的股票樣本 {market.get('unregistered_stock_count', 0)} 檔。{market.get('reason') or details}")
+    lines += [''] + market_notes
+    # Early snapshots remain useful but cannot masquerade as a closing review.
+    try:
+        cutoff = datetime.fromisoformat(breadth.get('data_cutoff', ''))
+        if cutoff.tzinfo is None:
+            raise ValueError('Unverified timezone')
+        cutoff = cutoff.astimezone(ZoneInfo('Asia/Taipei'))
+        incomplete = cutoff.date().isoformat() != report_date or (cutoff.hour, cutoff.minute) < (13, 30)
+    except (ValueError, TypeError):
+        incomplete = True
+    if incomplete:
+        lines.append('- 市場廣度尚未涵蓋收盤或截止時間未驗證，以下僅為當時樣本。')
+    if breadth.get('sectors'):
+        lines += ['', '| 產業 | 有效／名冊股票 | 漲／跌／平 | 有效樣本上漲占比 | 缺資料 |', '|---|---:|---|---:|---:|']
+        for group in breadth['sectors']:
+            lines.append(f"| {group['sector']} | {group['valid_count']}／{group['universe_count']} | {group['up']}／{group['down']}／{group['unchanged']} | {fmt(group.get('observed_up_pct'))} | {group['unavailable']} |")
+    lines.append(f"- {breadth.get('notice', '單日廣度僅供觀察，不保證獲利。')}")
+    return lines
 
 
 def build_feedback(log_dir, context):
@@ -102,6 +140,7 @@ def feedback_lines(context):
     if not seen:
         lines.append('| — | 未提供 | — | 尚無盤中量能快照 |')
     lines.append('- 量比使用前五個有日K交易日中至少三天完整、同來源同時段資料；僅供觀察，不改寫原觸發條件，也不是獲利或勝率證據。')
+    lines += market_breadth_lines(intraday, context.get('report_date'))
     lines += ['', '### 近五次市場快照變化', '', '| 日期 | 風險 | 盤勢 | 操作姿態 | 合格計畫數 |', '|---|---|---|---|---:|']
     history = feedback.get('market_history', [])
     labels = {'high': '高', 'medium': '中', 'low': '低', 'unknown': '未知', 'risk_off': '風險趨避',

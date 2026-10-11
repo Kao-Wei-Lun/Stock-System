@@ -5,15 +5,38 @@ from pathlib import Path
 
 from opportunity_tracking import TZ, timestamp, evaluate_intraday_plan, load_frozen_plans, persist_snapshot, read_opportunity_snapshot
 from opportunity_context import build_intraday_context
+from market_breadth import build_market_breadth
 from tw_trading_calendar import calendar
 
 
 class OpportunityService:
-    def __init__(self, db, fetcher, log_dir):
+    def __init__(self, db, fetcher, log_dir, *, snapshot_provider=None):
         self.db, self.fetcher, self.log_dir = db, fetcher, Path(log_dir)
+        self.snapshot_provider = snapshot_provider
         self.lock = asyncio.Lock()
 
+    async def collect_market_breadth(self, now=None):
+        # Each input has a bounded wait. One failed market must not discard the
+        # other, and a prior successful result is never reused as fresh evidence.
+        results, errors = [None, None, None], []
+        if self.snapshot_provider is not None:
+            results = await asyncio.gather(
+                asyncio.wait_for(self.db.list_tw_equity_universe(active_only=True, include_etf=True, markets=['TSE', 'OTC']), 8),
+                *(asyncio.wait_for(self.snapshot_provider.fetch_snapshot(market), 8) for market in ('TSE', 'OTC')),
+                return_exceptions=True,
+            )
+            for index, result in enumerate(results):
+                if isinstance(result, BaseException):
+                    errors.append({'component': ('universe', 'TSE', 'OTC')[index], 'error_type': type(result).__name__})
+                    results[index] = None
+        else:
+            errors.append({'component': 'provider', 'error_type': 'NotConfigured'})
+        result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
+        result['source_errors'] = errors
+        return result
+
     async def evaluate(self, now=None):
+        explicit_now = now
         now = now or datetime.now(TZ)
         if calendar.session(now.date())['status'] != 'open' or not time(9) <= now.time().replace(tzinfo=None) <= time(13, 35):
             return 0
@@ -56,7 +79,8 @@ class OpportunityService:
                     items.append({**plan, 'execution_status': 'data_unavailable', 'status_label': '資料不足',
                                   'quality': 'unavailable', 'reasons': [f'資料讀取失敗：{type(exc).__name__}'],
                                   'events': [], 'watchlist_only': True, 'actionable_observation': False})
-            snapshot = persist_snapshot(self.log_dir, items, now, omitted=max(0, len(plans) - 20))
+            breadth = await self.collect_market_breadth(explicit_now)
+            snapshot = persist_snapshot(self.log_dir, items, now, omitted=max(0, len(plans) - 20), market_breadth=breadth)
             return snapshot['new_events']
 
     def snapshot(self, day=None):

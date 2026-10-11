@@ -135,3 +135,40 @@ def test_api_is_read_only_and_validates_dates(client, monkeypatch):
     monkeypatch.setattr(route.opportunity_service, 'snapshot', lambda day: {'date': day, 'items': []})
     assert client.get('/api/opportunities?report_date=2026-10-05').json()['date'] == '2026-10-05'
     assert client.get('/api/opportunities?report_date=bad').status_code == 422
+
+
+def test_market_breadth_runs_without_plans_and_failure_replaces_old_data(tmp_path):
+    from test_market_breadth import fixture, NOW
+    universe, snapshots = fixture()
+    calls = []
+    failed = set()
+    async def list_universe(**kwargs):
+        calls.append(kwargs)
+        if 'universe' in failed:
+            raise TimeoutError('private details must not enter reports')
+        return universe
+    async def fetch_snapshot(market):
+        calls.append(market)
+        if market in failed:
+            raise TimeoutError('private details must not enter reports')
+        return snapshots[market]
+    service = OpportunityService(SimpleNamespace(list_tw_equity_universe=list_universe), None, tmp_path,
+                                 snapshot_provider=SimpleNamespace(fetch_snapshot=fetch_snapshot))
+    asyncio.run(service.evaluate(NOW))
+    first = service.snapshot('2026-10-12')
+    assert first['items'] == [] and first['status'] == 'awaiting_plans'
+    assert first['market_breadth']['valid_count'] == 3
+    assert len(calls) == 3 and 'limit' not in calls[0]
+    failed.add('OTC')
+    asyncio.run(service.evaluate(NOW))
+    partial = service.snapshot('2026-10-12')['market_breadth']
+    assert partial['status'] == 'partial' and partial['valid_count'] == 2
+    assert partial['source_errors'] == [{'component': 'OTC', 'error_type': 'TimeoutError'}]
+    failed.add('universe')
+    asyncio.run(service.evaluate(NOW))
+    last = service.snapshot('2026-10-12')['market_breadth']
+    assert last['valid_count'] == 0 and last['coverage_pct'] is None
+    assert 'private details' not in json.dumps(last)
+    calls.clear()
+    asyncio.run(service.evaluate(datetime(2026, 10, 9, 10, tzinfo=TZ)))
+    assert calls == []  # Calendar still governs the scheduled workflow.

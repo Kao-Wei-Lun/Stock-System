@@ -143,7 +143,7 @@ def read_opportunity_snapshot(log_dir, report_date):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None):
+def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_breadth=None):
     now = timestamp(now)
     day = now.date().isoformat()
     previous = previous if previous is not None else read_opportunity_snapshot(log_dir, day)
@@ -169,6 +169,7 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None):
                 'items': items, 'events': list(events.values()), 'counts': dict(Counter(i['execution_status'] for i in items)),
                 'omitted_plans': omitted, 'new_events': new, 'watchlist_only': True,
                 'watchlist_breadth': summarize_watchlist(items),
+                'market_breadth': market_breadth or {'status': 'unavailable', 'notice': '尚無市場廣度資料，不以缺資料推定平盤。'},
                 'notice': '觀察條件不是成交或獲利保證；未連接真實下單。' if items else '尚無盤後凍結計畫；下一次報告產生合格計畫後才開始追蹤。'}
     folder = Path(log_dir) / 'opportunities'
     folder.mkdir(parents=True, exist_ok=True)

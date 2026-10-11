@@ -50,3 +50,25 @@ test('shows closed-session notice even with historical items', async () => {
   expect(wrapper.text()).toContain('2330.TW');
   wrapper.unmount();
 });
+
+test('shows partial market coverage and unknown ratios without claiming full market', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    market_breadth: { status: 'partial', as_of: '2026-01-01T10:00:00+08:00', data_cutoff: '2026-01-01T10:00:00+08:00',
+      markets: [
+        { market: 'TSE', status: 'available', valid_count: 2, universe_count: 3, coverage_pct: 66.67, up: 1, down: 1, unchanged: 0, unavailable: 1, observed_up_pct: 50, universe_dates: ['2026-01-01'] },
+        { market: 'OTC', status: 'unavailable', valid_count: 0, universe_count: 1, coverage_pct: 0, observed_up_pct: null, reason: '行情來源不可用', exclusions: [] }
+      ], sectors: [{ sector: '電子', valid_count: 2, universe_count: 4, up: 1, down: 1, unchanged: 0, unavailable: 2, observed_up_pct: 50 }],
+      notice: '非官方全市場完整率；單日廣度僅供觀察。'
+    }, items: []
+  }) }));
+  const wrapper = mount(OpportunityPanel);
+  await flushPromises();
+  const text = wrapper.get('[aria-label="股票市場與產業廣度"]').text();
+  expect(text).toContain('部分資料可用');
+  expect(text).toContain('涵蓋率 66.67%');
+  expect(text).toContain('有效樣本上漲占比 未提供');
+  expect(text).toContain('行情來源不可用');
+  expect(text).toContain('電子：有效 2／4 檔');
+  expect(text).toContain('歷史快照');
+  wrapper.unmount();
+});

@@ -7,6 +7,29 @@
     <p v-else-if="!error && !snapshot.items?.length">{{ snapshot.notice || '尚無可追蹤計畫，等待盤後產生條件完整的股票名單。' }}</p>
     <p v-if="snapshot.as_of">更新：{{ formatTime(snapshot.as_of) }}<span v-if="stale"> · 追蹤快照已超過 3 分鐘，請勿當成即時訊號</span></p>
     <p v-if="snapshot.omitted_plans">另有 {{ snapshot.omitted_plans }} 個計畫超過本輪追蹤上限。</p>
+    <div aria-label="股票市場與產業廣度" class="market-breadth">
+      <strong>股票市場與產業廣度</strong>
+      <template v-if="snapshot.market_breadth?.markets?.length">
+        <p>{{ breadthStatus(snapshot.market_breadth.status) }} · 資料截止：{{ formatTime(snapshot.market_breadth.data_cutoff) }}<span v-if="breadthStale"> · 歷史快照，請勿當成即時訊號</span></p>
+        <p>涵蓋率以資料庫股票名冊為分母；上漲占比以有效報價樣本為分母。</p>
+        <div v-for="market in snapshot.market_breadth.markets" :key="market.market">
+          <p><strong>{{ market.market === 'TSE' ? '上市' : '上櫃' }}</strong> · {{ breadthStatus(market.status) }}<br>
+            有效 {{ market.valid_count }}／名冊 {{ market.universe_count }} 檔 · 涵蓋率 {{ percent(market.coverage_pct) }}<br>
+            漲 {{ market.up }}／跌 {{ market.down }}／平 {{ market.unchanged }} · 缺資料 {{ market.unavailable }}<br>
+            有效樣本上漲占比 {{ percent(market.observed_up_pct) }}</p>
+          <details><summary>來源日期與缺資料原因</summary>
+            <p>行情日期：{{ market.snapshot_date || '未取得' }}；名冊行情日期：{{ market.universe_dates?.join('、') || '未取得' }}<br>未納入名冊的股票樣本：{{ market.unregistered_stock_count }} 檔</p>
+            <p v-if="market.reason">{{ market.reason }}</p>
+            <p v-for="reason in market.exclusions || []" :key="reason.code">{{ reason.reason }}：{{ reason.count }} 檔</p>
+          </details>
+        </div>
+        <details v-if="snapshot.market_breadth.sectors?.length"><summary>產業廣度（{{ snapshot.market_breadth.sectors.length }} 類）</summary>
+          <p v-for="sector in snapshot.market_breadth.sectors" :key="sector.sector">{{ sector.sector }}：有效 {{ sector.valid_count }}／{{ sector.universe_count }} 檔 · 漲 {{ sector.up }}／跌 {{ sector.down }}／平 {{ sector.unchanged }} · 上漲占比 {{ percent(sector.observed_up_pct) }} · 缺資料 {{ sector.unavailable }}</p>
+        </details>
+        <p>{{ snapshot.market_breadth.notice }}</p>
+      </template>
+      <p v-else>尚無新版市場廣度快照，等待交易時段更新；不能以觀察名單推定全市場漲跌。</p>
+    </div>
     <div v-if="snapshot.watchlist_breadth" aria-label="觀察名單廣度">
       <strong>追蹤股票名單廣度（非全市場）</strong>
       <p>可用 {{ snapshot.watchlist_breadth.valid_count }}／{{ snapshot.watchlist_breadth.total_count }} 檔 · 漲 {{ snapshot.watchlist_breadth.up }}／跌 {{ snapshot.watchlist_breadth.down }}／平 {{ snapshot.watchlist_breadth.unchanged }} · 缺資料 {{ snapshot.watchlist_breadth.unavailable }}</p>
@@ -43,6 +66,9 @@ const error = ref('');
 const clock = ref(Date.now());
 let timer, controller;
 const stale = computed(() => snapshot.value.as_of && clock.value - Date.parse(snapshot.value.as_of) > 180000);
+const breadthStale = computed(() => !snapshot.value.market_breadth?.as_of || clock.value - Date.parse(snapshot.value.market_breadth.as_of) > 180000 || (snapshot.value.market_session && snapshot.value.market_session.status !== 'open'));
+const breadthStatus = value => ({ available: '名冊樣本資料可用', partial: '部分資料可用', unavailable: '資料不足' }[value] || '未驗證');
+const percent = value => value == null ? '未提供' : `${Number(value).toFixed(2)}%`;
 const price = value => value == null ? '—' : Number(value).toFixed(2);
 const formatTime = value => value ? new Date(value).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) : '未取得';
 const strategyName = value => ({ stock_compression_breakout: '收斂突破', stock_trend_pullback: '趨勢拉回再轉強' }[value] || '研究計畫');
@@ -67,6 +93,7 @@ onUnmounted(() => { clearInterval(timer); controller?.abort(); });
 .head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 p { font-size: 12px; line-height: 1.6; color: var(--text2, inherit); }
 article { border-top: 1px solid var(--border, #555); padding-top: 10px; margin-top: 10px; }
+.market-breadth { border-top: 1px solid var(--border, #555); border-bottom: 1px solid var(--border, #555); padding: 12px 0; margin: 10px 0; }
 dl { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 12px; }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 button, summary { cursor: pointer; }
