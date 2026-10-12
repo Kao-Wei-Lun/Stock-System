@@ -476,6 +476,9 @@ class ReplayEngine:
         result.equity_curve = [s.to_dict() for s in account.equity_snapshots]
         result.risk_events = risk.get_risk_events()
         result.summary = account.get_summary()
+        if self.strategy_config.strategy_type == 'tmf_shared_regime_pool_v1':
+            result.summary['capital_mode'] = 'single_replay_account'
+            result.summary['capital_notice'] = '趨勢與震盪訊號互斥，共用同一模擬本金、風控及持倉；不相加獨立 Bot 報酬。'
         prior_filter_counts.update(getattr(strategy, 'filter_counts', {}))
         result.summary['entry_filter_counts'] = dict(prior_filter_counts)
         result.summary["research_assessment"] = assess_strategy(
@@ -494,6 +497,12 @@ class ReplayEngine:
         return result
 
     def _make_strategy(self):
+        if self.strategy_config.strategy_type == 'tmf_range_rejection_v1':
+            from paper_trading.range_rejection_strategy import RangeRejectionStrategyEngine
+            return RangeRejectionStrategyEngine(self.strategy_config, self.cost_model, self.product)
+        if self.strategy_config.strategy_type == 'tmf_shared_regime_pool_v1':
+            from paper_trading.shared_pool_strategy import SharedRegimePoolStrategyEngine
+            return SharedRegimePoolStrategyEngine(self.strategy_config, self.cost_model, self.product)
         if self.strategy_config.strategy_type == "tmf_opening_range_retest_v1":
             from paper_trading.opening_range_strategy import OpeningRangeRetestStrategyEngine
             return OpeningRangeRetestStrategyEngine(self.strategy_config, self.cost_model, self.product)

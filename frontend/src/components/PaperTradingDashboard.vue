@@ -546,6 +546,8 @@
             <select v-model="replayStrategyForm.strategy_type">
               <option value="tmf_regime_pullback_v1">研究版：盤勢過濾＋5分拉回再突破（本次回測未通過）</option>
               <option value="tmf_opening_range_retest_v1">研究版：15分開盤區間突破後回測（本次回測未通過）</option>
+              <option value="tmf_range_rejection_v1">研究版：震盪假突破反轉（僅歷史回放）</option>
+              <option value="tmf_shared_regime_pool_v1">研究版：趨勢／震盪共用單一資金池（僅歷史回放）</option>
               <option value="tmf_auto_kd_psar_5m">TMF Auto: 5m KD/PSAR momentum</option>
               <option value="tmf_pullback_breakout">TMF C: 1m pullback breakout</option>
               <option value="tmf_psar_flip">TMF PSAR: 3m flip confirmation</option>
@@ -939,7 +941,7 @@ function riskSizingStopLossPoints(form) {
 }
 
 function buildStrategyConfig(form) {
-  if (['tmf_regime_pullback_v1', 'tmf_opening_range_retest_v1'].includes(form.strategy_type)) return { strategy_type: form.strategy_type };
+  if (['tmf_regime_pullback_v1', 'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'].includes(form.strategy_type)) return { strategy_type: form.strategy_type };
   const stopLossPoints = riskSizingStopLossPoints(form);
   const profile = {
     stop_loss_points: Number(stopLossPoints || 0),
@@ -966,6 +968,8 @@ function strategyTypeLabel(value) {
   return {
     tmf_regime_pullback_v1: "研究版：盤勢過濾拉回v1",
     tmf_opening_range_retest_v1: "研究版：開盤區間回測v1（未通過）",
+    tmf_range_rejection_v1: "研究版：震盪假突破反轉（僅回放）",
+    tmf_shared_regime_pool_v1: "研究版：趨勢／震盪共用資金（僅回放）",
     v1: "V1 fixed points",
     tmf_auto_kd_psar_5m: "TMF Auto: 5m KD/PSAR momentum",
     tmf_pullback_breakout: "TMF C: 1m pullback breakout",

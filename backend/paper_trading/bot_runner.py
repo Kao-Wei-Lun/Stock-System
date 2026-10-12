@@ -92,6 +92,8 @@ class PaperTradingBot:
         self.bot_id = bot_id
         self.risk_config = risk_config or RiskConfig()
         self.strategy_config = strategy_config or StrategyConfig()
+        if self.strategy_config.strategy_type in {'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'}:
+            raise ValueError('此研究策略僅供歷史回放，不可啟動即時 Bot')
         self.cost_model = cost_model or DEFAULT_COST_MODEL
         self.product = product
 

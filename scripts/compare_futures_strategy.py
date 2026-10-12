@@ -34,7 +34,7 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
-    parser.add_argument('--strategy', required=True, choices=['v2','tmf_pullback_breakout','tmf_regime_pullback_v1','tmf_opening_range_retest_v1'])
+    parser.add_argument('--strategy', required=True, choices=['v2','tmf_pullback_breakout','tmf_regime_pullback_v1','tmf_opening_range_retest_v1','tmf_range_rejection_v1','tmf_shared_regime_pool_v1'])
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
     if args.out.exists():
