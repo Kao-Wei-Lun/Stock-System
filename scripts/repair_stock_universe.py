@@ -31,7 +31,8 @@ def proposed_repairs(rows, snapshots):
         targets = [r for r in rows if r['ticker'] == canonical]
         if targets and any(r.get('symbol') != symbol or r.get('market') != market for r in targets):
             continue
-        repairs.append({'before': old, 'ticker': canonical, 'source_date': str(snapshot_day)})
+        repairs.append({'before': old, 'target_before': targets[0] if targets else None,
+                        'ticker': canonical, 'source_date': str(snapshot_day)})
     return repairs
 
 
@@ -70,7 +71,10 @@ def main():
                         (ticker,symbol,market,name,sector,security_type,is_etf,is_active,source,latest_snapshot_date,last_seen_at)
                         SELECT %s,symbol,market,name,sector,security_type,is_etf,1,source,latest_snapshot_date,last_seen_at
                         FROM tw_equity_universe WHERE ticker=%s
-                        ON DUPLICATE KEY UPDATE is_active=1''', (item['ticker'], old['ticker']))
+                        ON DUPLICATE KEY UPDATE name=VALUES(name),sector=VALUES(sector),
+                        security_type=VALUES(security_type),is_etf=VALUES(is_etf),is_active=1,
+                        source=VALUES(source),latest_snapshot_date=VALUES(latest_snapshot_date),
+                        last_seen_at=VALUES(last_seen_at)''', (item['ticker'], old['ticker']))
                     cursor.execute('UPDATE tw_equity_universe SET is_active=0 WHERE ticker=%s', (old['ticker'],))
                 connection.commit()
                 args.out.with_suffix('.committed.json').write_text(json.dumps({'committed': len(repairs)}), encoding='utf-8')
