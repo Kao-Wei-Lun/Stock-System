@@ -34,7 +34,7 @@ try:
     from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from daily_report.decision import decision_lines, snapshot_id
     from daily_report.feedback import build_feedback
-    from daily_report.scope import REPORT_SCOPE, stock_only_markdown
+    from daily_report.scope import REPORT_SCOPE, stock_only_markdown, public_report_context
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
     from scripts.daily_report import classification as report_classification
     from scripts.daily_report import rendering as report_rendering
@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from scripts.daily_report.decision import decision_lines, snapshot_id
     from scripts.daily_report.feedback import build_feedback
-    from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown
+    from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown, public_report_context
 
 
 def _now_tw() -> datetime:
@@ -2242,7 +2242,6 @@ def _build_codex_analysis_context(
             "primary_evidence": [
                 "decision_feedback",
                 "observation_plans",
-                "plan_evaluations",
                 "graded_candidates",
                 "electronic_theme_rotation",
                 "theme_rotation",
@@ -4064,6 +4063,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
         codex_context["plan_evaluations"] = validate_prior_plans(
             _report_log_dir(), report_date, lambda ticker: _fetch_recent_daily_rows(base_url, ticker, period="6mo"))
         codex_context["decision_feedback"] = build_feedback(_report_log_dir(), codex_context)
+        codex_context = public_report_context(codex_context)
         plans_by_ticker = {p["ticker"]: p for p in codex_context["observation_plans"]}
         for signal in daily_signals:
             signal["observation_plan"] = plans_by_ticker.get(signal["ticker"])

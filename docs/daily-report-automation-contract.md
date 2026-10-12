@@ -2,7 +2,7 @@
 
 排程維持平日19:30、本機專案、原模型與收件人設定。使用專案 `venv/Scripts/python.exe`，先產製 context-only，再由 Codex 閱讀固定快照撰寫分析，最後以 `--require-snapshot` 寄送。主／備援腳本依共用官方股票年度日曆判斷；收到 skipped_market_closed 時應結束該次流程，不沿用舊 context 或繼續寄送。未知年份或無效日曆應停止並回報，不能自行假設平日開市。目前內附 2026 年；臨時休市仍須核對官方公告並更新覆寫檔，維護方式見 docs/trading-calendar-release-2026-10-12.md。
 
-分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、plan_evaluations、signal_backtest_summary。decision_feedback 提供盤中條件事件、近五次市場快照、去除重複型態後的成熟計畫統計；觸發不是成交，日 K 模擬績效與盤中事件不能混算。不得自訂替代評分，不把未成熟算失敗，不推算未提供的持倉或觸發價，不宣稱新策略已證實獲利。每日報告僅分析股票、ETF、基金、REIT 與現貨大盤；不加入期貨／選擇權籌碼、夜盤資訊、期貨 Bot 健康度或相關策略。其餘原有完整章節與風險提醒保留。
+分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、signal_backtest_summary。decision_feedback 提供盤中條件事件、近五次市場快照與股票廣度對照；觸發不是成交。保留 1／3／5／10 日實際價格訊號驗證，不把未成熟算失敗，不推算未提供的持倉或觸發價，不宣稱新策略已證實獲利。每日報告僅分析股票、ETF、基金、REIT 與現貨大盤；不加入期貨、選擇權、夜盤、任何模擬交易帳戶或 Bot、模擬持倉、模擬損益與勝率、計畫模擬成交績效、共用資金預算試算。這些研究資料只留在系統介面及研究紀錄；不得讀取舊 plan_evaluations 或其他研究檔案補進報告。其餘原有完整章節與風險提醒保留。
 
 產製階段會固定預覽，記錄 `log/report_snapshot_DATE.json`；正式階段驗證 context、preview 的 SHA-256 與 AI 的 snapshot_id，任何不符應重做整個快照與分析。`log/report_deliveries` 保存寄送狀態，只含雜湊與日期，不保存收件人。相同日期、內容與收件人集合不得重寄；pending_or_unknown 不能因逾時而自動解鎖，須先核對 SMTP 紀錄。確定尚未送出的失敗可人工留存舊紀錄後處理，不得自動刪除紀錄。
 
@@ -13,3 +13,5 @@
 排程機制參考：[OpenAI 官方排程文件](https://learn.chatgpt.com/docs/automations?surface=app)。本文件記錄本專案的流程規則，實際排程設定透過 Codex automation 工具更新。
 
 盤中量能與廣度：`decision_feedback.intraday` 的 `same_time_volume` 和 `watchlist_breadth` 為已保存快照。量比僅在至少三天完整同來源同時段資料時提供；廣度只代表本輪追蹤股票名單，不能稱全市場廣度。應引用樣本數、資料時間與缺資料原因；沒有數值或未計算不能寫成零、平盤或低勝率，也不可把新觀察指標宣稱為已驗證策略優勢。
+
+`market_breadth` 是股票名冊樣本的兩市與產業廣度；涵蓋率以資料庫名冊為分母，不宣稱官方全市場完整率。`breadth_history` 僅使用前五份日期吻合的歷史快照；對照時一併看截止時間、有效檔數及名冊分母，不把樣本變動直接判為市場轉強。

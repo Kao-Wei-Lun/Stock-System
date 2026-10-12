@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from statistics import mean, median
 from zoneinfo import ZoneInfo
+from .scope import public_report_context
 
 
 def market_breadth_lines(intraday, report_date):
@@ -65,11 +66,21 @@ def build_feedback(log_dir, context):
     intraday = {'status': 'unavailable', 'items': [], 'events': [], 'notice': '尚無當日盤中追蹤紀錄，不能判定沒有機會'}
     if path.exists():
         try:
-            intraday = json.loads(path.read_text(encoding='utf-8'))
+            intraday = public_report_context(json.loads(path.read_text(encoding='utf-8')))
             if str(intraday.get('as_of', ''))[11:16] < '13:31':
                 warnings.append('盤中追蹤尚未涵蓋收盤，不能視為完整日內紀錄')
         except ValueError:
             warnings.append('盤中追蹤快照無法讀取')
+    breadth_history = []
+    for path in sorted((folder / 'opportunities').glob('opportunities_*.json')):
+        if path.stem[-10:] >= day: continue
+        try:
+            old = json.loads(path.read_text(encoding='utf-8')).get('market_breadth') or {}
+            if old.get('date') != path.stem[-10:] or old.get('status') not in ('available', 'partial'): continue
+            breadth_history.append({k: old.get(k) for k in ('date','data_cutoff','source','status',
+                'universe_count','valid_count','coverage_pct','observed_up_pct')})
+        except (ValueError, AttributeError):
+            warnings.append(f'{path.name} 市場廣度無法讀取')
     # Never treat repeated daily plans for the same setup as independent trades.
     independent = {}
     evaluations = sorted(context.get('plan_evaluations', []), key=lambda e: (e.get('signal_date', ''), e.get('plan_id', '')))
@@ -92,9 +103,9 @@ def build_feedback(log_dir, context):
             'interpretation': '固定計畫模擬，非盤中真實成交；重複型態只計最早計畫，沒有共用資金報酬。'})
     rejected = [{k: p.get(k) for k in ('ticker', 'signal_status', 'execution_status', 'reasons')}
                 for p in context.get('observation_plans', []) if not p.get('plan_id')]
-    return {'version': 'decision-feedback-v1', 'market_history': history, 'intraday': intraday,
+    return {'version': 'decision-feedback-v1', 'market_history': history, 'intraday': intraday, 'breadth_history': breadth_history[-5:],
             'strategy_performance': performance, 'rejected_plans': rejected, 'warnings': warnings,
-            'notice': '盤中觸發事件與日K模擬成交分開；1／3／5／10日訊號驗證仍以原章節為準。'}
+            'notice': '盤中觸發事件不代表成交；1／3／5／10日訊號驗證仍以原章節為準。'}
 
 
 def feedback_lines(context):
@@ -141,16 +152,15 @@ def feedback_lines(context):
         lines.append('| — | 未提供 | — | 尚無盤中量能快照 |')
     lines.append('- 量比使用前五個有日K交易日中至少三天完整、同來源同時段資料；僅供觀察，不改寫原觸發條件，也不是獲利或勝率證據。')
     lines += market_breadth_lines(intraday, context.get('report_date'))
-    budget = intraday.get('portfolio_budget') or {}
-    lines += ['', '### 共用股票資金與曝險', '']
-    if budget.get('status') == 'available' and budget.get('profile_as_of') == context.get('report_date'):
-        lines.append(f"- 使用者確認日期：{budget['profile_as_of']}；單一資金池 {budget['equity']:,.2f} 元；既有持倉停損風險估計 {budget['existing_stop_risk']:,.2f} 元。")
-        lines.append(f"- 逐筆條件預留後現金 {budget['remaining_cash']:,.2f} 元、風險餘額 {budget['remaining_risk']:,.2f} 元；不是已成交或保證可用的即時額度。")
-        for row in budget.get('allocations', []):
-            lines.append(f"- {row.get('ticker')}：{row.get('quantity', 0)} 股條件預算；{row.get('reason', '')}。")
-    else:
-        lines.append(f"- 個人可用額度未知：{budget.get('reason') or '尚未取得當日確認的資金與完整持倉'}。")
-    lines.append('- 預算按凍結計畫順序共用現金及風險上限，不重複使用同一資金；持倉或失效價缺漏時停止新預算，跳空損失可能超過試算。')
+    breadth_history = feedback.get('breadth_history', [])
+    lines += ['', '### 近五次股票廣度對照', '', '| 日期 | 資料截止 | 有效／名冊股票 | 有效樣本上漲占比 |', '|---|---|---:|---:|']
+    today_breadth = intraday.get('market_breadth') or {}
+    for row in breadth_history + ([today_breadth] if today_breadth.get('date') == context.get('report_date') else []):
+        share = row.get('observed_up_pct')
+        lines.append(f"| {row.get('date')} | {row.get('data_cutoff', '未取得')} | {row.get('valid_count', '未知')}／{row.get('universe_count', '未知')} | {f'{share:.2f}%' if share is not None else '未提供'} |")
+    if len(breadth_history) < 3:
+        lines.append('- 歷史廣度不足三次，不宣稱已有跨日確認。')
+    lines.append('- 各日截止時間、名冊及有效樣本可能不同，不能把樣本差異直接解讀為市場轉強；缺資料不補零。')
     lines += ['', '### 近五次市場快照變化', '', '| 日期 | 風險 | 盤勢 | 操作姿態 | 合格計畫數 |', '|---|---|---|---|---:|']
     history = feedback.get('market_history', [])
     labels = {'high': '高', 'medium': '中', 'low': '低', 'unknown': '未知', 'risk_off': '風險趨避',
@@ -165,12 +175,7 @@ def feedback_lines(context):
         lines.append(f"| {item['date']} | {' | '.join(values)} | {count} |")
     if len(history) < 3:
         lines.append('- 歷史快照不足三次，暫不宣稱已有跨日確認。')
-    lines += ['', '### 策略計畫驗證與不追價名單', '', '| 策略 | 獨立型態 | 成熟筆數 | 成本後勝率 | 平均／中位報酬 |', '|---|---:|---:|---:|---|']
-    names = {'stock_compression_breakout': '收斂突破', 'stock_trend_pullback': '趨勢拉回再轉強'}
-    fmt = lambda n: '待驗證' if n is None else f'{n:.2f}%'
-    for item in feedback.get('strategy_performance', []):
-        lines.append(f"| {names.get(item['strategy_id'], '其他研究')} | {item['distinct_setups']} | {item['mature_count']} | {fmt(item['win_rate_pct'])} | {fmt(item['mean_net_return_pct'])}／{fmt(item['median_net_return_pct'])} |")
-    lines.append('- 未觸發、尚未退出與資料不足不當成虧損；這是獨立計畫的樣本統計，不是組合資產報酬或未來勝率。')
+    lines += ['', '### 不追價觀察名單', '']
     for item in feedback.get('rejected_plans', [])[:10]:
         lines.append(f"- {item.get('ticker')} 暫不建立進場計畫：{'；'.join(item.get('reasons') or ['條件未完整'])}。")
     lines.extend(f'- 資料警示：{warning}' for warning in feedback.get('warnings', []))
