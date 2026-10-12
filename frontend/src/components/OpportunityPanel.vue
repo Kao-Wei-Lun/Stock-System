@@ -38,6 +38,7 @@
       </details>
       <p>{{ snapshot.watchlist_breadth.notice }}</p>
     </div>
+    <PortfolioBudgetPanel :snapshot-as-of="snapshot.as_of" />
     <article v-for="item in snapshot.items || []" :key="item.plan_id">
       <div class="head"><strong>{{ item.ticker }}</strong><span>{{ item.status_label || item.execution_status }}</span></div>
       <p>{{ strategyName(item.strategy_id) }} · {{ item.signal_date }} 的計畫</p>
@@ -60,6 +61,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import PortfolioBudgetPanel from './PortfolioBudgetPanel.vue';
 const snapshot = ref({ items: [], events: [] });
 const loading = ref(false);
 const error = ref('');

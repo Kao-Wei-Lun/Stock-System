@@ -141,6 +141,16 @@ def feedback_lines(context):
         lines.append('| — | 未提供 | — | 尚無盤中量能快照 |')
     lines.append('- 量比使用前五個有日K交易日中至少三天完整、同來源同時段資料；僅供觀察，不改寫原觸發條件，也不是獲利或勝率證據。')
     lines += market_breadth_lines(intraday, context.get('report_date'))
+    budget = intraday.get('portfolio_budget') or {}
+    lines += ['', '### 共用股票資金與曝險', '']
+    if budget.get('status') == 'available' and budget.get('profile_as_of') == context.get('report_date'):
+        lines.append(f"- 使用者確認日期：{budget['profile_as_of']}；單一資金池 {budget['equity']:,.2f} 元；既有持倉停損風險估計 {budget['existing_stop_risk']:,.2f} 元。")
+        lines.append(f"- 逐筆條件預留後現金 {budget['remaining_cash']:,.2f} 元、風險餘額 {budget['remaining_risk']:,.2f} 元；不是已成交或保證可用的即時額度。")
+        for row in budget.get('allocations', []):
+            lines.append(f"- {row.get('ticker')}：{row.get('quantity', 0)} 股條件預算；{row.get('reason', '')}。")
+    else:
+        lines.append(f"- 個人可用額度未知：{budget.get('reason') or '尚未取得當日確認的資金與完整持倉'}。")
+    lines.append('- 預算按凍結計畫順序共用現金及風險上限，不重複使用同一資金；持倉或失效價缺漏時停止新預算，跳空損失可能超過試算。')
     lines += ['', '### 近五次市場快照變化', '', '| 日期 | 風險 | 盤勢 | 操作姿態 | 合格計畫數 |', '|---|---|---|---|---:|']
     history = feedback.get('market_history', [])
     labels = {'high': '高', 'medium': '中', 'low': '低', 'unknown': '未知', 'risk_off': '風險趨避',

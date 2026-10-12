@@ -6,6 +6,7 @@ from pathlib import Path
 from opportunity_tracking import TZ, timestamp, evaluate_intraday_plan, load_frozen_plans, persist_snapshot, read_opportunity_snapshot
 from opportunity_context import build_intraday_context
 from market_breadth import build_market_breadth
+from portfolio_budget import read_profile
 from tw_trading_calendar import calendar
 
 
@@ -80,7 +81,8 @@ class OpportunityService:
                                   'quality': 'unavailable', 'reasons': [f'資料讀取失敗：{type(exc).__name__}'],
                                   'events': [], 'watchlist_only': True, 'actionable_observation': False})
             breadth = await self.collect_market_breadth(explicit_now)
-            snapshot = persist_snapshot(self.log_dir, items, now, omitted=max(0, len(plans) - 20), market_breadth=breadth)
+            snapshot = persist_snapshot(self.log_dir, items, explicit_now or datetime.now(TZ), omitted=max(0, len(plans) - 20),
+                                        market_breadth=breadth, risk_profile=read_profile(self.log_dir))
             return snapshot['new_events']
 
     def snapshot(self, day=None):

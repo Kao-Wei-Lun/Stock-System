@@ -2,6 +2,8 @@
 
 from fastapi import APIRouter, HTTPException, Query
 from datetime import date
+from datetime import datetime
+from portfolio_budget import StockRiskProfile, TZ, read_profile, save_profile, allocate_stock_budget
 from providers import opportunity_service
 
 from database import DEFAULT_OWNER_ID, db
@@ -12,6 +14,25 @@ from schemas import (
 )
 
 router = APIRouter(prefix="/api", tags=["alerts"])
+
+
+@router.get('/opportunities/risk-profile')
+async def get_stock_risk_profile():
+    return {'profile': read_profile(opportunity_service.log_dir)}
+
+
+@router.put('/opportunities/risk-profile')
+async def put_stock_risk_profile(payload: StockRiskProfile):
+    save_profile(opportunity_service.log_dir, payload)
+    return {'saved': True, 'as_of': str(payload.as_of)}
+
+
+@router.post('/opportunities/budget-preview')
+async def preview_stock_budget():
+    # Read-only preview; no reservation is placed in a brokerage or asset ledger.
+    snapshot = opportunity_service.snapshot()
+    items = snapshot.get('items', []) if snapshot.get('market_session', {}).get('status') == 'open' else []
+    return allocate_stock_budget(read_profile(opportunity_service.log_dir), items, datetime.now(TZ))
 
 
 @router.get("/opportunities")
