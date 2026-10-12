@@ -19,6 +19,14 @@ def test_ai_context_excludes_simulation_and_budget_without_mutating_research():
     assert '1／3／5／10' in text and '風險提醒' in text
 
 
+def test_cached_preview_delivery_filters_both_html_and_plain_text():
+    from scripts.daily_report.delivery import build_delivery_bodies
+    result=build_delivery_bodies('## 股票\n保留股票\n## 模擬交易\n獲利777777\n### 帳戶\n持倉999\n## 風險提醒\n可能損失',title='日報')
+    for text in [result.html_text,result.plain_text]:
+        assert '777777' not in text and '持倉999' not in text and '模擬交易' not in text
+        assert '保留股票' in text and '可能損失' in text
+
+
 @pytest.mark.parametrize('module',['codex_daily_report_fallback','codex_daily_report_direct_db'])
 def test_legacy_simulation_sections_cannot_leak_through_fallback(module, tmp_path, monkeypatch):
     import importlib
