@@ -38,6 +38,12 @@ def test_normalize_ticker_prefers_taiwan_lookup(monkeypatch):
     assert normalize_ticker(" aapl ") == "AAPL"
 
 
+def test_explicit_market_is_not_overridden_by_stale_directory(monkeypatch):
+    monkeypatch.setattr(data_fetcher, 'resolve_taiwan_ticker', lambda value: '1563.TWO')
+    assert normalize_ticker('1563.tw') == '1563.TW'
+    assert normalize_ticker('1563') == '1563.TWO'
+
+
 def test_normalize_ticker_preserves_supported_futopt_aliases_and_contracts(monkeypatch):
     monkeypatch.setattr(data_fetcher, "resolve_taiwan_ticker", lambda _ticker: None)
 

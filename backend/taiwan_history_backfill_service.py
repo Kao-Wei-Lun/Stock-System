@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, Dict, Iterable, List, Optional
 
 from data_fetcher import normalize_ticker
+from fubon_symbols import fubon_market_to_ticker
 
 
 SUPPORTED_HISTORY_INTERVALS = {"1d", "1wk", "1mo"}
@@ -43,7 +44,7 @@ def _row_snapshot_date(payload: Dict[str, Any]) -> str:
     raw_date = payload.get("date") or payload.get("snapshot_date")
     if raw_date:
         return str(raw_date)[:10]
-    return date.today().isoformat()
+    raise ValueError('Snapshot date is required; retrieval date is not market date')
 
 
 def _latest_row_date(row: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -80,14 +81,18 @@ class TaiwanHistoryBackfillService:
             if not payload or not isinstance(payload.get("data"), list):
                 market_counts[market] = 0
                 continue
-            snapshot_date = _row_snapshot_date(payload)
+            try:
+                snapshot_date = date.fromisoformat(_row_snapshot_date(payload)).isoformat()
+            except ValueError:
+                market_counts[market] = 0
+                continue
             snapshot_dates.append(snapshot_date)
             normalized_rows = []
             for item in payload.get("data") or []:
-                ticker = normalize_ticker(item.get("ticker"))
-                if not ticker:
+                symbol = str(item.get('symbol') or str(item.get('ticker') or '').split('.')[0]).strip().upper()
+                if not symbol or str(item.get('market') or market).upper() != market:
                     continue
-                symbol = str(item.get("symbol") or ticker.split(".", 1)[0]).strip().upper()
+                ticker = fubon_market_to_ticker(symbol, market)
                 normalized_rows.append(
                     {
                         "ticker": ticker,
@@ -109,7 +114,7 @@ class TaiwanHistoryBackfillService:
             rows.extend(normalized_rows)
 
         latest_snapshot_date = max(snapshot_dates) if snapshot_dates else date.today().isoformat()
-        if rows and len(set(snapshot_dates)) == 1:
+        if all(market_counts.get(m) for m in TAIWAN_MARKETS) and len(set(snapshot_dates)) == 1:
             await self.db.deactivate_stale_tw_equities(latest_snapshot_date)
         elif rows:
             self.logger.warning(

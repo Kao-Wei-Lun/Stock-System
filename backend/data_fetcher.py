@@ -61,6 +61,10 @@ def normalize_ticker(ticker: str) -> str:
         return raw
     if _looks_like_futopt_symbol(raw):
         return raw
+    # An explicit exchange is authoritative. A stale symbol directory must not
+    # silently move listed securities to OTC (or rewrite stored history keys).
+    if raw.endswith(('.TW', '.TWO')):
+        return raw
     resolved_taiwan = resolve_taiwan_ticker(raw)
     if resolved_taiwan:
         return resolved_taiwan

@@ -156,6 +156,26 @@ class FakeFetcher:
 
 
 @pytest.mark.anyio
+async def test_universe_explicit_market_and_partial_source_safety(monkeypatch):
+    import taiwan_history_backfill_service as module
+    monkeypatch.setattr(module, 'normalize_ticker', lambda value: '2330.TWO')
+    class Partial(FakeSnapshotProvider):
+        async def fetch_snapshot(self, market, refresh=False):
+            return await super().fetch_snapshot(market) if market == 'TSE' else None
+    db = FakeDb()
+    db.universe['3374.TWO'] = dict(ticker='3374.TWO', latest_snapshot_date='2026-05-05', is_active=True)
+    service = TaiwanHistoryBackfillService(db, None, Partial(), timezone.utc)
+    await service.sync_universe()
+    assert '2330.TW' in db.universe and '2330.TWO' not in db.universe
+    assert db.universe['3374.TWO']['is_active']
+    class Undated:
+        async def fetch_snapshot(self, market, refresh=False): return {'data': [{'ticker': '2330.TW'}]}
+    service.market_snapshot_provider = Undated()
+    result = await service.sync_universe()
+    assert result['count'] == 0 and db.universe['3374.TWO']['is_active']
+
+
+@pytest.mark.anyio
 async def test_taiwan_history_backfill_syncs_universe_and_history():
     db = FakeDb()
     fetcher = FakeFetcher(db)
