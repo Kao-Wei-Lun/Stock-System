@@ -16,8 +16,26 @@ class OpportunityService:
         self.db, self.fetcher, self.log_dir = db, fetcher, Path(log_dir)
         self.snapshot_provider = snapshot_provider
         self.lock = asyncio.Lock()
-        self._history_attempts = {}
+        self._history_lock = asyncio.Lock()
         self._discovery = None
+
+    async def backfill_plan_history(self, now=None):
+        """Separate scheduled work: historical downloads never delay live evaluation."""
+        now=now or datetime.now(TZ)
+        backfill=getattr(self.fetcher,'backfill_stock_minutes',None)
+        if not callable(backfill) or self._history_lock.locked():return 0
+        async with self._history_lock:
+            folder=self.log_dir/'minute_backfill'/str(now.date());folder.mkdir(parents=True,exist_ok=True)
+            tickers=list(dict.fromkeys(p['ticker'] for p in load_frozen_plans(self.log_dir,now)))[:20]
+            count=0
+            for ticker in tickers:
+                path=folder/(ticker+'.json')
+                if path.exists():continue
+                try:result=await asyncio.wait_for(backfill(ticker,str(now.date()-timedelta(days=14)),str(now.date()-timedelta(days=1))),30)
+                except Exception as exc:result={'ticker':ticker,'status':'unavailable','error_type':type(exc).__name__}
+                path.write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8');count+=1
+                await asyncio.sleep(.3)
+            return count
 
     async def collect_market_breadth(self, now=None):
         # Each input has a bounded wait. One failed market must not discard the
@@ -58,18 +76,6 @@ class OpportunityService:
                 ticker = plan['ticker']
                 try:
                     if ticker not in cache:
-                        backfill = getattr(self.fetcher, 'backfill_stock_minutes', None)
-                        attempt_key = (ticker, now.date().isoformat())
-                        if callable(backfill) and attempt_key not in self._history_attempts:
-                            self._history_attempts = {k:v for k,v in self._history_attempts.items() if k[1] == attempt_key[1]}
-                            self._history_attempts[attempt_key] = True
-                            try:
-                                history = await asyncio.wait_for(backfill(ticker, str(now.date()-timedelta(days=14)), str(now.date()-timedelta(days=1))), 15)
-                            except Exception as exc:
-                                history = {'ticker':ticker,'status':'unavailable','error_type':type(exc).__name__}
-                            audit = self.log_dir / 'minute_backfill' / attempt_key[1]
-                            audit.mkdir(parents=True, exist_ok=True)
-                            (audit / (ticker+'.json')).write_text(json.dumps(history,ensure_ascii=False),encoding='utf-8')
                         # Existing hybrid provider prefers the configured Taiwan
                         # feed. No external notification or order is dispatched.
                         try:

@@ -18,6 +18,7 @@ def test_history_strict_identity_price_time_and_conflict():
     for patch in ({'date':'2026-10-12T09:00:00'},{'high':50},{'volume':float('nan')},{'date':'2026-10-13T09:00:00+08:00'}):
         with pytest.raises(ValueError):validated_minutes({**p,'data':[{**p['data'][0],**patch}]},*args)
     with pytest.raises(ValueError):validated_minutes({**p,'data':p['data']+[{**p['data'][0],'close':100}]},*args)
+    assert validated_minutes({**p,'symbol':'00683L'},'00683L.TW',args[1],args[2])
 
 
 @pytest.mark.anyio

@@ -10,7 +10,7 @@ SOURCE = 'https://www.fbs.com.tw/TradeAPI/docs/market-data/http-api/historical/c
 
 def validated_minutes(payload, ticker, start, end):
     market = 'OTC' if ticker.endswith('.TWO') else 'TSE'
-    if not re.fullmatch(r'[0-9]{4,6}\.TW(?:O)?', ticker):
+    if not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?', ticker):
         raise ValueError('需要明確上市／上櫃代號')
     if not isinstance(payload, dict) or (payload.get('symbol'), payload.get('market'), str(payload.get('timeframe'))) != (ticker.split('.')[0], market, '1'):
         raise ValueError('歷史分鐘來源代號、市場或週期不符')

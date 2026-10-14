@@ -79,7 +79,8 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
             if earlier - observed:
                 gaps = True
         elif dt - previous != timedelta(minutes=1):
-            gaps = True
+            if not (time(13,24)<=previous.time().replace(tzinfo=None)<time(13,30) and dt.time().replace(tzinfo=None)==time(13,30)):
+                gaps = True
         previous = dt
         result['last_bar_time'] = dt.isoformat()
         if state in terminal:

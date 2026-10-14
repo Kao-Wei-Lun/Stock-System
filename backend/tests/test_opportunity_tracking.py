@@ -15,6 +15,20 @@ def plan():
                 strategy_id='stock_trend_pullback')
 
 
+@pytest.mark.anyio
+async def test_historical_backfill_is_separate_bounded_and_persistently_deduplicated(tmp_path,monkeypatch):
+    from unittest.mock import AsyncMock
+    import opportunity_service
+    monkeypatch.setattr(opportunity_service,'load_frozen_plans',lambda *_:[plan(),plan()])
+    fetcher=SimpleNamespace(backfill_stock_minutes=AsyncMock(return_value={'inserted':5}))
+    service=OpportunityService(None,fetcher,tmp_path)
+    now=datetime(2026,10,15,8,tzinfo=TZ)
+    assert await service.backfill_plan_history(now)==1
+    restarted=OpportunityService(None,fetcher,tmp_path)
+    assert await restarted.backfill_plan_history(now)==0
+    fetcher.backfill_stock_minutes.assert_awaited_once()
+
+
 def bars(count=4):
     start = datetime(2026, 10, 5, 9, tzinfo=TZ)
     return [dict(date=(start + timedelta(minutes=i)).isoformat(), open=100, high=100.5,

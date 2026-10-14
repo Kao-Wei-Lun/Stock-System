@@ -22,6 +22,10 @@
       <strong>僅供模擬與策略驗證</strong>
       <span>本頁不會送出任何真實委託；帳戶、Bot 與回放結果皆為模擬資料。</span>
     </div>
+    <p v-if="liveBotState?.checkpoint?.enabled" class="pt-inline-state" :class="{error:liveBotState.checkpoint.error}">
+      {{ liveBotState.checkpoint.restored ? '已從本機續接檔恢復模擬帳戶與策略狀態。' : '已啟用本機續接；本次建立模擬帳戶續接基線。' }}
+      {{ liveBotState.checkpoint.error || '未完成分鐘與離線期間不能視為連續成交；請保留本機備份。' }}
+    </p>
 
     <!-- ─── Tab Bar ───────────────────────────────────────── -->
     <nav class="pt-tabs">

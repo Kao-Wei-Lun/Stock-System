@@ -90,6 +90,7 @@ class SchedulerDependencies:
     request_service_restart: Callable[..., Any] | None = None
     evaluate_opportunities: Any = None
     refresh_stock_calendar: Any = None
+    backfill_stock_minutes: Any = None
 
 
 def next_fubon_maintenance_window(
@@ -1285,6 +1286,11 @@ class BackgroundScheduler:
             self._create_task('stock-calendar-maintenance', alert_evaluator_loop(
                 evaluate_active_alerts=self._deps.refresh_stock_calendar,
                 poll_interval_seconds=1800, startup_delay_seconds=2, logger=self._log))
+
+        if self._deps.backfill_stock_minutes is not None:
+            self._create_task('stock-minute-backfill', alert_evaluator_loop(
+                evaluate_active_alerts=self._deps.backfill_stock_minutes,
+                poll_interval_seconds=1800, startup_delay_seconds=45, logger=self._log))
 
         if self._settings.alert_evaluator_enabled:
             self._create_task(

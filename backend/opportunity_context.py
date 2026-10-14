@@ -71,7 +71,11 @@ def build_intraday_context(minute_rows, daily_rows, now):
         start = datetime.combine(datetime.fromisoformat(day).date(), time(9), TZ)
         end = start + timedelta(minutes=length - 1)
         rows = sorted((item for item in grouped.get(day, []) if item[0] <= end), key=lambda item: item[0])
-        if [dt for dt, _ in rows] != [start + timedelta(minutes=i) for i in range(length)]:
+        stamps=[dt for dt,_ in rows]
+        # 13:25–13:29 is closing call-auction collection, not continuous matching.
+        # Do not synthesize bars; still require all other minutes and the 13:30 print.
+        required={start+timedelta(minutes=i) for i in range(length) if not 265<=i<270}
+        if len(stamps)!=len(set(stamps)) or not required.issubset(stamps) or any(dt.second or dt.microsecond for dt in stamps):
             return None, None, '缺棒、重複或非整分鐘'
         values = [_number(row.get('volume')) for _, row in rows]
         if any(v is None or v < 0 for v in values):

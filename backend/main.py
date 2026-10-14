@@ -555,6 +555,7 @@ background_scheduler = BackgroundScheduler(
         evaluate_active_alerts=alert_engine.evaluate_active_alerts,
     evaluate_opportunities=opportunity_service.evaluate,
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
+    backfill_stock_minutes=opportunity_service.backfill_plan_history,
         sync_market_intelligence_snapshot=sync_market_intelligence_snapshot,
         get_subscribed_tickers=ws_manager.get_subscribed_tickers,
         broadcast_to_ticker=ws_manager.broadcast_to_ticker,

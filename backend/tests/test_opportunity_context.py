@@ -19,6 +19,18 @@ def fixture():
     return rows, daily
 
 
+def test_closing_call_auction_gap_is_expected_but_regular_missing_minute_is_not():
+    days=['2026-10-05','2026-10-06','2026-10-07','2026-10-08'];rows=[]
+    for day in days:
+        start=datetime.fromisoformat(day).replace(hour=9,tzinfo=TZ)
+        rows += [dict(date=(start+timedelta(minutes=i)).isoformat(),close=102,volume=10,source='fubon_neo') for i in range(271) if not 265<=i<270]
+    daily=[dict(date=d,close=100) for d in days[:-1]]
+    result=build_intraday_context(rows,daily,'2026-10-08T13:31:00+08:00')['same_time_volume']
+    assert result['status']=='available' and result['ratio']==1
+    rows=[r for r in rows if r['date']!='2026-10-08T10:00:00+08:00']
+    assert build_intraday_context(rows,daily,'2026-10-08T13:31:00+08:00')['same_time_volume']['status']=='unavailable'
+
+
 def test_identical_prefix_previous_five_days_only_and_unfinished_bars_excluded():
     rows, daily = fixture()
     rows.append(dict(date='2026-10-08T09:03:00+08:00', close=900, volume=99999, source='other'))

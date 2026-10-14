@@ -6,7 +6,7 @@ from datetime import date
 from pydantic import BaseModel,Field
 
 class MinuteBackfillRequest(BaseModel):
-    ticker:str=Field(pattern=r'^[0-9]{4,6}\.TW(?:O)?$')
+    ticker:str=Field(pattern=r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$')
     start:date
     end:date
 
