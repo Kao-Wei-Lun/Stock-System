@@ -1,5 +1,6 @@
 <template>
   <div class="asset-overview">
+    <StrategyLedgerPanel />
     <div v-if="assetError" class="asset-error-state">
       <strong>資產資料載入異常</strong>
       <span>{{ assetError }}</span>
@@ -322,6 +323,7 @@
 </template>
 
 <script setup>
+import StrategyLedgerPanel from './StrategyLedgerPanel.vue';
 import { computed, provide, ref, watch } from "vue";
 import { use, graphic } from "echarts/core";
 import { BarChart, HeatmapChart } from "echarts/charts";

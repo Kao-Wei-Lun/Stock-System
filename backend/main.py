@@ -795,6 +795,8 @@ app.include_router(settings.router)
 app.include_router(system.router)
 app.include_router(paper_trading.router)
 app.include_router(reports.router)
+from routers import strategy_tools
+app.include_router(strategy_tools.router)
 
 
 if __name__ == "__main__":
