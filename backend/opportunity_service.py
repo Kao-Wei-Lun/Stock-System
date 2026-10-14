@@ -17,6 +17,7 @@ class OpportunityService:
         self.snapshot_provider = snapshot_provider
         self.lock = asyncio.Lock()
         self._history_attempts = {}
+        self._discovery = None
 
     async def collect_market_breadth(self, now=None):
         # Each input has a bounded wait. One failed market must not discard the
@@ -36,6 +37,8 @@ class OpportunityService:
             errors.append({'component': 'provider', 'error_type': 'NotConfigured'})
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
         result['source_errors'] = errors
+        from market_discovery import discover, save_discovery
+        self._discovery = save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),now or datetime.now(TZ)))
         return result
 
     async def evaluate(self, now=None):
@@ -96,7 +99,7 @@ class OpportunityService:
                                   'events': [], 'watchlist_only': True, 'actionable_observation': False})
             breadth = await self.collect_market_breadth(explicit_now)
             snapshot = persist_snapshot(self.log_dir, items, explicit_now or datetime.now(TZ), omitted=max(0, len(plans) - 20),
-                                        market_breadth=breadth, risk_profile=read_profile(self.log_dir))
+                                        market_breadth=breadth, risk_profile=read_profile(self.log_dir), discovery=self._discovery)
             return snapshot['new_events']
 
     def snapshot(self, day=None):

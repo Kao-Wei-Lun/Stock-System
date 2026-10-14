@@ -1,5 +1,6 @@
 """Published Taiwan stock sessions. Unknown coverage must never mean open."""
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 from pathlib import Path
@@ -71,8 +72,25 @@ class StockCalendar:
                         raise ValueError('Invalid calendar override')
                 if key in overrides:
                     return {'date': key, **overrides[key], 'basis': 'official_override'}
-            raw = (self.data_dir / f'twse_{day.year}.json').read_bytes()
-            metadata = json.loads((self.data_dir / f'twse_{day.year}.meta.json').read_text(encoding='utf-8'))
+            folder=self.data_dir
+            if self.data_dir == DATA_DIR:
+                from calendar_monitor import DIRECTORY, status
+                auto=DIRECTORY/'closures.json'
+                if auto.exists():
+                    notices=json.loads(auto.read_text(encoding='utf-8'))
+                    if key in notices:
+                        item=notices[key]
+                        if item.get('status')!='closed' or not official_url(item.get('source')):raise ValueError('Invalid automatic closure')
+                        return {'date':key,**item,'basis':'official_news'}
+                live=status()
+                today=datetime.now(ZoneInfo('Asia/Taipei')).date()
+                if day == today and (DIRECTORY/'status.json').exists():
+                    stamp=datetime.fromisoformat(live.get('last_success_at',''))
+                    if live['status']!='available' or (datetime.now(stamp.tzinfo)-stamp).total_seconds()>7200:
+                        raise ValueError('Temporary calendar notices unavailable or require review')
+                if (DIRECTORY/'annual'/f'twse_{day.year}.json').exists():folder=DIRECTORY/'annual'
+            raw = (folder / f'twse_{day.year}.json').read_bytes()
+            metadata = json.loads((folder / f'twse_{day.year}.meta.json').read_text(encoding='utf-8'))
             if hashlib.sha256(raw).hexdigest() != metadata['sha256'] or not official_url(metadata['source']):
                 raise ValueError('Calendar checksum/source mismatch')
             entries = parse_annual(json.loads(raw), day.year)
@@ -80,7 +98,7 @@ class StockCalendar:
                                       'reason': '週末休市' if day.weekday() >= 5 else '年度排定交易日'})
             return {'date': key, **entry, 'basis': 'annual_schedule', 'source': metadata['source'],
                     'verified_at': metadata['retrieved_at'],
-                    'notice': '年度排程；臨時休市須依官方公告更新覆寫檔，未自動監控公告。'}
+                    'notice': '年度排程；正式服務另監測證交所公告，無法辨識的臨時異動須核實覆寫。'}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {'date': key, 'status': 'unknown', 'basis': 'unavailable',
                     'reason': '交易日曆未涵蓋此年度或資料無效，停止產生新觀察與報告'}

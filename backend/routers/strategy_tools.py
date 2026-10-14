@@ -7,6 +7,16 @@ from pydantic import BaseModel
 
 router=APIRouter(prefix='/api/strategy-tools',tags=['strategy-tools'])
 
+@router.get('/calendar')
+def calendar_status():
+    from calendar_monitor import status
+    return status()
+
+@router.post('/calendar/refresh')
+def calendar_refresh():
+    from calendar_monitor import refresh
+    return refresh()
+
 class BenchmarkSelection(BaseModel):
     id:str|None=None
 

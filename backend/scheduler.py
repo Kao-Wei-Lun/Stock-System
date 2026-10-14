@@ -89,6 +89,7 @@ class SchedulerDependencies:
     get_fubon_unhealthy_channels: Callable[[], Any] | None = None
     request_service_restart: Callable[..., Any] | None = None
     evaluate_opportunities: Any = None
+    refresh_stock_calendar: Any = None
 
 
 def next_fubon_maintenance_window(
@@ -1279,6 +1280,11 @@ class BackgroundScheduler:
                     logger=self._log,
                 ),
             )
+
+        if self._deps.refresh_stock_calendar is not None:
+            self._create_task('stock-calendar-maintenance', alert_evaluator_loop(
+                evaluate_active_alerts=self._deps.refresh_stock_calendar,
+                poll_interval_seconds=1800, startup_delay_seconds=2, logger=self._log))
 
         if self._settings.alert_evaluator_enabled:
             self._create_task(
