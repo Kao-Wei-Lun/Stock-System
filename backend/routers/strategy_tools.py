@@ -3,14 +3,45 @@ from fastapi import APIRouter, HTTPException
 import strategy_ledger as ledger
 import asset_benchmark as benchmark
 from datetime import date
-from pydantic import BaseModel
+from pydantic import BaseModel,Field
+
+class MinuteBackfillRequest(BaseModel):
+    ticker:str=Field(pattern=r'^[0-9]{4,6}\.TW(?:O)?$')
+    start:date
+    end:date
+
+class NoticeConfirmation(BaseModel):
+    notice_id:str
+    day:date
+    decision:str
 
 router=APIRouter(prefix='/api/strategy-tools',tags=['strategy-tools'])
+
+@router.post('/minute-backfill')
+async def minute_backfill(payload:MinuteBackfillRequest):
+    import asyncio
+    from providers import fetcher,opportunity_service
+    import json
+    from datetime import datetime
+    from stock_minute_history import TZ
+    try:
+        result=await asyncio.wait_for(fetcher.backfill_stock_minutes(payload.ticker,payload.start,payload.end),30)
+        folder=opportunity_service.log_dir/'minute_backfill'/str(datetime.now(TZ).date())
+        folder.mkdir(parents=True,exist_ok=True)
+        (folder/f'{payload.ticker}-{datetime.now(TZ):%H%M%S%f}.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
+        return result
+    except Exception as exc:raise HTTPException(422,'分鐘回補未完成，既有資料保留：'+type(exc).__name__) from exc
 
 @router.get('/calendar')
 def calendar_status():
     from calendar_monitor import status
     return status()
+
+@router.post('/calendar/confirm')
+def calendar_confirm(payload:NoticeConfirmation):
+    from calendar_monitor import confirm_notice
+    try:return confirm_notice(payload.notice_id,payload.day,payload.decision)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
 
 @router.post('/calendar/refresh')
 def calendar_refresh():

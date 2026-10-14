@@ -44,7 +44,8 @@ def parse_notices(payload,today):
 def refresh(directory=None,now=None):
     folder=Path(directory or DIRECTORY);now=now or datetime.now(TZ);today=now.date()
     with LOCK:
-        prior=status(folder);result={**prior,'checked_at':now.isoformat(),'status':'unavailable'}
+        prior=status(folder);result={**prior,'checked_at':now.isoformat(),'status':'unavailable',
+            'notice':'依官方公告監測；明確單日全市場休市自動納入，其餘須核實。'}
         if prior.get('annual_checked_date')!=str(today):
             annual=[]
             for year in (today.year,today.year+1):
@@ -60,6 +61,8 @@ def refresh(directory=None,now=None):
         try:
             response=requests.get(NEWS_URL,timeout=15);response.raise_for_status()
             closures,review=parse_notices(response.json(),today)
+            acknowledged=prior.get('acknowledged',{})
+            review=[r for r in review if r['notice_id'] not in acknowledged]
             old=folder/'closures.json'
             saved=json.loads(old.read_text(encoding='utf-8')) if old.exists() else {}
             saved.update(closures);write(old,saved)
@@ -76,3 +79,23 @@ def status(directory=None):
 
 
 async def refresh_async():return await asyncio.to_thread(refresh)
+
+
+def confirm_notice(notice_id,day,decision,directory=None,overrides=None):
+    """Explicit user confirmation of an observed official notice, with audit."""
+    from tw_trading_calendar import OVERRIDES
+    folder=Path(directory or DIRECTORY);path=Path(overrides or OVERRIDES)
+    if decision not in ('open','closed'):raise ValueError('需明確開市或休市')
+    with LOCK:
+        current=status(folder)
+        item=next((r for r in current.get('review',[]) if r['notice_id']==notice_id),None)
+        if item is None:raise ValueError('沒有待核實的官方公告')
+        if not date.fromisoformat(item['published'])<=day<=date.fromisoformat(item['published'])+timedelta(days=7):raise ValueError('日期超出公告核實範圍')
+        existing=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        existing[str(day)]={'status':decision,'reason':'人工核實：'+item['title'],'source':item['source']}
+        write(path,existing)
+        current.setdefault('acknowledged',{})[notice_id]={'date':str(day),'decision':decision,'confirmed_at':datetime.now(TZ).isoformat()}
+        current['review']=[r for r in current['review'] if r['notice_id']!=notice_id]
+        current['status']='review_required' if current['review'] else 'available'
+        write(folder/'status.json',current)
+        return current

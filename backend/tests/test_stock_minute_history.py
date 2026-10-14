@@ -30,3 +30,14 @@ async def test_backfill_is_missing_only_and_bounded():
     db.get_ohlcv_range.return_value=[]
     assert (await backfill_minutes(manager,db,'2330.TW','2026-10-12','2026-10-12',today=date(2026,10,15)))['inserted']==1
     with pytest.raises(ValueError):await backfill_minutes(manager,db,'2330.TW','2026-10-01','2026-10-15',today=date(2026,10,15))
+
+
+def test_manual_backfill_api_validates_ticker_and_records_audit(client,monkeypatch,tmp_path):
+    import providers
+    monkeypatch.setattr(providers.opportunity_service,'log_dir',tmp_path)
+    method=AsyncMock(return_value={'inserted':2,'preserved':1})
+    monkeypatch.setattr(providers.fetcher,'backfill_stock_minutes',method)
+    assert client.post('/api/strategy-tools/minute-backfill',json={'ticker':'../x','start':'2026-10-12','end':'2026-10-13'}).status_code==422
+    r=client.post('/api/strategy-tools/minute-backfill',json={'ticker':'2330.TW','start':'2026-10-12','end':'2026-10-13'})
+    assert r.status_code==200 and r.json()['inserted']==2
+    assert list((tmp_path/'minute_backfill').rglob('2330.TW-*.json'))

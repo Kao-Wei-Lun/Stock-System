@@ -17,6 +17,10 @@ import main  # noqa: E402
 def isolate_paper_checkpoints(monkeypatch, tmp_path):
     import paper_trading.checkpoint as checkpoint
     monkeypatch.setattr(checkpoint, 'DEFAULT_DIR', tmp_path / 'paper-checkpoints')
+    import calendar_monitor,asset_benchmark,strategy_ledger
+    monkeypatch.setattr(calendar_monitor,'DIRECTORY',tmp_path/'calendar-maintenance')
+    monkeypatch.setattr(asset_benchmark,'ROOT',tmp_path/'benchmarks')
+    monkeypatch.setattr(strategy_ledger,'LEDGER_PATH',tmp_path/'ledger.sqlite3')
 
 
 @asynccontextmanager

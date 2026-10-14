@@ -15,3 +15,15 @@ def test_only_explicit_dated_full_market_closure_is_automatic():
 def test_unknown_notice_schema_is_not_success():
     for p in ({'stat':'error','data':[]},{'stat':'ok','data':[]},{'stat':'ok','data':[[1,'休市','bad','x']]}):
         with pytest.raises(ValueError):parse_notices(p,date(2026,10,15))
+
+
+def test_confirmation_requires_existing_notice_and_keeps_manual_audit(tmp_path):
+    from calendar_monitor import write,confirm_notice,status
+    import json
+    row={'notice_id':'abc','published':'2026-10-14','title':'官方臨時交易公告','source':'https://www.twse.com.tw/rwd/zh/news/newsList?limit=100'}
+    write(tmp_path/'status.json',{'status':'review_required','review':[row]})
+    overrides=tmp_path/'overrides.json'
+    with pytest.raises(ValueError):confirm_notice('unknown',date(2026,10,15),'open',tmp_path,overrides)
+    r=confirm_notice('abc',date(2026,10,15),'closed',tmp_path,overrides)
+    assert r['review']==[] and 'abc' in r['acknowledged']
+    assert json.loads(overrides.read_text(encoding='utf-8'))['2026-10-15']['status']=='closed'
