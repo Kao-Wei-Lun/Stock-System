@@ -1,5 +1,6 @@
 """Bounded scheduled minute-data refresh for frozen stock watch plans."""
 import asyncio
+import json
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
@@ -15,6 +16,7 @@ class OpportunityService:
         self.db, self.fetcher, self.log_dir = db, fetcher, Path(log_dir)
         self.snapshot_provider = snapshot_provider
         self.lock = asyncio.Lock()
+        self._history_attempts = {}
 
     async def collect_market_breadth(self, now=None):
         # Each input has a bounded wait. One failed market must not discard the
@@ -53,6 +55,18 @@ class OpportunityService:
                 ticker = plan['ticker']
                 try:
                     if ticker not in cache:
+                        backfill = getattr(self.fetcher, 'backfill_stock_minutes', None)
+                        attempt_key = (ticker, now.date().isoformat())
+                        if callable(backfill) and attempt_key not in self._history_attempts:
+                            self._history_attempts = {k:v for k,v in self._history_attempts.items() if k[1] == attempt_key[1]}
+                            self._history_attempts[attempt_key] = True
+                            try:
+                                history = await asyncio.wait_for(backfill(ticker, str(now.date()-timedelta(days=14)), str(now.date()-timedelta(days=1))), 15)
+                            except Exception as exc:
+                                history = {'ticker':ticker,'status':'unavailable','error_type':type(exc).__name__}
+                            audit = self.log_dir / 'minute_backfill' / attempt_key[1]
+                            audit.mkdir(parents=True, exist_ok=True)
+                            (audit / (ticker+'.json')).write_text(json.dumps(history,ensure_ascii=False),encoding='utf-8')
                         # Existing hybrid provider prefers the configured Taiwan
                         # feed. No external notification or order is dispatched.
                         try:

@@ -223,6 +223,10 @@ class HybridDataFetcher:
     async def incremental_update(self, ticker: str) -> int:
         return await self.fetch_and_store(ticker, period="5d", include_info=False)
 
+    async def backfill_stock_minutes(self, ticker, start, end):
+        from stock_minute_history import backfill_minutes
+        return await backfill_minutes(self._fubon_manager, db, normalize_ticker(ticker), start, end)
+
     def _should_use_fubon_stock_history(self, ticker: str, interval: str) -> bool:
         if not self._fubon_manager.connected:
             return False
