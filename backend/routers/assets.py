@@ -405,7 +405,9 @@ def _resolve_performance_start(range_name: str) -> str:
 
 
 async def _build_performance(range_name: str, *, refresh: bool = True) -> Dict[str, Any]:
-    return await _valuation_queries().build_performance(range_name, refresh=refresh)
+    from asset_benchmark import attach
+    from copy import deepcopy
+    return attach(deepcopy(await _valuation_queries().build_performance(range_name, refresh=refresh)))
 
 
 def _normalize_csv_text(value: str) -> str:

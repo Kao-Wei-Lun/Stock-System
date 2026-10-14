@@ -46,10 +46,14 @@
       目前沒有足夠的歷史快照可繪製資產走勢。
     </div>
     <p v-for="warning in assetPerformanceSummary.return_warnings || []" :key="warning">{{ warning }}</p>
+    <p v-if="assetPerformanceSummary.benchmark_status === 'available'">{{ assetPerformanceSummary.benchmark_name }}：{{ assetPerformanceSummary.benchmark_total_return_pct }}%；資產TWR超額 {{ assetPerformanceSummary.excess_return_pp }} 百分點（{{ assetPerformanceSummary.benchmark_start }} ～ {{ assetPerformanceSummary.benchmark_end }}）。</p>
+    <p>{{ assetPerformanceSummary.benchmark_reason }}</p>
+    <BenchmarkPanel />
   </section>
 </template>
 
 <script setup>
+import BenchmarkPanel from './BenchmarkPanel.vue';
 import { computed, provide } from "vue";
 import { use, graphic } from "echarts/core";
 import { LineChart } from "echarts/charts";
