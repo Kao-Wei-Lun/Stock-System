@@ -13,6 +13,12 @@ if str(BACKEND_DIR) not in sys.path:
 import main  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def isolate_paper_checkpoints(monkeypatch, tmp_path):
+    import paper_trading.checkpoint as checkpoint
+    monkeypatch.setattr(checkpoint, 'DEFAULT_DIR', tmp_path / 'paper-checkpoints')
+
+
 @asynccontextmanager
 async def _noop_lifespan(_app):
     yield

@@ -151,6 +151,10 @@ class PaperTradingBot:
         # 統計
         self.started_at: Optional[datetime] = None
         self.stopped_at: Optional[datetime] = None
+        self._checkpoint_path = None
+        self._checkpoint_restored = False
+        self._checkpoint_error = None
+        self._resume_needs_check = False
 
     def start(self, realtime_pool=None) -> bool:
         """
@@ -163,10 +167,12 @@ class PaperTradingBot:
 
         self.status = BotStatus.RUNNING
         self.started_at = datetime.now()
-        if not self._warmup_bar_count:
+        if not self._warmup_bar_count and not self._checkpoint_restored:
             self._current_date = None
             self._current_session_key = None
-        self._bar_count = 0
+        if not self._checkpoint_restored:
+            self._bar_count = 0
+        self.save_checkpoint()
 
         if realtime_pool is not None:
             self._handler_ref = lambda msg: self._on_ws_message(msg)
@@ -186,6 +192,8 @@ class PaperTradingBot:
 
     def warm_up(self, tx_bars: list[dict], tmf_bars: list[dict]) -> int:
         """Prime strategy indicators from historical bars without creating orders or fills."""
+        if self._checkpoint_restored:
+            return self._warmup_bar_count
         tx_bar_map: dict[str, Bar] = {}
         for raw_bar in tx_bars or []:
             tx_bar = self._parse_candle(raw_bar, self.tx_symbol)
@@ -246,6 +254,18 @@ class PaperTradingBot:
             realtime_pool.untrack_ticker(self.tmf_symbol, source=source_id)
 
         log.info("Paper trading bot %s stopped", self.bot_id)
+        self.save_checkpoint()
+
+    def save_checkpoint(self):
+        if self._checkpoint_path is None:
+            return
+        try:
+            from paper_trading.checkpoint import save
+            save(self)
+        except Exception as exc:
+            self._checkpoint_error = type(exc).__name__
+            self.status = BotStatus.ERROR
+            raise
 
     def process_candle(self, symbol: str, candle_data: dict, *, is_partial: bool = False) -> None:
         """
@@ -283,6 +303,9 @@ class PaperTradingBot:
                 self._process_tmf_candle(tmf_bar, is_partial=is_partial)
         elif is_tmf:
             self._process_tmf_candle(bar, is_partial=is_partial)
+
+        if not is_partial:
+            self.save_checkpoint()
 
     def _is_relevant_symbol(self, symbol: str) -> bool:
         normalized_symbol = symbol.upper()
@@ -336,6 +359,7 @@ class PaperTradingBot:
 
         return {
             "bot_id": self.bot_id,
+            "checkpoint": {"enabled": self._checkpoint_path is not None, "restored": self._checkpoint_restored, "error": self._checkpoint_error},
             "status": self.status.value,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "stopped_at": self.stopped_at.isoformat() if self.stopped_at else None,
@@ -466,13 +490,12 @@ class PaperTradingBot:
         session = determine_session(bar.time)
         if session is None:
             return
-        self._ensure_trading_context(bar, session)
-
         symbol_key = bar.symbol or self.tx_symbol
         tx_bar_minute = bar.time.strftime("%Y-%m-%d %H:%M")
-        if self._last_processed_tx_minute.get(symbol_key) == tx_bar_minute:
+        if self._last_processed_tx_minute.get(symbol_key, '') >= tx_bar_minute:
             return
 
+        self._ensure_trading_context(bar, session)
         self._last_processed_tx_minute[symbol_key] = tx_bar_minute
         self.strategy.update_tx_bar(bar)
 
@@ -480,6 +503,18 @@ class PaperTradingBot:
         """處理 TMF candle → 完整交易閉環"""
         bar_minute = bar.time.strftime("%Y-%m-%d %H:%M")
         symbol_key = bar.symbol or self.tmf_symbol
+        previous = self._last_processed_minute.get(symbol_key, '')
+        if previous > bar_minute:
+            return
+        if self._resume_needs_check:
+            # Unknown prices while offline cannot be treated as uninterrupted fills.
+            if is_partial or previous >= bar_minute:
+                return
+            if previous and (bar.time.replace(tzinfo=None) - datetime.strptime(previous, '%Y-%m-%d %H:%M')).total_seconds() > 60:
+                self._checkpoint_error = '離線期間持倉／委託存在缺棒，需核對後續接'
+                self.status = BotStatus.ERROR
+                return
+            self._resume_needs_check = False
         self._latest_realtime_bar = bar
         self._latest_realtime_bar_is_partial = is_partial
 
@@ -491,8 +526,9 @@ class PaperTradingBot:
             self.account.on_bar(bar.close, bar.time, advance_bar=False)
             return
 
-        if self._last_processed_minute.get(symbol_key) == bar_minute:
-            self.account.on_bar(bar.close, bar.time, advance_bar=False)
+        if self._last_processed_minute.get(symbol_key, '') >= bar_minute:
+            if self._last_processed_minute.get(symbol_key) == bar_minute:
+                self.account.on_bar(bar.close, bar.time, advance_bar=False)
             return
 
         # 防止同一分鐘內收到多次更新導致 bar_count 狂飆

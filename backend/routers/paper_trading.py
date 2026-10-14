@@ -417,6 +417,12 @@ async def _start_paper_trading_bot_by_id(
         data_source="fubon_neo",
     )
 
+    # Restore before warmup; failures must never silently create fresh capital.
+    from paper_trading.checkpoint import enable as enable_checkpoint
+    try:
+        enable_checkpoint(bot_instance)
+    except Exception as exc:
+        raise HTTPException(409, '模擬帳戶續接失敗；請檢查備份及設定，未重設帳戶。') from exc
     try:
         tx_warmup_bars = await _load_realtime_warmup_bars(
             requested_symbol=requested_direction_symbol,
