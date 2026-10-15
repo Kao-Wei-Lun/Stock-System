@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
@@ -176,6 +177,8 @@ class FubonSDKManager:
         self._message_handlers: list[Callable[[dict], None]] = []
         self._attached_targets: set[str] = set()
         self._reinit_lock = asyncio.Lock()
+        self._stock_history_lock = asyncio.Lock()
+        self._stock_history_next_at = 0.0
         self._shutting_down = False
         self._pending_subscription_acks: Dict[str, list[asyncio.Future[str]]] = {}
         self._ws_reconnect_timers: Dict[str, threading.Timer] = {}
@@ -800,11 +803,16 @@ class FubonSDKManager:
                 kwargs["sort"] = str(sort)
             return candles(**kwargs)
 
-        return await self._call_marketdata_rest(
-            self.get_rest_stock,
-            _fetch_sync,
-            operation="stock historical candles",
-        )
+        # All stock-history consumers share the documented 60/min budget.
+        # Reserve spacing even on failures; independent jobs must not multiply it.
+        async with self._stock_history_lock:
+            delay = self._stock_history_next_at - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._stock_history_next_at = time.monotonic() + 1.1
+            return await self._call_marketdata_rest(
+                self.get_rest_stock, _fetch_sync, operation="stock historical candles",
+            )
 
     async def fetch_stock_snapshot_quotes(
         self,
