@@ -4366,8 +4366,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate TW post-market AI strategy report")
     parser.add_argument(
         "--base",
-        default=os.environ.get("QV_API_BASE", "http://localhost:8001").rstrip("/"),
-        help="API base url (default: http://localhost:8001)",
+        default=os.environ.get("QV_API_BASE", "http://127.0.0.1:8001").rstrip("/"),
+        help="API base url (default: http://127.0.0.1:8001)",
     )
     parser.add_argument(
         "--date",
@@ -4400,7 +4400,7 @@ def main() -> int:
 
             ## 可復原建議（不捏造行情）
             - 確認後端是否啟動：`start.bat` 或 `scripts\\start.bat`（或 Docker: `docker compose up --build`）
-            - 預設後端：`http://localhost:8001`，Swagger：`http://localhost:8001/docs`
+            - 預設後端：`http://127.0.0.1:8001`，Swagger：`http://127.0.0.1:8001/docs`
             - 確認 `.env` 的 `APP_PORT` / MySQL 連線資訊是否正確
             - 若 8001 被占用：改 `.env` 的 `APP_PORT` 後重啟
             """

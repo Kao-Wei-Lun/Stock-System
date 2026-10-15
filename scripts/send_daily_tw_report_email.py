@@ -469,7 +469,8 @@ def main() -> int:
     _load_dotenv(PROJECT_ROOT / ".env")
 
     parser = argparse.ArgumentParser(description="Generate and email the TW daily AI strategy report")
-    parser.add_argument("--base", default=os.environ.get("QV_API_BASE", "http://localhost:8001").rstrip("/"))
+    # Match the supervisor's IPv4 bind; localhost may first wait on unavailable ::1.
+    parser.add_argument("--base", default=os.environ.get("QV_API_BASE", "http://127.0.0.1:8001").rstrip("/"))
     parser.add_argument("--date", default=_now_tw().strftime("%Y-%m-%d"))
     parser.add_argument("--out", default="")
     parser.add_argument("--html-out", default="")
