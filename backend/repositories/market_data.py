@@ -499,9 +499,34 @@ class MarketDataMixin:
             grouped[ticker] = row
         return {ticker: row for ticker, row in grouped.items() if ticker not in duplicates}
 
+    async def get_tw_day_exclusions(self, tickers, target_date, valid_tickers=()):
+        from trading_status import classify_exclusions, LABELS
+        from daily_data_quality import verified_no_trade_tickers
+        from collections import Counter
+        read_events = getattr(self, 'get_security_status_events', None)
+        events = await read_events() if callable(read_events) else []
+        excluded, conflicts = classify_exclusions(tickers,events,target_date,valid_tickers)
+        archives = await self._fetchall(
+            'SELECT market,snapshot_date,payload_json FROM fubon_market_snapshots WHERE snapshot_date=%s',
+            (target_date,))
+        no_trade = verified_no_trade_tickers(archives,target_date) & (set(tickers)-set(valid_tickers)-set(excluded))
+        status_tickers = sorted(excluded)
+        for t in no_trade:
+            excluded[t] = {'ticker':t,'reason':'no_trade','label':LABELS['no_trade'],
+                           'source':'fubon_close_snapshot','effective_from':target_date,'effective_to':target_date}
+        read_health = getattr(self, 'get_security_status_health', None)
+        return {'exclusions': sorted(excluded.values(),key=lambda r:r['ticker']),
+                'exclusion_counts': dict(Counter(e['reason'] for e in excluded.values())),
+                'status_excluded_tickers':status_tickers, 'status_excluded_count':len(status_tickers),
+                'verified_no_trade_tickers':sorted(no_trade), 'verified_no_trade_count':len(no_trade),
+                'status_conflicts':conflicts,
+                'status_sources': await read_health() if callable(read_health) else []}
+
     async def get_tw_analysis_kline_coverage(self, interval: str = "1d", target_date: Optional[str] = None) -> Dict[str, Any]:
         universe = await self.list_tw_equity_universe(
-            active_only=True,
+            # Current snapshot membership is not historical listing evidence.
+            # Keep inactive/unknown names until dated official evidence excludes them.
+            active_only=not bool(target_date),
             include_etf=False,
             limit=5000,
         )
@@ -529,33 +554,22 @@ class MarketDataMixin:
         extras = {}
         if target_date:
             from datetime import date
-            import math
+            from daily_data_quality import valid_daily_tickers
             target_date = date.fromisoformat(target_date).isoformat()
             day_rows = await self.get_ohlcv_on_date_many(analysis_tickers, target_date, interval)
-            valid = set()
-            for ticker, row in day_rows.items():
-                try:
-                    o, h, l, c, v = (float(row.get(k)) for k in ('open', 'high', 'low', 'close', 'volume'))
-                    if (row.get('source') == 'fubon_neo' and str(row['date'])[:10] == target_date
-                        and all(math.isfinite(x) for x in (o,h,l,c,v)) and min(o,h,l,c) > 0
-                        and l <= min(o,c) <= max(o,c) <= h and v >= 0):
-                        valid.add(ticker)
-                except (TypeError, ValueError, KeyError):
-                    pass
+            valid = valid_daily_tickers(day_rows, target_date)
             expected_latest_date = target_date
             latest_covered_count = len(valid)
-            from daily_data_quality import verified_no_trade_tickers
-            archives = await self._fetchall(
-                'SELECT market,snapshot_date,payload_json FROM fubon_market_snapshots WHERE snapshot_date=%s',
-                (target_date,))
-            no_trade = verified_no_trade_tickers(archives, target_date) & (set(analysis_tickers) - valid)
-            required = universe_count - len(no_trade)
-            extras = {'target_date': target_date, 'coverage_basis': 'validated_target_date',
+            eligibility = await self.get_tw_day_exclusions(analysis_tickers,target_date,valid)
+            excluded = {r['ticker'] for r in eligibility['exclusions']}
+            required = universe_count - len(excluded)
+            extras = {**eligibility, 'target_date': target_date, 'coverage_basis': 'validated_target_date',
+                      'universe_basis': 'retained_roster_with_dated_official_exclusions',
                       'missing_tickers': sorted(set(analysis_tickers) - valid),
-                      'verified_no_trade_count': len(no_trade), 'verified_no_trade_tickers': sorted(no_trade),
+                      'excluded_count':len(excluded),
                       'required_traded_count': required,
                       'report_ready_coverage_pct': round(len(valid) / required * 100, 2) if required else 0.0,
-                      'unresolved_tickers': sorted(set(analysis_tickers) - valid - no_trade)}
+                      'unresolved_tickers': sorted(set(analysis_tickers) - valid - excluded)}
         return {
             **extras,
             "universe_count": universe_count,

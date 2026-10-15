@@ -68,6 +68,7 @@ class TaiwanHistoryBackfillService:
     include_etf: bool = True
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger(__name__))
     _sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
+    _last_gap_exclusions: list = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
         self.intervals = _normalize_intervals(self.intervals)
@@ -148,7 +149,8 @@ class TaiwanHistoryBackfillService:
         recent_period: Optional[str] = None,
     ) -> Dict[str, Any]:
         universe = await self.sync_universe(refresh=force_universe)
-        tickers = await self.db.list_tw_equity_universe(active_only=True, include_etf=self.include_etf)
+        self._last_gap_exclusions = []
+        tickers = await self.db.list_tw_equity_universe(active_only=not only_missing, include_etf=self.include_etf)
         tickers = await self._prioritize_tickers_for_sync(tickers)
         total_universe_tickers = len(tickers)
         if target_date is None:
@@ -222,7 +224,9 @@ class TaiwanHistoryBackfillService:
             "only_missing": bool(only_missing),
             "universe_ticker_count": total_universe_tickers,
             "candidate_count": candidate_count,
-            "up_to_date_count": max(0, total_universe_tickers - candidate_count),
+            "up_to_date_count": max(0, total_universe_tickers - candidate_count - len(self._last_gap_exclusions)),
+            "excluded_count": len(self._last_gap_exclusions),
+            "exclusions": self._last_gap_exclusions,
             "ticker_count": len(tickers),
             "result_count": len(results),
             "success_count": sum(1 for item in results if item.get("status") == "success"),
@@ -249,12 +253,26 @@ class TaiwanHistoryBackfillService:
         if not ticker_names:
             return []
 
+        eligibility = getattr(self.db, 'get_tw_day_exclusions', None)
+        excluded = set()
+        if callable(eligibility):
+            from daily_data_quality import valid_daily_tickers
+            rows = await self.db.get_ohlcv_on_date_many(ticker_names,target_date,'1d')
+            status = await eligibility(ticker_names,target_date,valid_daily_tickers(rows,target_date))
+            self._last_gap_exclusions = status['exclusions']
+            excluded = {r['ticker'] for r in self._last_gap_exclusions}
+            ticker_names = [t for t in ticker_names if t not in excluded]
+
         missing: set[str] = set()
         get_latest_many = getattr(self.db, "get_latest_ohlcv_many", None)
         for interval in self.intervals:
             get_dated = getattr(self.db, 'get_ohlcv_on_date_many', None)
             if interval == '1d' and callable(get_dated):
                 latest_by_ticker = await get_dated(ticker_names, target_date, interval)
+                from daily_data_quality import valid_daily_tickers
+                # Use the report's exact validation, including source and OHLC.
+                missing.update(set(ticker_names) - valid_daily_tickers(latest_by_ticker, target_date))
+                continue
             elif callable(get_latest_many):
                 latest_by_ticker = await get_latest_many(ticker_names, interval)
             else:
@@ -271,7 +289,7 @@ class TaiwanHistoryBackfillService:
         return [
             row
             for row in tickers
-            if normalize_ticker(row.get("ticker")) in missing
+            if normalize_ticker(row.get("ticker")) in missing and normalize_ticker(row.get('ticker')) not in excluded
         ]
 
     async def sync_ticker_interval(
@@ -318,7 +336,8 @@ class TaiwanHistoryBackfillService:
             if target_date and normalized_interval == '1d' and callable(get_dated):
                 # A newer bar does not prove an older requested session exists.
                 dated = await get_dated([normalized_ticker], target_date, normalized_interval)
-                current = normalized_ticker in dated
+                from daily_data_quality import valid_daily_tickers
+                current = normalized_ticker in valid_daily_tickers(dated, target_date)
             next_status = "success" if current and (rows_synced or not force_full) else ("failed" if rows_synced else "empty")
             error = None if next_status == "success" else f"Target {target_date or requested_end} not verified; latest={latest_date}; rows={rows_synced}"
             await self.db.record_tw_history_sync_status(

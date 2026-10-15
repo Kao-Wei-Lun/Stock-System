@@ -5,6 +5,20 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 
+def valid_daily_tickers(rows, target_date):
+    valid = set()
+    for ticker, row in rows.items():
+        try:
+            o,h,l,c,v = (float(row.get(k)) for k in ('open','high','low','close','volume'))
+            if (row.get('source') == 'fubon_neo' and str(row['date'])[:10] == target_date
+                and all(math.isfinite(x) for x in (o,h,l,c,v)) and min(o,h,l,c)>0
+                and l <= min(o,c) <= max(o,c) <= h and v >= 0):
+                valid.add(ticker)
+        except (TypeError,ValueError,KeyError):
+            pass
+    return valid
+
+
 def verified_no_trade_tickers(archives, target_date):
     verified = set()
     for archive in archives:
