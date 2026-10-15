@@ -137,6 +137,23 @@ def parse_events(kind, payload, as_of):
             if unicodedata.normalize('NFKC', r['SuspensionOfTrading']).upper() == 'Y':
                 add(r['SecuritiesCompanyCode'],'OTC','suspended',datetime.combine(day,time()),
                     datetime.combine(day+timedelta(days=1),time()),r)
+    elif kind == 'twse_corporate_halts':
+        rows = table_rows(payload,['Issuing Date','Reference No.','Subject','id'])
+        if payload.get('total') != len(rows): raise ValueError('Incomplete official announcement list')
+        stamp = r'([A-Za-z]+\s+\d{1,2},\s*\d{4})'
+        for r in rows:
+            subject = re.sub(r'\s+',' ',r['Subject']).strip()
+            # Only an explicit old-share TRADING suspension qualifies. Transfer
+            # book closure and margin/short-sale restrictions never exclude K bars.
+            if not re.search(r'Trading of the old (?:stocks|shares) will be suspended',subject,re.I):
+                continue
+            match = re.search(r'Trading of the old (?:stocks|shares) will be suspended during the period of '
+                              + stamp + r',?\s+to\s+' + stamp,subject,re.I)
+            code = re.search(r'\bcode\s*[:：]\s*(\d{4})\b',subject,re.I)
+            if not match or not code or exchange_date(r['Issuing Date']) > as_of:
+                raise ValueError('Corporate trading suspension needs review')
+            start, last = [datetime.strptime(re.sub(r',\s*',', ',v),'%B %d, %Y') for v in match.groups()]
+            add(code[1],'TSE','suspended',start,last+timedelta(days=1),r)
     else:
         raise ValueError('Unsupported official status source')
     return events
@@ -169,6 +186,7 @@ class TaiwanSecurityStatusService:
                 ('tpex_halts','tpex_halts','https://www.tpex.org.tw/openapi/v1/tpex_spendi_history'),
                 ('twse_stop','twse_stop','https://www.twse.com.tw/rwd/zh/violation/stop?response=json'),
                 ('tpex_stop','tpex_stop','https://www.tpex.org.tw/openapi/v1/tpex_cmode'),
+                ('twse_corporate_halts','twse_corporate_halts',f'https://wwwc.twse.com.tw/rwd/en/announcement/announcement?startDate={day-timedelta(days=180):%Y%m%d}&endDate={day:%Y%m%d}&response=json'),
             ]
             for year in range(2010, day.year+1):
                 source = f'tpex_delisted_{year}'

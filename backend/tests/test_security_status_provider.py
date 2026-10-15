@@ -73,7 +73,7 @@ async def test_failure_is_audited_without_writing_or_deleting_events(monkeypatch
     async def no_sleep(*args): pass
     monkeypatch.setattr('taiwan_security_status.asyncio.sleep', no_sleep)
     result=await TaiwanSecurityStatusService(DB(),fetch).sync(as_of='2026-10-16')
-    assert result['status']=='partial' and len(saved)==24
+    assert result['status']=='partial' and len(saved)==25
     assert all(args[2]==[] and kw['error']=='TimeoutError' for args,kw in saved)
 
 
@@ -83,3 +83,22 @@ def test_scheduled_refresh_includes_preopen_postclose_and_evening():
     assert next_security_status_sync(datetime(2026,10,16,9,tzinfo=tz)).hour==14
     assert next_security_status_sync(datetime(2026,10,16,15,tzinfo=tz)).hour==18
     assert next_security_status_sync(datetime(2026,10,16,19,tzinfo=tz)).day==17
+
+
+def test_corporate_action_uses_trading_dates_not_shareholder_book_closure():
+    subject = ('Example (code：4155) will suspend alteration of shareholders register during the period of '
+               'October 12, 2026 to October 16, 2026. Trading of the old stocks will be suspended during the period of '
+               'October 7,2026, to October 16,2026. The new shares will be listed on October 19, 2026.')
+    payload = {'stat':'ok','fields':['Issuing Date','Reference No.','Subject','id'], 'total':1,
+               'data':[['2026/09/15','1150018542',subject,'notice-id']]}
+    events = parse_events('twse_corporate_halts',payload,date(2026,10,16))
+    assert events[0]['effective_from']==datetime(2026,10,7)
+    assert events[0]['effective_to']==datetime(2026,10,17)
+    from trading_status import classify_exclusions
+    events[0]['verified']=True
+    assert '4155.TW' in classify_exclusions(['4155.TW'],events,'2026-10-15')[0]
+    assert not classify_exclusions(['4155.TW'],events,'2026-10-19')[0]
+    payload['data'][0][2]=subject.split(' Trading')[0]
+    assert not parse_events('twse_corporate_halts',payload,date(2026,10,16))
+    payload['data'][0][2]='Trading of the old stocks will be suspended; dates not confirmed.'
+    with pytest.raises(ValueError):parse_events('twse_corporate_halts',payload,date(2026,10,16))
