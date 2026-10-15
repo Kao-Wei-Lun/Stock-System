@@ -562,11 +562,18 @@ async def backfill_taiwan_full_history(
 async def backfill_missing_taiwan_history(
     max_tickers: int | None = Query(None, ge=1, le=5000),
     force_universe: bool = Query(True),
+    date: str | None = Query(None, description="目標日 YYYY-MM-DD"),
+    recent_period: str = Query("5d", pattern="^(5d|1mo)$"),
 ):
-    return await _run_taiwan_history_sync(
-        max_tickers=max_tickers,
-        force_universe=force_universe,
-        force_full=False,
+    if not callable(_sync_taiwan_full_history):
+        raise HTTPException(503, 'Taiwan history sync service is not configured')
+    if date:
+        try: datetime.strptime(date, '%Y-%m-%d')
+        except ValueError: raise HTTPException(400, 'date must use YYYY-MM-DD')
+    return await _sync_taiwan_full_history(
+        reason='manual-tw-full-history', max_tickers=max_tickers,
+        force_universe=force_universe, force_full=False, only_missing=True,
+        target_date=date, recent_period=recent_period,
     )
 
 

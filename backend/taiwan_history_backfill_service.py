@@ -145,6 +145,7 @@ class TaiwanHistoryBackfillService:
         max_tickers: Optional[int] = None,
         stop_at: Optional[datetime] = None,
         target_date: Optional[str] = None,
+        recent_period: Optional[str] = None,
     ) -> Dict[str, Any]:
         universe = await self.sync_universe(refresh=force_universe)
         tickers = await self.db.list_tw_equity_universe(active_only=True, include_etf=self.include_etf)
@@ -197,13 +198,16 @@ class TaiwanHistoryBackfillService:
                     force_full=force_full,
                     target_date=target_date,
                     recent_only=only_missing and not force_full,
+                    recent_period=recent_period,
                 )
                 results.append(result)
                 if result.get("status") == "failed":
                     failures.append(result)
-                if self.request_delay_seconds > 0:
+                # Recent passes use the shared provider limiter; full-history maintenance
+                # retains its additional configured pacing between multi-year requests.
+                if not only_missing and self.request_delay_seconds > 0:
                     await asyncio.sleep(self.request_delay_seconds)
-            if ticker_index < len(tickers) - 1 and self.ticker_delay_seconds > 0:
+            if not only_missing and ticker_index < len(tickers) - 1 and self.ticker_delay_seconds > 0:
                 await asyncio.sleep(self.ticker_delay_seconds)
 
         coverage = await self.db.get_tw_universe_coverage("1d")
@@ -279,6 +283,7 @@ class TaiwanHistoryBackfillService:
         force_full: bool = False,
         target_date: Optional[str] = None,
         recent_only: bool = False,
+        recent_period: Optional[str] = None,
     ) -> Dict[str, Any]:
         normalized_ticker = normalize_ticker(ticker)
         normalized_interval = str(interval or "1d").strip().lower()
@@ -289,7 +294,7 @@ class TaiwanHistoryBackfillService:
         has_success = bool(status and status.get("last_success_date"))
         period = self.history_period if force_full or not has_success else self.incremental_period
         if recent_only:
-            period = self.incremental_period
+            period = recent_period or self.incremental_period
         requested_start = DEFAULT_HISTORY_START_DATE.isoformat() if period == "max" else None
         requested_end = target_date or date.today().isoformat()
 

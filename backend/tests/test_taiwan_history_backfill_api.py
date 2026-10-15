@@ -35,6 +35,8 @@ def test_taiwan_missing_backfill_route_keeps_incremental_mode(client, monkeypatc
     assert response.json()["force_full"] is False
     assert calls[0]["force_full"] is False
     assert calls[0]["force_universe"] is False
+    assert calls[0]["only_missing"] is True
+    assert calls[0]["recent_period"] == "5d"
 
 
 def test_taiwan_coverage_route_rejects_invalid_interval(client):
