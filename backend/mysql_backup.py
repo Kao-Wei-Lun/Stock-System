@@ -40,6 +40,9 @@ BACKUP_SCOPES = {"full", "critical", "market-history"}
 # every table schema for compatibility, but only copies these table rows.
 CRITICAL_SCOPE_INCLUDED_DATA_TABLES = (
     "schema_migrations",
+    # Dated status snapshots cannot always be reconstructed from current feeds.
+    "tw_security_events",
+    "tw_security_status_runs",
     "user_profiles",
     "user_preferences",
     "workspace_presets",

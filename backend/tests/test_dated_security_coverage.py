@@ -56,3 +56,29 @@ async def test_conflicting_valid_bar_remains_in_denominator():
     day = await Conflict().get_tw_analysis_kline_coverage(target_date='2026-10-15')
     assert day['excluded_count'] == 0 and day['required_traded_count'] == 6
     assert day['status_conflicts'][0]['ticker'] == '1001.TW'
+
+
+@pytest.mark.anyio
+async def test_wrong_market_alias_is_not_counted_twice_even_with_provider_bar():
+    class Transferred(Repository):
+        async def get_security_status_events(self):
+            return [dict(ticker='1001.TWO',kind='listed',effective_from='2026-10-15',verified=True)]
+    day = await Transferred().get_tw_analysis_kline_coverage(target_date='2026-10-15')
+    assert day['exclusion_counts'] == {'market_alias':1}
+    assert day['latest_covered_count'] == 0 and day['required_traded_count'] == 5
+    assert not day['status_conflicts']
+    before = await Transferred().get_tw_analysis_kline_coverage(target_date='2026-10-14')
+    assert before['latest_covered_count'] == 1 and before['excluded_count'] == 0
+
+
+@pytest.mark.anyio
+async def test_positive_membership_observation_resolves_old_issuer_delisting_only_on_that_day():
+    class Reused(Repository):
+        async def get_security_status_events(self):
+            return [dict(ticker='1001.TW',kind=k,effective_from=s,effective_to=e,verified=True) for k,s,e in [
+                ('listed','1995-11-17',None), ('delisted','2002-11-04',None),
+                ('listed_observed','2026-10-15','2026-10-16')]]
+    day = await Reused().get_tw_analysis_kline_coverage(target_date='2026-10-15')
+    assert not day['status_conflicts'] and not day['exclusions']
+    before = await Reused().get_tw_analysis_kline_coverage(target_date='2026-10-14')
+    assert before['status_conflicts'][0]['ticker'] == '1001.TW'

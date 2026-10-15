@@ -3886,6 +3886,7 @@ def _dated_coverage_markdown(coverage, *, details=False):
         f"應有日K {_fmt_int(coverage.get('required_traded_count'))} 檔；有效普通股日K {_fmt_int(coverage.get('latest_covered_count'))} 檔；"
         f"待查缺漏 {len(coverage.get('unresolved_tickers', coverage.get('missing_tickers', [])))} 檔。",
         f"- 分母排除：已終止上市櫃 {_fmt_int(counts.get('delisted',0))}；尚未掛牌 {_fmt_int(counts.get('not_yet_listed',0))}；"
+        f"已轉市場／舊代碼 {_fmt_int(counts.get('market_alias',0))}；"
         f"全日停牌 {_fmt_int(counts.get('suspended',0))}；收盤快照核實無成交 {_fmt_int(coverage.get('verified_no_trade_count'))}。"
         "同一標的不重複扣除；未知缺漏仍計入分母。",
         f"- 就緒率 {_fmt_num(coverage.get('report_ready_coverage_pct'),2)}%；原始覆蓋率 {_fmt_num(coverage.get('latest_coverage_pct'),2)}%。"

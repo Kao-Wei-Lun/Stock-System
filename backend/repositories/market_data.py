@@ -562,6 +562,8 @@ class MarketDataMixin:
             latest_covered_count = len(valid)
             eligibility = await self.get_tw_day_exclusions(analysis_tickers,target_date,valid)
             excluded = {r['ticker'] for r in eligibility['exclusions']}
+            valid -= excluded  # A wrong-market alias is not a second valid security.
+            latest_covered_count = len(valid)
             required = universe_count - len(excluded)
             extras = {**eligibility, 'target_date': target_date, 'coverage_basis': 'validated_target_date',
                       'universe_basis': 'retained_roster_with_dated_official_exclusions',

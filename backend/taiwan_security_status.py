@@ -41,7 +41,7 @@ def exchange_datetime(day, stamp='000000'):
 
 def ticker(code, market):
     code = str(code).strip()
-    if not re.fullmatch(r'\d{4,6}[A-Z]?', code):
+    if not re.fullmatch(r'\d{4}[A-Z0-9]{0,3}', code):
         raise ValueError('Invalid security code')
     return code + ('.TW' if market == 'TSE' else '.TWO')
 
@@ -87,6 +87,11 @@ def parse_events(kind, payload, as_of):
             raise ValueError('Stale or inconsistent official universe date')
         for row in rows:
             add(row[code], 'TSE' if twse else 'OTC', 'listed', exchange_datetime(row[listed]), evidence=row)
+            # Preserve each dated positive membership observation. Codes may be
+            # reused after mergers; an old issuer's delisting is not today's status.
+            observed = exchange_datetime(row[published])
+            add(row[code], 'TSE' if twse else 'OTC', 'listed_observed', observed,
+                observed+timedelta(days=1), row)
     elif kind == 'twse_delisted':
         for r in records(payload, ['Code','DelistingDate']):
             add(r['Code'],'TSE','delisted',exchange_datetime(r['DelistingDate']),evidence=r)
@@ -97,6 +102,9 @@ def parse_events(kind, payload, as_of):
         for r in table_rows(payload,['證券代號','暫停交易日期','暫停交易時間','恢復交易日期','恢復交易時間']):
             start = exchange_datetime(r['暫停交易日期'],r['暫停交易時間'])
             end = exchange_datetime(r['恢復交易日期'],r['恢復交易時間']) if r['恢復交易日期'] else ceiling
+            # Canceled notices can have identical halt/resume timestamps. An
+            # unconfirmed future halt cannot establish a completed session.
+            if end == start or (not r['恢復交易日期'] and start >= ceiling): continue
             add(r['證券代號'],'TSE','suspended',start,end,r)
     elif kind == 'tpex_halts':
         rows = records(payload,['SecuritiesCompanyCode','DateOfSuspendedTrading','TimeOfSuspendedTrading','DateOfResumedTrading','TimeOfResumedTrading'])
@@ -157,7 +165,7 @@ class TaiwanSecurityStatusService:
                 ('twse_listed','twse_listed','https://openapi.twse.com.tw/v1/opendata/t187ap03_L'),
                 ('tpex_listed','tpex_listed','https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O'),
                 ('twse_delisted','twse_delisted','https://openapi.twse.com.tw/v1/company/suspendListingCsvAndHtml'),
-                ('twse_halts','twse_halts',f'https://www.twse.com.tw/rwd/zh/afterTrading/TWTAWU?startDate=20100101&endDate={day:%Y%m%d}&response=json'),
+                ('twse_halts','twse_halts',f'https://www.twse.com.tw/rwd/zh/afterTrading/TWTAWU?startDate=20111003&endDate={day:%Y%m%d}&response=json'),
                 ('tpex_halts','tpex_halts','https://www.tpex.org.tw/openapi/v1/tpex_spendi_history'),
                 ('twse_stop','twse_stop','https://www.twse.com.tw/rwd/zh/violation/stop?response=json'),
                 ('tpex_stop','tpex_stop','https://www.tpex.org.tw/openapi/v1/tpex_cmode'),
@@ -166,7 +174,7 @@ class TaiwanSecurityStatusService:
                 source = f'tpex_delisted_{year}'
                 if not force and year < day.year-1 and health.get(source,{}).get('status') == 'ok':
                     continue
-                specs.append((source,'tpex_delisted',f'https://www.tpex.org.tw/www/zh-tw/company/deListed?date={year}&reason=-1&start=0&length=10000&response=json'))
+                specs.append((source,'tpex_delisted',f'https://www.tpex.org.tw/www/zh-tw/company/deListed?date={year}&reason=-1&paging-offset=0&paging-size=10000&response=json'))
             results = []
             for source, kind, url in specs:
                 payload = None

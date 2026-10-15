@@ -246,7 +246,8 @@ class DataQualityService:
             source_issues = []
             for source in sources:
                 stamp = source.get('checked_at')
-                stamp = datetime.fromisoformat(str(stamp)).replace(tzinfo=timezone.utc) if stamp else None
+                stamp = datetime.fromtimestamp(float(source['checked_at_epoch']),timezone.utc) if source.get('checked_at_epoch') else (
+                    datetime.fromisoformat(str(stamp)).replace(tzinfo=timezone.utc) if stamp else None)
                 # Completed historical-year delisting archives need not be fetched daily.
                 archived = source['source'].startswith('tpex_delisted_') and int(source['source'].rsplit('_',1)[1]) < local.year-1
                 if source.get('status') != 'ok' or (not archived and (not stamp or (reference-stamp).total_seconds() > 36*3600)):

@@ -189,6 +189,7 @@ function componentMetrics(key, item) {
       { label: "核對交易日", value: item.target_date || '—' },
       { label: "保留名冊總數", value: item.universe_count ?? '—' },
       { label: "下市櫃／未掛牌", value: `${item.exclusion_counts?.delisted || 0} / ${item.exclusion_counts?.not_yet_listed || 0}` },
+      { label: "已轉市場／舊代碼", value: item.exclusion_counts?.market_alias || 0 },
       { label: "全日停牌／核實無成交", value: `${item.exclusion_counts?.suspended || 0} / ${item.verified_no_trade_count || 0}` },
       { label: "有效日 K／應有日 K", value: `${item.latest_covered_count ?? '—'} / ${item.required_traded_count ?? '—'}` },
       { label: "就緒率／原始覆蓋率", value: `${item.report_ready_coverage_pct ?? '—'}% / ${item.latest_coverage_pct ?? '—'}%` },

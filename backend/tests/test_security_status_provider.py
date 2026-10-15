@@ -1,11 +1,12 @@
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import pytest
-from taiwan_security_status import exchange_date, parse_events, table_rows, TaiwanSecurityStatusService
+from taiwan_security_status import exchange_date, parse_events, table_rows, ticker, TaiwanSecurityStatusService
 from scheduler import next_security_status_sync
 
 
 def test_exchange_dates_reject_bad_values():
+    assert ticker('2887Z1','TSE') == '2887Z1.TW'
     for value in ('1151015','20261015','115/10/15','115-10-15','115年10月15日'):
         assert exchange_date(value)==date(2026,10,15)
     for value in ('','115','115/02/30','not a date'):
@@ -51,6 +52,15 @@ def test_current_stop_requires_dated_title_and_has_bounded_end():
 def test_listed_feed_rejects_empty_or_stale_snapshot():
     with pytest.raises(ValueError):parse_events('twse_listed',[],date(2026,10,16))
     with pytest.raises(ValueError):parse_events('twse_listed',[{'公司代號':'2330','上市日期':'19940905','出表日期':'1150901'}],date(2026,10,16))
+
+
+def test_listed_observation_is_dated_and_canceled_halt_has_no_interval():
+    events = parse_events('twse_listed',[{'公司代號':'2301','上市日期':'19951117','出表日期':'1151015'}],date(2026,10,16))
+    assert [e['kind'] for e in events] == ['listed','listed_observed']
+    assert events[1]['effective_from'] == datetime(2026,10,15)
+    payload = {'stat':'OK','fields':['證券代號','暫停交易日期','暫停交易時間','恢復交易日期','恢復交易時間'],
+               'data':[['2330','115/10/15','8:00','115/10/15','8:00']]}
+    assert parse_events('twse_halts',payload,date(2026,10,16)) == []
 
 
 @pytest.mark.anyio
