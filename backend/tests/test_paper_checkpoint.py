@@ -55,3 +55,15 @@ def test_restore_with_offline_gap_does_not_fabricate_pending_fill(tmp_path):
     new.process_candle('TMFJ6',{'date':'2026-10-15T09:05:00+08:00','open':20000,'high':20010,'low':19990,'close':20000,'volume':10})
     assert new.status.value=='error' and new.broker.all_fills==[]
     assert len(new.broker.pending_orders)==1
+
+
+def test_resumed_tick_prefix_is_not_a_complete_fill_bar(tmp_path):
+    from zoneinfo import ZoneInfo
+    bot=PaperTradingBot(bot_id=6,tmf_symbol='TMFJ6');enable(bot,tmp_path);bot.start()
+    bot.broker.create_market_order('TMFJ6',OrderSide.BUY,1)
+    bot._last_processed_minute={'TMFJ6':'2026-10-15 09:00'};save(bot)
+    new=PaperTradingBot(bot_id=6,tmf_symbol='TMFJ6');enable(new,tmp_path);new.start()
+    for minute,second in [(1,30),(2,0),(3,0)]:
+        stamp=datetime(2026,10,15,9,minute,second,tzinfo=ZoneInfo('Asia/Taipei'))
+        new._on_ws_message({'event':'data','channel':'trades','data':{'symbol':'TMFJ6','price':20000,'volume':1,'time':int(stamp.timestamp()*1_000_000)}})
+    assert not new.broker.all_fills and new.status.value=='error'

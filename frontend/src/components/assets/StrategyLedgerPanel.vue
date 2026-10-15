@@ -17,9 +17,9 @@
       <p v-for="p in book.summary.positions" :key="p.strategy+p.symbol">{{ p.strategy }} · {{ p.symbol }} · {{ p.quantity }} 股／口 · {{ p.sector }} · 評價 {{ p.mark }}（{{ p.mark_at }}）</p>
       <p v-for="(s,key) in book.summary.sectors" :key="key">{{ key }}：總曝險 {{ money(s.gross) }}／淨曝險 {{ money(s.net) }}</p>
       <form @submit.prevent="append">
-        <label>事件<select v-model="entry.kind"><option value="trade">已發生交易記帳</option><option value="mark">更新評價價格</option><option value="deposit">入金</option><option value="withdrawal">出金</option></select></label>
+        <label>事件<select v-model="entry.kind"><option value="trade">已發生交易記帳</option><option value="mark">更新評價價格</option><option value="deposit">外部入金</option><option value="withdrawal">外部出金</option><option value="income">股息／利息收入</option><option value="expense">獨立費用支出</option></select></label>
         <label>發生時間<input v-model="at" type="datetime-local" required></label>
-        <template v-if="['deposit','withdrawal'].includes(entry.kind)"><label>金額<input type="number" v-model.number="entry.amount" min="0.01" step="any" required></label></template>
+        <template v-if="['deposit','withdrawal','income','expense'].includes(entry.kind)"><label>金額<input type="number" v-model.number="entry.amount" min="0.01" step="any" required></label><label v-if="['income','expense'].includes(entry.kind)">策略名稱<input v-model="entry.strategy" required></label></template>
         <template v-else>
           <label>標的代號<input v-model="entry.symbol" required></label>
           <label>成交／評價價格<input v-model.number="entry.price" type="number" min="0.01" step="any" required></label>

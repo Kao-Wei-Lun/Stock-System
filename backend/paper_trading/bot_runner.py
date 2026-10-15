@@ -155,6 +155,7 @@ class PaperTradingBot:
         self._checkpoint_restored = False
         self._checkpoint_error = None
         self._resume_needs_check = False
+        self._resume_first_tick_minutes = {}
 
     def start(self, realtime_pool=None) -> bool:
         """
@@ -426,6 +427,8 @@ class PaperTradingBot:
                 # time_val 為 microseconds
                 trade_dt = datetime.fromtimestamp(time_val / 1000000.0, tz=timezone.utc)
                 trade_minute = trade_dt.strftime("%Y-%m-%d %H:%M")
+                if self._resume_needs_check:
+                    self._resume_first_tick_minutes.setdefault(symbol, trade_minute)
 
                 agg = self._tick_aggregator.get(symbol)
                 if agg and agg["minute"] != trade_minute:
@@ -438,7 +441,10 @@ class PaperTradingBot:
                         "close": agg["close"],
                         "volume": agg["volume"],
                     }
-                    self.process_candle(symbol, candle_payload)
+                    # A subscription resumed mid-minute does not contain that
+                    # minute's opening trades; never fill restored orders on it.
+                    if self._resume_first_tick_minutes.get(symbol) != agg['minute']:
+                        self.process_candle(symbol, candle_payload)
                     agg = None
 
                 if not agg:

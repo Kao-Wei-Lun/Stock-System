@@ -22,7 +22,7 @@ class LedgerEvent(BaseModel):
     model_config=ConfigDict(extra='forbid',allow_inf_nan=False)
     request_id:str=Field(pattern=r'^[a-zA-Z0-9_-]{1,100}$')
     at:datetime
-    kind:Literal['deposit','withdrawal','trade','mark']
+    kind:Literal['deposit','withdrawal','income','expense','trade','mark']
     strategy:str=Field(default='',max_length=80)
     symbol:str=Field(default='',max_length=30)
     instrument:Literal['stock','future']='stock'
@@ -44,6 +44,7 @@ class LedgerEvent(BaseModel):
             if self.instrument=='stock' and self.multiplier!=1:raise ValueError('股票乘數必須為1')
             if self.instrument=='future' and self.margin<=0:raise ValueError('期貨需每口保證金')
         if self.kind in ('deposit','withdrawal') and self.amount<=0:raise ValueError('入出金需正金額')
+        if self.kind in ('income','expense') and (self.amount<=0 or not self.strategy.strip()):raise ValueError('股息／費用需正金額與策略歸屬')
         return self
 
 
@@ -71,6 +72,10 @@ def calculate(pool, events):
             amount=e['amount']*(1 if e['kind']=='deposit' else -1)
             if cash+amount<0:raise ValueError('可用現金不足')
             cash+=amount;flows+=amount
+        elif e['kind'] in ('income','expense'):
+            row=contributions.setdefault(e['strategy'],{'realized':0.,'fees':0.,'taxes':0.})
+            if e['kind']=='income':cash+=e['amount'];row['realized']+=e['amount']
+            else:cash-=e['amount'];row['fees']+=e['amount']
         elif e['kind']=='mark':
             marks[e['symbol']]=(e['price'],e['at'])
         else:

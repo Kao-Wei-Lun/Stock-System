@@ -48,3 +48,12 @@ def test_api_modes_remain_separate(client,monkeypatch,tmp_path):
     b=client.post('/api/strategy-tools/pools',json={'name':'sim','mode':'manual_simulation','starting_cash':1000}).json()['id']
     assert client.get(f'/api/strategy-tools/pools/{a}').json()['summary']['equity']==500
     assert client.get(f'/api/strategy-tools/pools/{b}').json()['summary']['equity']==1000
+
+
+def test_dividends_and_expenses_are_returns_not_external_deposits(tmp_path):
+    path=tmp_path/'ledger.db';pool=create_pool(PoolInput(name='income',mode='manual_actual',starting_cash=1000),path)
+    for key,kind,amount in [('div','income',100),('cost','expense',20)]:
+        append_event(pool,LedgerEvent(request_id=key,at='2026-10-12T09:00:00+08:00',kind=kind,strategy='income',amount=amount),path)
+    result=read_pool(pool,path)['summary']
+    assert result['equity']==1080 and result['net_contributions']==1000
+    assert result['investment_pnl']==result['strategies']['income']['net_pnl']==80
