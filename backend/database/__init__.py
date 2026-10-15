@@ -7,6 +7,7 @@ from repositories.backtest import BacktestMixin
 from repositories.intelligence import IntelligenceMixin
 from repositories.journal import JournalMixin
 from repositories.market_data import MarketDataMixin
+from repositories.trading_status import TradingStatusMixin
 from repositories.notification import NotificationMixin
 from repositories.sync import SyncMixin
 from repositories.storage_lifecycle import StorageLifecycleMixin
@@ -24,6 +25,7 @@ class Database(
     IntelligenceMixin,
     JournalMixin,
     MarketDataMixin,
+    TradingStatusMixin,
     NotificationMixin,
     SyncMixin,
     StorageLifecycleMixin,

@@ -6,6 +6,7 @@ from database.migrations import (
     BASELINE_SCHEMA_CHECKSUM,
     PAPER_MARGIN_RESILIENCE_CHECKSUM,
     STORAGE_LIFECYCLE_CHECKSUM,
+    TRADING_STATUS_CHECKSUM,
     MIGRATIONS,
     MigrationError,
     SchemaState,
@@ -54,6 +55,7 @@ def applied_all():
         {"version": MIGRATIONS[2].version, "checksum": ASSET_IMPORT_BATCH_CHECKSUM},
         {"version": MIGRATIONS[3].version, "checksum": PAPER_MARGIN_RESILIENCE_CHECKSUM},
         {"version": MIGRATIONS[4].version, "checksum": STORAGE_LIFECYCLE_CHECKSUM},
+        {"version": MIGRATIONS[5].version, "checksum": TRADING_STATUS_CHECKSUM},
     ]
 
 
@@ -98,6 +100,8 @@ def lifecycle_complete_state() -> SchemaState:
             "sync_log_daily_summary",
             "market_payload_archives",
             "storage_maintenance_runs",
+            "tw_security_events",
+            "tw_security_status_runs",
         }
     )
     state.columns.setdefault("news_articles", set()).update(
@@ -131,7 +135,7 @@ def test_composed_database_uses_versioned_core_migration_method():
 def test_empty_database_has_versioned_baseline_with_schema_statements():
     plan = build_versioned_migration_plan(empty_state())
 
-    assert plan["pending_count"] == 5
+    assert plan["pending_count"] == 6
     assert plan["pending"][0]["version"] == "20260722_0001"
     assert plan["pending"][0]["statement_count"] > 0
     assert any("CREATE TABLE `asset_accounts`" in sql for sql in plan["pending"][0]["statements"])
@@ -148,7 +152,7 @@ def test_empty_database_has_versioned_baseline_with_schema_statements():
 def test_existing_complete_database_gets_zero_statement_baseline_record():
     plan = build_versioned_migration_plan(complete_state())
 
-    assert plan["pending_count"] == 5
+    assert plan["pending_count"] == 6
     assert plan["pending"][0]["statement_count"] == 0
     assert plan["pending"][1]["statement_count"] == 4
     assert plan["pending"][2]["statement_count"] == 5
@@ -160,7 +164,7 @@ def test_existing_complete_database_gets_zero_statement_baseline_record():
 def test_applied_baseline_requires_asset_import_dedupe_migration():
     plan = build_versioned_migration_plan(complete_state(), applied_baseline())
 
-    assert plan["pending_count"] == 4
+    assert plan["pending_count"] == 5
     assert plan["applied_versions"] == ["20260722_0001"]
     assert plan["pending"][0]["version"] == "20260722_0002"
     assert plan["up_to_date"] is False
@@ -176,6 +180,7 @@ def test_all_applied_migrations_are_up_to_date():
         "20260722_0003",
         "20260723_0001",
         "20260723_0002",
+        "20261016_0001",
     ]
     assert plan["up_to_date"] is True
 
@@ -268,7 +273,7 @@ async def test_database_core_records_zero_statement_baseline(monkeypatch):
 
     plan = await database.create_tables(auto_apply=True)
 
-    assert plan["pending_count"] == 5
+    assert plan["pending_count"] == 6
     assert any("CREATE TABLE IF NOT EXISTS `schema_migrations`" in sql for sql, _ in database._pool.executed)
     insert = next((sql, params) for sql, params in database._pool.executed if "INSERT INTO `schema_migrations`" in sql)
     assert insert[1][0] == "20260722_0001"

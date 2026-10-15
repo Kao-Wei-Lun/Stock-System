@@ -1,0 +1,41 @@
+"""Official security lifecycle evidence, retained independently of quote snapshots."""
+import hashlib
+import json
+
+
+class TradingStatusMixin:
+    async def store_security_status_batch(self, source, source_url, events, raw_payload, *, error=None):
+        payload = json.dumps(raw_payload, ensure_ascii=False, default=str)
+        # Keep each fetched document as audit evidence, including successful empty
+        # results. Failed/empty fetches never delete existing lifecycle events.
+        async with self._lock:
+            async with self._pool.acquire() as conn:
+                await conn.begin()
+                try:
+                    async with conn.cursor() as cur:
+                        await cur.execute('''INSERT INTO tw_security_status_runs
+                            (source,source_url,status,event_count,error,payload_json)
+                            VALUES (%s,%s,%s,%s,%s,%s)''',
+                            (source, source_url, 'error' if error else 'ok', len(events), error, payload))
+                        if not error:
+                            for e in events:
+                                key = hashlib.sha256(f"{source}|{e['ticker']}|{e['kind']}|{e['effective_from']}".encode()).hexdigest()
+                                await cur.execute('''INSERT INTO tw_security_events
+                                    (event_key,ticker,kind,effective_from,effective_to,source,source_url,verified,evidence_json)
+                                    VALUES (%s,%s,%s,%s,%s,%s,%s,1,%s) AS incoming
+                                    ON DUPLICATE KEY UPDATE effective_to=incoming.effective_to,
+                                    evidence_json=incoming.evidence_json, verified=1, checked_at=CURRENT_TIMESTAMP''',
+                                    (key,e['ticker'],e['kind'],e['effective_from'],e.get('effective_to'),
+                                     source,source_url,json.dumps(e.get('evidence', {}),ensure_ascii=False,default=str)))
+                    await conn.commit()
+                except Exception:
+                    await conn.rollback()
+                    raise
+
+    async def get_security_status_events(self):
+        return await self._fetchall('SELECT * FROM tw_security_events WHERE verified=1', ())
+
+    async def get_security_status_health(self):
+        return await self._fetchall('''SELECT source,source_url,status,event_count,error,checked_at
+            FROM tw_security_status_runs WHERE id IN
+            (SELECT MAX(id) FROM tw_security_status_runs GROUP BY source) ORDER BY source''', ())

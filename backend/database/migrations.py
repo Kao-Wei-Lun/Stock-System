@@ -13,6 +13,7 @@ from models.schema import (
     REQUIRED_INDEX_MIGRATIONS,
     build_schema_plan,
 )
+from .trading_status_schema import CHECKSUM as TRADING_STATUS_CHECKSUM, plan as trading_status_plan
 
 
 MIGRATION_TABLE = "schema_migrations"
@@ -380,6 +381,12 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         description="Add bounded storage lifecycle archive metadata",
         checksum=STORAGE_LIFECYCLE_CHECKSUM,
         planner=_storage_lifecycle_planner,
+    ),
+    MigrationSpec(
+        version="20261016_0001",
+        description="Add dated official security lifecycle and source audit",
+        checksum=TRADING_STATUS_CHECKSUM,
+        planner=trading_status_plan,
     ),
 )
 
