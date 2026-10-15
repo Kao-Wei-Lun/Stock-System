@@ -135,12 +135,17 @@ class DataReadiness:
     reasons: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
+    stock_kline_raw_ready_pct: float | None = None
+    stock_kline_no_trade_count: int = 0
+    stock_kline_required_count: int = 0
+
     def summary(self) -> str:
         return (
             f"ready={self.ready} expected={self.expected_date} api_ok={self.api_ok} "
             f"kline={self.kline_newest_latest_date} chip={self.chip_resolved_date} "
             f"taifex={self.taifex_resolved_date} running={self.running_count} "
-            f"pending={self.pending_count} stock_kline={self.stock_kline_ready_pct:.2f}%"
+            f"pending={self.pending_count} stock_kline={self.stock_kline_ready_pct:.2f}% "
+            f"verified_no_trade={self.stock_kline_no_trade_count}"
         )
 
 
@@ -240,7 +245,8 @@ def check_data_readiness(
     api_ok = isinstance(health, dict) and str(health.get("status") or "").lower() == "ok"
     running_count = _items_count(running)
     pending_count = _items_count(pending)
-    kline_newest = _as_date_text((analysis_coverage or {}).get("newest_latest_date") if isinstance(analysis_coverage, dict) else None)
+    analysis_payload = analysis_coverage if isinstance(analysis_coverage, dict) else {}
+    kline_newest = _as_date_text(analysis_payload.get("newest_latest_date") if isinstance(analysis_coverage, dict) else None)
     taifex_date = None  # Legacy result field retained; stock reports do not wait on derivatives.
     chip_raw_date = None
     if isinstance(chips, dict):
@@ -250,7 +256,7 @@ def check_data_readiness(
     stock_latest_count = 0
     stock_universe_count = 0
     if isinstance(analysis_coverage, dict):
-        stock_pct = _as_float(analysis_coverage.get("latest_coverage_pct"))
+        stock_pct = _as_float(analysis_coverage.get("report_ready_coverage_pct", analysis_coverage.get("latest_coverage_pct")))
         stock_latest_count = _as_int(
             analysis_coverage.get("latest_covered_count")
         )
@@ -286,6 +292,9 @@ def check_data_readiness(
         stock_kline_ready_pct=stock_pct,
         stock_kline_latest_covered_count=stock_latest_count,
         stock_kline_universe_count=stock_universe_count,
+        stock_kline_raw_ready_pct=_as_float(analysis_payload.get('latest_coverage_pct')),
+        stock_kline_no_trade_count=_as_int(analysis_payload.get('verified_no_trade_count')),
+        stock_kline_required_count=_as_int(analysis_payload.get('required_traded_count', stock_universe_count)),
         reasons=reasons,
         errors=errors,
     )

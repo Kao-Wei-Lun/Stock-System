@@ -46,6 +46,11 @@ def assemble_source_data(
         timeout=60,
     )
     coverage = coverage_value if isinstance(coverage_value, dict) else {}
+    try:
+        dated = http_json(f"{base_url}/api/tw/universe/analysis-coverage?interval=1d&date={report_date}", timeout=30)
+        coverage['report_date_coverage'] = dated if isinstance(dated, dict) else {}
+    except Exception:
+        coverage['report_date_coverage'] = {}
     history_status = history_value if isinstance(history_value, dict) else {}
     status_counts = Counter(
         item.get("status")

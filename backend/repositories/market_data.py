@@ -544,8 +544,18 @@ class MarketDataMixin:
                     pass
             expected_latest_date = target_date
             latest_covered_count = len(valid)
+            from daily_data_quality import verified_no_trade_tickers
+            archives = await self._fetchall(
+                'SELECT market,snapshot_date,payload_json FROM fubon_market_snapshots WHERE snapshot_date=%s',
+                (target_date,))
+            no_trade = verified_no_trade_tickers(archives, target_date) & (set(analysis_tickers) - valid)
+            required = universe_count - len(no_trade)
             extras = {'target_date': target_date, 'coverage_basis': 'validated_target_date',
-                      'missing_tickers': sorted(set(analysis_tickers) - valid)}
+                      'missing_tickers': sorted(set(analysis_tickers) - valid),
+                      'verified_no_trade_count': len(no_trade), 'verified_no_trade_tickers': sorted(no_trade),
+                      'required_traded_count': required,
+                      'report_ready_coverage_pct': round(len(valid) / required * 100, 2) if required else 0.0,
+                      'unresolved_tickers': sorted(set(analysis_tickers) - valid - no_trade)}
         return {
             **extras,
             "universe_count": universe_count,

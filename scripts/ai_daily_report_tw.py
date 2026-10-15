@@ -1007,12 +1007,15 @@ def _news_packet_for_ai(
 
 def _data_quality_flags_for_ai(*, coverage: dict, status_counts: Counter, taifex: dict | None) -> list[dict]:
     flags: list[dict] = []
-    cov_pct = _to_float(coverage.get("coverage_pct")) or 0.0
-    if cov_pct < 95:
+    dated = coverage.get('report_date_coverage') or {}
+    verified_date = dated.get('coverage_basis') == 'validated_target_date'
+    cov_pct = (_to_float(dated.get('report_ready_coverage_pct', dated.get('latest_coverage_pct')))
+               if verified_date else _to_float(coverage.get('coverage_pct'))) or 0.0
+    if cov_pct < (99 if verified_date else 95):
         flags.append(
             {
                 "level": "warning",
-                "label": "台股日K資料池未完整",
+                "label": "報告日有效日K尚有缺漏" if verified_date else "台股日K資料池未完整",
                 "detail": f"覆蓋率={_fmt_num(cov_pct, 2)}%，AI 對低流動性或缺資料標的需降權。",
             }
         )
@@ -1020,8 +1023,8 @@ def _data_quality_flags_for_ai(*, coverage: dict, status_counts: Counter, taifex
     if non_success:
         flags.append(
             {
-                "level": "warning",
-                "label": "仍有未成功同步標的",
+                "level": "info" if verified_date else "warning",
+                "label": "歷史維護狀態（與當日日報就緒分開）" if verified_date else "仍有未成功同步標的",
                 "detail": "；".join(
                     f"{_history_status_label(key)}={_fmt_int(value)}"
                     for key, value in sorted(status_counts.items())
@@ -1425,7 +1428,16 @@ def _data_status_warning_reasons(
     newest_latest: object,
     expected_latest_date: str,
     status_counts: Counter,
+    analysis_coverage: dict | None = None,
 ) -> list[str]:
+    if analysis_coverage is not None:
+        if (analysis_coverage.get('target_date') != expected_latest_date
+            or analysis_coverage.get('coverage_basis') != 'validated_target_date'):
+            return ['無法驗證報告日期的有效日K覆蓋率']
+        required_pct = _to_float(analysis_coverage.get('report_ready_coverage_pct', analysis_coverage.get('latest_coverage_pct')))
+        if required_pct is None or required_pct < 99:
+            return [f'報告日有效日K覆蓋率={_fmt_num(required_pct, 2)}%，未達99%']
+        return []
     reasons: list[str] = []
     newest_text = str(newest_latest or "").strip()
     if newest_text and newest_text < expected_latest_date:
@@ -3885,18 +3897,24 @@ def build_report(*, base_url: str, report_date: str) -> str:
         newest_latest=newest_latest,
         expected_latest_date=report_date,
         status_counts=status_counts,
+        analysis_coverage=cov.get('report_date_coverage', {}),
     )
     data_pool_incomplete = bool(data_warning_reasons)
     if source_data.screener.get("source_error"):
         data_warning_reasons.append(source_data.screener["source_error"])
         data_pool_incomplete = True
 
-    candidates_raw = source_data.screener.get("items") or []
+    date_coverage = cov.get('report_date_coverage') or {}
+    # Missing and confirmed no-trade stocks cannot become today's new signals.
+    excluded_today = set(date_coverage.get('missing_tickers') or [])
+    candidates_raw = [item for item in (source_data.screener.get('items') or [])
+                      if str(item.get('ticker') or '').upper() not in excluded_today]
     market_context = source_data.market_context
     try:
         momentum_candidates = [
             _with_theme_tags(item)
             for item in _candidates_with_names(base_url, source_data.momentum_candidates_raw)
+            if str(item.get('ticker') or '').upper() not in excluded_today
         ]
     except Exception:  # noqa: BLE001 - the momentum pool remains optional
         momentum_candidates = []
@@ -4055,7 +4073,8 @@ def build_report(*, base_url: str, report_date: str) -> str:
     )
     codex_context_file: Path | None = None
     codex_context_error: str | None = None
-    codex_context["data_quality"] = {"degraded": data_pool_incomplete, "reasons": data_warning_reasons}
+    codex_context["data_quality"] = {"degraded": data_pool_incomplete, "reasons": data_warning_reasons,
+                                     "report_date_coverage": date_coverage}
     try:
         plans_path = persist_plans(_report_log_dir(), report_date, codex_context["observation_plans"])
         # Reruns consume the frozen plans, never replace them with hindsight.
@@ -4111,6 +4130,11 @@ def build_report(*, base_url: str, report_date: str) -> str:
         lines.append("- 資料狀態：警示；" + "；".join(data_warning_reasons))
     else:
         lines.append("- 資料狀態：正常；完整 API/資料池檢查請見文末附錄。")
+    if date_coverage.get('coverage_basis') == 'validated_target_date':
+        lines.append(f"- 當日資料核對：有效普通股日K {_fmt_int(date_coverage.get('latest_covered_count'))} 檔；"
+                     f"收盤快照核實無成交 {_fmt_int(date_coverage.get('verified_no_trade_count'))} 檔；"
+                     f"待查缺漏 {len(date_coverage.get('unresolved_tickers', date_coverage.get('missing_tickers', [])))} 檔。"
+                     "無成交不補造K線，無當日有效K線者不列入新候選。")
     lines.append(
         "- 市場狀態："
         f"風險={_market_context_value_label(market_context.get('overall_risk'), _MARKET_RISK_LABELS)}；"

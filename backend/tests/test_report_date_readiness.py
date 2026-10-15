@@ -1,5 +1,10 @@
 from datetime import date
+from pathlib import Path
+import sys
 import pytest
+
+# Standalone runs must not depend on another test module adding the CLI path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 from scripts import send_daily_tw_report_email as report_email
 from repositories.market_data import MarketDataMixin
 from scheduler import sync_taiwan_chips_for_day
@@ -8,6 +13,7 @@ from scheduler import sync_taiwan_chips_for_day
 @pytest.mark.anyio
 async def test_dated_coverage_cannot_use_later_or_wrong_source_bars():
     class Repository(MarketDataMixin):
+        async def _fetchall(self, *args): return []
         async def list_tw_equity_universe(self, **kwargs):
             return [dict(ticker=t, symbol=t[:4]) for t in ('2330.TW', '2317.TW', '2609.TW')]
         async def get_latest_ohlcv_many(self, tickers, interval):
@@ -44,6 +50,19 @@ def test_history_queue_does_not_block_verified_day_and_zero_is_not_historical_co
     coverage.update(latest_coverage_pct=0, latest_covered_count=0)
     result = report_email.check_data_readiness(**args)
     assert not result.ready and result.stock_kline_ready_pct == 0
+
+
+def test_ready_gate_preserves_raw_coverage_and_reports_verified_no_trade(monkeypatch):
+    coverage = dict(target_date='2026-10-15', coverage_basis='validated_target_date',
+                    latest_coverage_pct=98, latest_covered_count=98, universe_count=100,
+                    report_ready_coverage_pct=100, verified_no_trade_count=2, required_traded_count=98)
+    monkeypatch.setattr(report_email, '_http_json', readiness_fetch(coverage))
+    monkeypatch.setattr(report_email, '_expected_latest_date', lambda d: d)
+    result = report_email.check_data_readiness(base_url='http://test', report_date='2026-10-15',
+                                              min_stock_kline_ready_pct=99)
+    assert result.ready and result.stock_kline_ready_pct == 100
+    assert result.stock_kline_raw_ready_pct == 98
+    assert result.stock_kline_no_trade_count == 2 and result.stock_kline_required_count == 98
 
 
 def test_cli_timeout_records_reason_without_generating_or_sending(monkeypatch):

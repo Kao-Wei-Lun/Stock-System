@@ -557,7 +557,7 @@ def _tw_history_retry_needed(
         return True
     expected_date = str(coverage.get("expected_latest_date") or target_date)[:10]
     newest_date = str(coverage.get("newest_latest_date") or "")[:10]
-    latest_pct = _safe_float(coverage.get("latest_coverage_pct"))
+    latest_pct = _safe_float(coverage.get("report_ready_coverage_pct", coverage.get("latest_coverage_pct")))
     if latest_pct is None:
         latest_pct = _safe_float(coverage.get("coverage_pct"))
     if expected_date and target_date and expected_date < target_date:
