@@ -291,6 +291,19 @@ async def test_rows_returned_but_target_still_missing_is_failed():
 
 
 @pytest.mark.anyio
+async def test_older_session_hole_is_not_hidden_by_newer_daily_bar():
+    db = FakeDb()
+    db.latest_rows[('2330.TW', '1d')] = {'date': '2026-05-08'}
+    async def dated(tickers, target_date, interval): return {}
+    db.get_ohlcv_on_date_many = dated
+    service = TaiwanHistoryBackfillService(db, FakeFetcher(db), FakeSnapshotProvider(), timezone.utc,
+        intervals=('1d',), request_delay_seconds=0, ticker_delay_seconds=0)
+    result = await service.sync_history(only_missing=True, target_date='2026-05-06')
+    assert result['candidate_count'] == 2
+    assert result['success_count'] == 0
+
+
+@pytest.mark.anyio
 async def test_taiwan_history_backfill_marks_rate_limited_fetch_as_failed_even_with_existing_rows():
     db = FakeDb()
     db.latest_rows[("2330.TW", "1d")] = {"date": "2026-05-06"}

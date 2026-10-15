@@ -1,6 +1,15 @@
 import main
 
 
+def test_analysis_coverage_passes_requested_report_date(client, monkeypatch):
+    async def coverage(interval='1d', target_date=None):
+        return {'target_date': target_date, 'coverage_basis': 'validated_target_date'}
+    monkeypatch.setattr(main.db, 'get_tw_analysis_kline_coverage', coverage)
+    result = client.get('/api/tw/universe/analysis-coverage?interval=1d&date=2026-10-14')
+    assert result.status_code == 200 and result.json()['target_date'] == '2026-10-14'
+    assert client.get('/api/tw/universe/analysis-coverage?date=2026-02-30').status_code == 400
+
+
 def test_analysis_kline_coverage_route(client, monkeypatch):
     async def get_tw_analysis_kline_coverage(interval="1d"):
         return {

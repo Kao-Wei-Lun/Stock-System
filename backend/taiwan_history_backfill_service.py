@@ -248,7 +248,10 @@ class TaiwanHistoryBackfillService:
         missing: set[str] = set()
         get_latest_many = getattr(self.db, "get_latest_ohlcv_many", None)
         for interval in self.intervals:
-            if callable(get_latest_many):
+            get_dated = getattr(self.db, 'get_ohlcv_on_date_many', None)
+            if interval == '1d' and callable(get_dated):
+                latest_by_ticker = await get_dated(ticker_names, target_date, interval)
+            elif callable(get_latest_many):
                 latest_by_ticker = await get_latest_many(ticker_names, interval)
             else:
                 latest_by_ticker = {}
@@ -306,6 +309,11 @@ class TaiwanHistoryBackfillService:
             latest_row = await self.db.get_latest_ohlcv(normalized_ticker, normalized_interval)
             latest_date = _latest_row_date(latest_row)
             current = bool(latest_date and (not target_date or normalized_interval != "1d" or latest_date >= target_date))
+            get_dated = getattr(self.db, 'get_ohlcv_on_date_many', None)
+            if target_date and normalized_interval == '1d' and callable(get_dated):
+                # A newer bar does not prove an older requested session exists.
+                dated = await get_dated([normalized_ticker], target_date, normalized_interval)
+                current = normalized_ticker in dated
             next_status = "success" if current and (rows_synced or not force_full) else ("failed" if rows_synced else "empty")
             error = None if next_status == "success" else f"Target {target_date or requested_end} not verified; latest={latest_date}; rows={rows_synced}"
             await self.db.record_tw_history_sync_status(
