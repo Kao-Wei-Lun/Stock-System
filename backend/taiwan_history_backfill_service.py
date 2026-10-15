@@ -67,6 +67,7 @@ class TaiwanHistoryBackfillService:
     ticker_delay_seconds: float = 2.0
     include_etf: bool = True
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger(__name__))
+    _sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
 
     def __post_init__(self) -> None:
         self.intervals = _normalize_intervals(self.intervals)
@@ -113,7 +114,7 @@ class TaiwanHistoryBackfillService:
             market_counts[market] = len(normalized_rows)
             rows.extend(normalized_rows)
 
-        latest_snapshot_date = max(snapshot_dates) if snapshot_dates else date.today().isoformat()
+        latest_snapshot_date = max(snapshot_dates) if snapshot_dates else None
         if all(market_counts.get(m) for m in TAIWAN_MARKETS) and len(set(snapshot_dates)) == 1:
             await self.db.deactivate_stale_tw_equities(latest_snapshot_date)
         elif rows:
@@ -129,7 +130,12 @@ class TaiwanHistoryBackfillService:
             "count": len(rows),
         }
 
-    async def sync_history(
+    async def sync_history(self, **kwargs) -> Dict[str, Any]:
+        # Manual recovery and the scheduler share a queue; do not duplicate downloads.
+        async with self._sync_lock:
+            return await self._sync_history(**kwargs)
+
+    async def _sync_history(
         self,
         *,
         reason: str = "scheduled",
@@ -138,12 +144,26 @@ class TaiwanHistoryBackfillService:
         only_missing: bool = False,
         max_tickers: Optional[int] = None,
         stop_at: Optional[datetime] = None,
+        target_date: Optional[str] = None,
     ) -> Dict[str, Any]:
         universe = await self.sync_universe(refresh=force_universe)
         tickers = await self.db.list_tw_equity_universe(active_only=True, include_etf=self.include_etf)
         tickers = await self._prioritize_tickers_for_sync(tickers)
         total_universe_tickers = len(tickers)
-        target_date = str(universe.get("snapshot_date") or date.today().isoformat())[:10]
+        if target_date is None:
+            target_date = universe.get("snapshot_date")
+        if target_date is None:
+            from tw_trading_calendar import calendar
+            now = datetime.now(self.app_tz)
+            completed = now.date() if (now.hour, now.minute) >= (16, 30) else now.date() - timedelta(days=1)
+            target_date = calendar.previous_or_same(completed.isoformat())
+        target_date = date.fromisoformat(str(target_date)[:10]).isoformat()
+        if only_missing:
+            # A fresh daily report must not wait behind multi-year empty ETF histories.
+            tickers.sort(key=lambda row: (not (len(str(row.get("symbol") or "")) == 4
+                                             and str(row.get("symbol") or "").isdigit()
+                                             and not row.get("is_etf")),
+                                          str(row.get("ticker") or "")))
         if only_missing:
             tickers = await self._filter_tickers_with_history_gaps(
                 tickers,
@@ -175,6 +195,8 @@ class TaiwanHistoryBackfillService:
                     interval=interval,
                     reason=reason,
                     force_full=force_full,
+                    target_date=target_date,
+                    recent_only=only_missing and not force_full,
                 )
                 results.append(result)
                 if result.get("status") == "failed":
@@ -199,7 +221,8 @@ class TaiwanHistoryBackfillService:
             "up_to_date_count": max(0, total_universe_tickers - candidate_count),
             "ticker_count": len(tickers),
             "result_count": len(results),
-            "success_count": sum(1 for item in results if item.get("status") in {"success", "empty"}),
+            "success_count": sum(1 for item in results if item.get("status") == "success"),
+            "empty_count": sum(1 for item in results if item.get("status") == "empty"),
             "failure_count": len(failures),
             "skipped_count": skipped,
             "total_rows": sum(int(item.get("rows_synced") or 0) for item in results),
@@ -251,6 +274,8 @@ class TaiwanHistoryBackfillService:
         interval: str,
         reason: str,
         force_full: bool = False,
+        target_date: Optional[str] = None,
+        recent_only: bool = False,
     ) -> Dict[str, Any]:
         normalized_ticker = normalize_ticker(ticker)
         normalized_interval = str(interval or "1d").strip().lower()
@@ -260,8 +285,10 @@ class TaiwanHistoryBackfillService:
         status = await self.db.get_tw_history_sync_status(normalized_ticker, normalized_interval)
         has_success = bool(status and status.get("last_success_date"))
         period = self.history_period if force_full or not has_success else self.incremental_period
+        if recent_only:
+            period = self.incremental_period
         requested_start = DEFAULT_HISTORY_START_DATE.isoformat() if period == "max" else None
-        requested_end = date.today().isoformat()
+        requested_end = target_date or date.today().isoformat()
 
         await self.db.record_tw_history_sync_status(
             ticker=normalized_ticker,
@@ -273,14 +300,14 @@ class TaiwanHistoryBackfillService:
         )
 
         try:
-            rows_synced = await self._fetch_and_store_history(
-                normalized_ticker,
-                period=period,
-                interval=normalized_interval,
-            )
+            # A stalled provider must not block every later stock in the report universe.
+            fetch = self._fetch_and_store_history(normalized_ticker, period=period, interval=normalized_interval)
+            rows_synced = await asyncio.wait_for(fetch, timeout=90) if recent_only else await fetch
             latest_row = await self.db.get_latest_ohlcv(normalized_ticker, normalized_interval)
             latest_date = _latest_row_date(latest_row)
-            next_status = "success" if rows_synced or (latest_date and not force_full) else "empty"
+            current = bool(latest_date and (not target_date or normalized_interval != "1d" or latest_date >= target_date))
+            next_status = "success" if current and (rows_synced or not force_full) else ("failed" if rows_synced else "empty")
+            error = None if next_status == "success" else f"Target {target_date or requested_end} not verified; latest={latest_date}; rows={rows_synced}"
             await self.db.record_tw_history_sync_status(
                 ticker=normalized_ticker,
                 interval=normalized_interval,
@@ -289,6 +316,7 @@ class TaiwanHistoryBackfillService:
                 requested_end_date=requested_end,
                 last_success_date=latest_date,
                 rows_synced=rows_synced,
+                error=error,
             )
             return {
                 "ticker": normalized_ticker,
@@ -297,6 +325,8 @@ class TaiwanHistoryBackfillService:
                 "status": next_status,
                 "rows_synced": rows_synced,
                 "latest_date": latest_date,
+                "target_date": target_date,
+                "message": error,
             }
         except Exception as exc:
             message = str(exc)

@@ -252,6 +252,45 @@ class FailingFetcher:
 
 
 @pytest.mark.anyio
+async def test_daily_gap_pass_prioritizes_stocks_and_bounds_empty_history():
+    db = FakeDb()
+    db.universe['0001.TW'] = {'ticker': '0001.TW', 'symbol': '0001', 'is_etf': True}
+    fetcher = FakeFetcher(db)
+    service = TaiwanHistoryBackfillService(db, fetcher, FakeSnapshotProvider(), timezone.utc,
+        intervals=('1d',), request_delay_seconds=0, ticker_delay_seconds=0)
+    result = await service.sync_history(only_missing=True, target_date='2026-05-06')
+    assert [call['ticker'] for call in fetcher.calls][:2] == ['2330.TW', '3374.TWO']
+    assert all(call['period'] == '5d' for call in fetcher.calls)
+    assert result['target_date'] == '2026-05-06'
+
+
+@pytest.mark.anyio
+async def test_empty_stale_response_is_not_success_and_explicit_target_survives_snapshot():
+    db = FakeDb()
+    db.latest_rows[('2330.TW', '1d')] = {'date': '2026-05-05'}
+    class EmptyFetcher:
+        async def fetch_and_store(self, *args, **kwargs): return 0
+    service = TaiwanHistoryBackfillService(db, EmptyFetcher(), FakeSnapshotProvider(), timezone.utc,
+        intervals=('1d',), request_delay_seconds=0, ticker_delay_seconds=0)
+    result = await service.sync_history(only_missing=True, target_date='2026-05-07')
+    assert result['target_date'] == '2026-05-07'
+    assert result['success_count'] == 0
+    assert result['empty_count'] == 2
+    assert db.statuses[('2330.TW', '1d')]['status'] == 'empty'
+    assert '2026-05-07' in db.statuses[('2330.TW', '1d')]['last_error']
+
+
+@pytest.mark.anyio
+async def test_rows_returned_but_target_still_missing_is_failed():
+    db = FakeDb()
+    service = TaiwanHistoryBackfillService(db, FakeFetcher(db), FakeSnapshotProvider(), timezone.utc,
+        intervals=('1d',), request_delay_seconds=0, ticker_delay_seconds=0)
+    result = await service.sync_history(only_missing=True, target_date='2026-05-07')
+    assert result['success_count'] == 0
+    assert result['failure_count'] == 2
+
+
+@pytest.mark.anyio
 async def test_taiwan_history_backfill_marks_rate_limited_fetch_as_failed_even_with_existing_rows():
     db = FakeDb()
     db.latest_rows[("2330.TW", "1d")] = {"date": "2026-05-06"}

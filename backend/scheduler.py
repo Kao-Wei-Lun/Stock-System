@@ -599,7 +599,8 @@ async def taiwan_full_history_sync_loop(
             )
         allow_active_startup_window = False
 
-        target_date = start_at.date().isoformat()
+        from tw_trading_calendar import calendar
+        target_date = calendar.previous_or_same(start_at.date().isoformat())
         attempt = 1
 
         while datetime.now(app_tz) < stop_at:
@@ -617,11 +618,8 @@ async def taiwan_full_history_sync_loop(
                     ),
                     stop_at=stop_at,
                     only_missing=True,
+                    target_date=target_date,
                 )
-                target_date = str(
-                    (summary or {}).get("target_date")
-                    or target_date
-                )[:10]
                 log.info("Taiwan full history sync attempt %s finished: %s", attempt, summary)
             except Exception as exc:
                 log.warning("Taiwan full history sync attempt %s failed: %s", attempt, exc)
