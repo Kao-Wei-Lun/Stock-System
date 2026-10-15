@@ -10,3 +10,10 @@
 2. 提供根目錄 `monitor.bat` 和 `start.bat monitor`。一般手動啟動完成後保留監控畫面；`backend`、`status`、`stop` 等原模式仍各自運作。更新操作手冊，驗證批次檔入口、正式服務狀態與可見視窗後 Git。
 
 關閉監控視窗只結束查看；停止後端仍使用 `start.bat stop`。不用為了看狀態重啟後端，不變更 SYSTEM 開機自啟設定，也不操作任何交易。
+
+## 驗收
+
+- 分析先提交 `27dd21e`；監控 CLI 與故障／恢復測試於 26 項相關測試通過後提交 `4d0d59c`。
+- 啟動入口相關 32 項測試通過；正式單次查詢確認 API、資料庫、前端正常，排程 18／18、異常 0。
+- 實際在使用者 Session 1 開啟「QuantVision Status Monitor」Windows Terminal 視窗；原 Session 0 後端與 supervisor PID 均未改變。
+- 實測普通桌面帳號無法確認 SYSTEM 服務的完整命令列，因此預檢可能回報 collision。一般啟動遇到此情況會保留警告、改開唯讀監控，不降低停止／替換程序的身分驗證規則。

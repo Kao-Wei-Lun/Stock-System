@@ -25,6 +25,7 @@ if not exist "%SUPERVISOR%" (
 
 if /i "%~1"=="stop" goto stop
 if /i "%~1"=="status" goto status
+if /i "%~1"=="monitor" goto monitor
 
 "%VENV_PYTHON%" -X utf8 "%RUNTIME_CHECK%"
 if errorlevel 1 (
@@ -49,9 +50,10 @@ if not exist "%PROJECT_ROOT%\frontend\dist\index.html" (
 "%VENV_PYTHON%" -X utf8 "%SUPERVISOR%" check --python "%VENV_PYTHON%" --working-directory "%PROJECT_ROOT%\backend" --runtime-dir "%RUNTIME_DIR%" --host "%APP_BIND_HOST%" --port %BACKEND_PORT%
 set "PREFLIGHT_RESULT=%ERRORLEVEL%"
 if "%PREFLIGHT_RESULT%"=="20" (
-    echo [ERROR] Port %BACKEND_PORT% is occupied by an unconfirmed process.
-    echo         QuantVision did not stop or replace that process.
-    exit /b 1
+    echo [WARNING] Port %BACKEND_PORT% is occupied; this account cannot confirm process ownership.
+    echo           This can occur when Windows started the backend as SYSTEM.
+    echo           Opening a read-only monitor. No process will be started, stopped or replaced.
+    goto monitor
 )
 if not "%PREFLIGHT_RESULT%"=="0" if not "%PREFLIGHT_RESULT%"=="10" (
     echo [ERROR] Service preflight failed with code %PREFLIGHT_RESULT%.
@@ -87,7 +89,12 @@ call :open_browser "%APP_URL%" || (
     exit /b 1
 )
 echo [INFO] QuantVision is ready: %APP_URL%
-exit /b 0
+goto monitor
+
+:monitor
+title QuantVision Status Monitor
+"%VENV_PYTHON%" -X utf8 "%PROJECT_ROOT%\backend\service_monitor.py"
+exit /b %ERRORLEVEL%
 
 :backend
 title QuantVision Supervised Service

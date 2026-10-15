@@ -10,13 +10,19 @@ Production 只需要一個後端程序。FastAPI 同時提供 API、WebSocket �
 start.bat
 start.bat status
 start.bat stop
+start.bat monitor
+monitor.bat
 ```
+
+一般手動執行 `start.bat`，開啟網頁後會保留「QuantVision Status Monitor」視窗，每 5 秒檢查 API、資料庫、前端與排程，並顯示 PID 記錄、最近啟動／維護重啟與行情暖機狀態。使用 SYSTEM 開機自啟的後端位於 Session 0，桌面看不到服務 CMD 屬正常現象；此時直接雙擊根目錄 `monitor.bat` 即可查看。
+
+監控只讀取狀態，不會建立第二個後端。關閉監控視窗或按 Ctrl+C 不會停止系統；停止服務請執行 `start.bat stop`。API 無回應時監控會持續顯示無法連線，重新啟動後可自行恢復顯示，不會因舊 PID 記錄仍存在就顯示正常。`status` 保留單次 JSON 查詢，`backend` 保留給自動啟動及服務主控使用。
 
 啟動器會先檢查 8001 埠：
 
 - 空閒：啟動 supervisor 與 uvicorn。
 - 已由同一 supervisor 管理，或符合相同專案 venv 完整 uvicorn 簽章：沿用既有後端，不建立第二份。
-- 不明程序占用：停止啟動並回報 PID；不執行 `taskkill`。
+- 程序身分無法確認（包含桌面帳號無權讀取 SYSTEM 程序）：停止啟動新服務，顯示警告並開啟唯讀監控；不終止、替換該程序，也不自動開啟未確認的網頁。
 
 `start.bat stop` 會先比對 `.runtime/backend-service.json`，或同專案 venv 路徑、PID、port 與 `uvicorn main:app` 完整命令簽章；只有確認相符才送出 planned shutdown。這也讓導入 supervisor 後第一次啟動能安全沿用舊版 launcher 的現存程序。`.runtime/` 不包含憑證或啟動參數，且不提交 Git。
 
@@ -69,7 +75,7 @@ LOG_RETENTION_DAYS=14
 
 ## 常見狀況
 
-- `unconfirmed process`：8001 被非 supervisor 管理的程序占用；系統刻意不自動終止。
+- `unconfirmed process`：8001 程序無法由目前帳號確認，可能是其他程序，也可能是無權讀取 SYSTEM 服務命令列。監控顯示的是本機 API 實際回應；若要停止 SYSTEM 服務，需由具備權限的帳號執行 `start.bat stop`，不能只憑監控數字就終止未確認程序。
 - `restart breaker is open`：先查看 `backend.log` 最早的失敗原因，不要反覆重開。
 - 後端 healthy 但頁面未開：確認 `frontend/dist/index.html` 存在，再看啟動器的 `/app/` 檢查結果。
 - 排程異常但 API 正常：優先查看 `scheduler.log` 與設定頁「系統與資料品質」。
