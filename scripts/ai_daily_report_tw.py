@@ -1437,6 +1437,8 @@ def _data_status_warning_reasons(
         required_pct = _to_float(analysis_coverage.get('report_ready_coverage_pct', analysis_coverage.get('latest_coverage_pct')))
         if required_pct is None or required_pct < 99:
             return [f'報告日有效日K覆蓋率={_fmt_num(required_pct, 2)}%，未達99%']
+        if analysis_coverage.get('status_conflicts'):
+            return ['官方交易狀態與有效日K衝突，保留分母並等待核對']
         return []
     reasons: list[str] = []
     newest_text = str(newest_latest or "").strip()
@@ -3875,6 +3877,39 @@ def _summarize_taifex_position(structured: dict) -> str:
     )
 
 
+def _dated_coverage_markdown(coverage, *, details=False):
+    if coverage.get('coverage_basis') != 'validated_target_date':
+        return []
+    counts = coverage.get('exclusion_counts') or {}
+    lines = [
+        f"- 當日資料核對（{coverage.get('target_date', '')}）：本機普通股保留名冊 {_fmt_int(coverage.get('universe_count'))} 檔；"
+        f"應有日K {_fmt_int(coverage.get('required_traded_count'))} 檔；有效普通股日K {_fmt_int(coverage.get('latest_covered_count'))} 檔；"
+        f"待查缺漏 {len(coverage.get('unresolved_tickers', coverage.get('missing_tickers', [])))} 檔。",
+        f"- 分母排除：已終止上市櫃 {_fmt_int(counts.get('delisted',0))}；尚未掛牌 {_fmt_int(counts.get('not_yet_listed',0))}；"
+        f"全日停牌 {_fmt_int(counts.get('suspended',0))}；收盤快照核實無成交 {_fmt_int(coverage.get('verified_no_trade_count'))}。"
+        "同一標的不重複扣除；未知缺漏仍計入分母。",
+        f"- 就緒率 {_fmt_num(coverage.get('report_ready_coverage_pct'),2)}%；原始覆蓋率 {_fmt_num(coverage.get('latest_coverage_pct'),2)}%。"
+        "無成交不補造K線，無當日有效K線者不列入新候選。",
+    ]
+    sources = coverage.get('status_sources')
+    if sources is not None:
+        failures = [s['source'] for s in sources if s.get('status') != 'ok']
+        if not sources or failures:
+            lines.append('- 官方交易狀態來源待核對：' + ('、'.join(failures) if failures else '尚無同步紀錄') + '；無法證實者不自動排除。')
+    if details:
+        lines += ['', '| 排除標的 | 原因 | 生效起迄 | 證據來源 |', '|---|---|---|---|']
+        for row in coverage.get('exclusions') or []:
+            lines.append('| ' + ' | '.join(_table_cell(str(value),width=120) for value in [
+                row['ticker'],row['label'],f"{row.get('effective_from','')} → {row.get('effective_to') or '持續有效'}",row.get('source','')]) + ' |')
+        unresolved = coverage.get('unresolved_tickers') or []
+        if unresolved:
+            lines.append('- 待查缺漏（未排除）：' + '、'.join(unresolved))
+        conflicts = coverage.get('status_conflicts') or []
+        if conflicts:
+            lines.append('- 狀態與日K衝突（保留分母、等待核對）：' + '、'.join(r['ticker'] for r in conflicts))
+    return lines
+
+
 def build_report(*, base_url: str, report_date: str) -> str:
     calendar.require_open(report_date)
     source_data = assemble_source_data(
@@ -4131,11 +4166,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
         lines.append("- 資料狀態：警示；" + "；".join(data_warning_reasons))
     else:
         lines.append("- 資料狀態：正常；完整 API/資料池檢查請見文末附錄。")
-    if date_coverage.get('coverage_basis') == 'validated_target_date':
-        lines.append(f"- 當日資料核對：有效普通股日K {_fmt_int(date_coverage.get('latest_covered_count'))} 檔；"
-                     f"收盤快照核實無成交 {_fmt_int(date_coverage.get('verified_no_trade_count'))} 檔；"
-                     f"待查缺漏 {len(date_coverage.get('unresolved_tickers', date_coverage.get('missing_tickers', [])))} 檔。"
-                     "無成交不補造K線，無當日有效K線者不列入新候選。")
+    lines.extend(_dated_coverage_markdown(date_coverage))
     lines.append(
         "- 市場狀態："
         f"風險={_market_context_value_label(market_context.get('overall_risk'), _MARKET_RISK_LABELS)}；"
@@ -4340,7 +4371,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
     lines.append("## 附錄 A) API/資料池檢查")
     lines.append(f"- API Base: {base_url}")
     lines.append(
-        f"- GET /api/tw/universe/coverage?interval=1d：覆蓋率={_fmt_num(cov_pct,2)}%（{covered_count}/{universe_count}），"
+        f"- GET /api/tw/universe/coverage?interval=1d：全商品歷史維護覆蓋率（非當日日報就緒率）={_fmt_num(cov_pct,2)}%（{covered_count}/{universe_count}），"
         f"最舊/最新資料日期={oldest_latest} → {newest_latest}"
     )
     lines.append(
@@ -4348,6 +4379,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
         + "；".join(f"{_history_status_label(k)}={_fmt_int(v)}" for k, v in sorted(status_counts.items()))
     )
     lines.append("- 資料狀態：" + ("警示；" + "；".join(data_warning_reasons) if data_pool_incomplete else "正常"))
+    lines.extend(_dated_coverage_markdown(date_coverage, details=True))
     lines.append(
         "- 台股歷史資料僅視為本機資料庫中的 **Fubon API（fubon_neo）** 同步結果；不使用 Yahoo 或其他來源補台股歷史。"
     )

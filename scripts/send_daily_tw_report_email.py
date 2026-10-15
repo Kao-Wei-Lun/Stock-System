@@ -138,6 +138,7 @@ class DataReadiness:
     stock_kline_raw_ready_pct: float | None = None
     stock_kline_no_trade_count: int = 0
     stock_kline_required_count: int = 0
+    stock_kline_exclusion_counts: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         return (
@@ -145,7 +146,7 @@ class DataReadiness:
             f"kline={self.kline_newest_latest_date} chip={self.chip_resolved_date} "
             f"taifex={self.taifex_resolved_date} running={self.running_count} "
             f"pending={self.pending_count} stock_kline={self.stock_kline_ready_pct:.2f}% "
-            f"verified_no_trade={self.stock_kline_no_trade_count}"
+            f"verified_no_trade={self.stock_kline_no_trade_count} exclusions={self.stock_kline_exclusion_counts}"
         )
 
 
@@ -275,6 +276,8 @@ def check_data_readiness(
             reasons.append('Chip data must include both TWSE and TPEX official sources')
     if stock_universe_count <= 0:
         reasons.append('Analysis stock universe is empty')
+    if analysis_payload.get('status_conflicts'):
+        reasons.append('Official trading status conflicts with valid daily prices; review required')
     if stock_pct < min_stock_kline_ready_pct:
         reasons.append(f"Analysis stock Kline coverage is {stock_pct:.2f}%, expected >= {min_stock_kline_ready_pct:.2f}%")
 
@@ -295,6 +298,7 @@ def check_data_readiness(
         stock_kline_raw_ready_pct=_as_float(analysis_payload.get('latest_coverage_pct')),
         stock_kline_no_trade_count=_as_int(analysis_payload.get('verified_no_trade_count')),
         stock_kline_required_count=_as_int(analysis_payload.get('required_traded_count', stock_universe_count)),
+        stock_kline_exclusion_counts=analysis_payload.get('exclusion_counts') or {},
         reasons=reasons,
         errors=errors,
     )

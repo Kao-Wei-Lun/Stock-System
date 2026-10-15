@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import datetime, timezone, time, timedelta
+from zoneinfo import ZoneInfo
+from cache import AsyncTTLCache
 from typing import Any
 
 from market_freshness import is_at_least_as_recent, market_aware_freshness
@@ -29,6 +31,7 @@ class DataQualityService:
     futopt_enabled: bool = True
     backup_status_provider: Any = None
     quote_refresh_service: Any = None
+    _stock_cache: Any = field(default_factory=lambda: AsyncTTLCache(ttl_seconds=120, max_entries=2), init=False)
 
     async def build_snapshot(self, *, now: datetime | None = None) -> dict[str, Any]:
         reference = now or datetime.now(timezone.utc)
@@ -188,6 +191,8 @@ class DataQualityService:
         )
 
         components["watchlist"] = watchlist
+        if callable(getattr(self.db, 'get_tw_analysis_kline_coverage', None)):
+            components['stock_report_data'] = await self._stock_report_quality(reference)
         if self.quote_refresh_service is not None:
             refresh_status = self._safe_sync(
                 self.quote_refresh_service.status,
@@ -225,6 +230,34 @@ class DataQualityService:
             "issues": issues,
             "components": components,
         }
+
+    async def _stock_report_quality(self, reference):
+        from tw_trading_calendar import calendar
+        try:
+            local = reference.astimezone(ZoneInfo('Asia/Taipei'))
+            # Before the closing-data sync window, assess the previous session.
+            day = local.date() - timedelta(days=int(local.time() < time(16, 30)))
+            target = calendar.previous_or_same(day)
+            async def load():
+                coverage = await self.db.get_tw_analysis_kline_coverage(target_date=target)
+                return {**coverage, 'checked_at':datetime.now(timezone.utc).isoformat()}
+            coverage = await self._stock_cache.get_or_load(target, load)
+            sources = coverage.get('status_sources') or []
+            source_issues = []
+            for source in sources:
+                stamp = source.get('checked_at')
+                stamp = datetime.fromisoformat(str(stamp)).replace(tzinfo=timezone.utc) if stamp else None
+                # Completed historical-year delisting archives need not be fetched daily.
+                archived = source['source'].startswith('tpex_delisted_') and int(source['source'].rsplit('_',1)[1]) < local.year-1
+                if source.get('status') != 'ok' or (not archived and (not stamp or (reference-stamp).total_seconds() > 36*3600)):
+                    source_issues.append(source['source'])
+            ready = coverage.get('report_ready_coverage_pct',0) >= 99
+            healthy = ready and sources and not source_issues and not coverage.get('status_conflicts')
+            return _component('healthy' if healthy else 'warning',
+                '普通股日報資料就緒' if healthy else '普通股日報資料或官方狀態來源待核對',
+                **coverage, source_issues=source_issues, status_sources_available=bool(sources), cache_seconds=120)
+        except Exception:
+            return _component('warning','普通股日報資料核對失敗，請檢查日曆或資料庫')
 
     async def _watchlist_quality(self, reference: datetime) -> dict[str, Any]:
         try:

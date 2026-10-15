@@ -46,6 +46,27 @@ function snapshot() {
 }
 
 describe("SystemHealthPanel", () => {
+  it("shows dated denominator exclusions and unresolved symbols separately", async () => {
+    const data = snapshot();
+    data.components.stock_report_data = {
+      status: 'warning', label: '普通股日報資料或官方狀態來源待核對', target_date: '2026-10-15',
+      universe_count: 100, required_traded_count: 97, latest_covered_count: 96,
+      report_ready_coverage_pct: 98.97, latest_coverage_pct: 96,
+      exclusion_counts: { delisted: 1, suspended: 2 }, unresolved_tickers: ['1234.TW'],
+      source_issues: ['twse_halts'],
+      exclusions: [{ ticker: '5678.TW', label: '已終止上市櫃', effective_from: '2026-10-01', source: 'twse_delisted' }],
+    };
+    dashboardApi.getSystemDataQuality.mockResolvedValue(data);
+    getOperationalMetricsHistory.mockResolvedValue({ points: [] });
+    const wrapper = mount(SystemHealthPanel);
+    await flushPromises();
+    for (const text of ['2026-10-15', '96 / 97', '98.97% / 96%', '5678.TW', '1234.TW', '仍計入分母', 'twse_halts']) {
+      expect(wrapper.text()).toContain(text);
+    }
+    expect(wrapper.findAll('details')).toHaveLength(2);
+    wrapper.unmount();
+  });
+
   afterEach(() => {
     vi.clearAllMocks();
   });

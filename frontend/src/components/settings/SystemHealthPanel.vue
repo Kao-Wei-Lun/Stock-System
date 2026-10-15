@@ -88,6 +88,25 @@
             </template>
           </dl>
 
+          <div v-if="key === 'stock_report_data'" class="detail-list">
+            <span>以本機保留的普通股名冊核對，非全市場商品統計；每 120 秒更新。</span>
+            <span v-if="component.status_sources_available === false">尚無官方交易狀態同步紀錄</span>
+            <span v-if="component.source_issues?.length">官方來源待查：{{ component.source_issues.join('、') }}</span>
+            <span v-if="component.status_conflicts?.length">價格與交易狀態衝突：{{ component.status_conflicts.map(r => r.ticker).join('、') }}（保留分母）</span>
+            <details v-if="component.exclusions?.length">
+              <summary>查看排除明細（{{ component.exclusions.length }} 檔）</summary>
+              <div class="exclusion-scroll">
+                <p v-for="item in component.exclusions" :key="item.ticker">
+                  {{ item.ticker }} · {{ item.label }} · {{ item.effective_from }} → {{ item.effective_to || '持續有效' }} · {{ item.source }}
+                </p>
+              </div>
+            </details>
+            <details v-if="component.unresolved_tickers?.length">
+              <summary>查看待查缺漏（仍計入分母）</summary>
+              <p class="exclusion-scroll">{{ component.unresolved_tickers.join('、') }}</p>
+            </details>
+          </div>
+
           <div v-if="key === 'watchlist' && component.stale_items?.length" class="detail-list">
             <span v-for="item in component.stale_items.slice(0, 8)" :key="item.ticker">
               {{ item.ticker }} · {{ freshnessLabel(item) }}
@@ -148,6 +167,7 @@ const COMPONENT_NAMES = {
   websocket: "瀏覽器即時連線",
   fubon: "富邦行情 API",
   watchlist: "觀察池行情",
+  stock_report_data: "普通股日報資料",
   futures_recorder: "期貨 1 分 K",
 };
 
@@ -165,6 +185,16 @@ function yesNo(value) {
 
 function componentMetrics(key, item) {
   const metrics = {
+    stock_report_data: [
+      { label: "核對交易日", value: item.target_date || '—' },
+      { label: "保留名冊總數", value: item.universe_count ?? '—' },
+      { label: "下市櫃／未掛牌", value: `${item.exclusion_counts?.delisted || 0} / ${item.exclusion_counts?.not_yet_listed || 0}` },
+      { label: "全日停牌／核實無成交", value: `${item.exclusion_counts?.suspended || 0} / ${item.verified_no_trade_count || 0}` },
+      { label: "有效日 K／應有日 K", value: `${item.latest_covered_count ?? '—'} / ${item.required_traded_count ?? '—'}` },
+      { label: "就緒率／原始覆蓋率", value: `${item.report_ready_coverage_pct ?? '—'}% / ${item.latest_coverage_pct ?? '—'}%` },
+      { label: "待查缺漏", value: item.unresolved_tickers?.length ?? '—' },
+      { label: "資料核對時間", value: formatTime(item.checked_at) },
+    ],
     database: [
       { label: "可連線", value: yesNo(item.connected) },
       { label: "延遲", value: item.latency_ms == null ? "—" : `${item.latency_ms} ms` },
@@ -550,6 +580,9 @@ dd { color: var(--text1); font-family: "JetBrains Mono", monospace; }
   display: grid;
   gap: 6px;
 }
+
+.exclusion-scroll { max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
+details summary { cursor: pointer; }
 
 .health-message {
   gap: 10px;
