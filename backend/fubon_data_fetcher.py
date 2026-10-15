@@ -265,14 +265,8 @@ class HybridDataFetcher:
             )
 
         rows = _merge_unique_rows(_rows_from_fubon_candles(response))
-        if normalized_interval == "1d" and rows:
-            await db.delete_ohlcv_range(
-                ticker,
-                interval=normalized_interval,
-                start_date=rows[0]["date"],
-                end_date=rows[-1]["date"],
-            )
-
+        # A sparse or interrupted provider response must not erase valid days
+        # between its first and last returned bars. The unique key handles updates.
         count = await db.upsert_ohlcv_batch(ticker, rows, normalized_interval)
         if include_info:
             log.info("Skipping Yahoo stock info fetch for Taiwan ticker %s", ticker)

@@ -140,6 +140,7 @@ async def test_hybrid_fetcher_uses_fubon_for_taiwan_daily_history(monkeypatch):
     count = await fetcher.fetch_and_store("2330.TW", period="1y", interval="1d", include_info=True)
 
     assert count == 2
+    assert "deleted" not in stored  # missing source days retain their existing data
     assert manager.history_calls[0]["symbol"] == "2330"
     assert stored["upsert"][0] == "2330.TW"
     assert stored["upsert"][1] == "1d"
