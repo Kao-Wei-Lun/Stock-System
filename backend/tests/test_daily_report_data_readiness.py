@@ -20,9 +20,9 @@ def test_check_data_readiness_accepts_complete_latest_data(monkeypatch):
             return {"status": "ok"}
         if path == "/api/tw/universe/coverage?interval=1d":
             return {"newest_latest_date": "2026-05-13"}
-        if path == "/api/tw/universe/analysis-coverage?interval=1d":
+        if path == "/api/tw/universe/analysis-coverage?interval=1d&date=2026-05-13":
             return {
-                "latest_coverage_pct": 83.5,
+                "target_date": "2026-05-13", "coverage_basis": "validated_target_date", "latest_coverage_pct": 83.5,
                 "latest_covered_count": 1670,
                 "universe_count": 2000,
             }
@@ -31,7 +31,7 @@ def test_check_data_readiness_accepts_complete_latest_data(monkeypatch):
         if path == "/api/taifex/institutional?date=2026-05-13":
             raise AssertionError('Stock readiness must not query derivatives')
         if path == "/api/tw/chips/coverage?date=2026-05-13":
-            return {"resolved_date": "2026-05-13"}
+            return {"resolved_date": "2026-05-13", "source_counts": {"twse_t86": 1000, "tpex_3itrade_hedge": 800}}
         raise AssertionError(path)
 
     monkeypatch.setattr(report_email, "_http_json", fake_http_json)
@@ -56,14 +56,14 @@ def test_check_data_readiness_rejects_stale_or_incomplete_data(monkeypatch):
             return {"status": "ok"}
         if path == "/api/tw/universe/coverage?interval=1d":
             return {"newest_latest_date": "2026-05-13"}
-        if path == "/api/tw/universe/analysis-coverage?interval=1d":
-            return {"latest_coverage_pct": 79.9, "latest_covered_count": 1598, "universe_count": 2000}
+        if path == "/api/tw/universe/analysis-coverage?interval=1d&date=2026-05-13":
+            return {"target_date": "2026-05-13", "coverage_basis": "validated_target_date", "latest_coverage_pct": 79.9, "latest_covered_count": 1598, "universe_count": 2000}
         if "status=running" in path:
             return {"items": []}
         if "status=pending" in path:
             return {"items": [{"ticker": "2330.TW"}]}
         if path == "/api/taifex/institutional?date=2026-05-13":
-            return {"resolved_date": "2026-05-13"}
+            return {"resolved_date": "2026-05-13", "source_counts": {"twse_t86": 1000, "tpex_3itrade_hedge": 800}}
         if path == "/api/tw/chips/coverage?date=2026-05-13":
             return {"resolved_date": "2026-05-12"}
         raise AssertionError(path)
@@ -77,7 +77,8 @@ def test_check_data_readiness_rejects_stale_or_incomplete_data(monkeypatch):
     )
 
     assert readiness.ready is False
-    assert any("pending count is 1" in reason for reason in readiness.reasons)
+    assert readiness.pending_count == 1
+    assert not any("pending count" in reason for reason in readiness.reasons)
     assert any("Chip date is 2026-05-12" in reason for reason in readiness.reasons)
     assert any("Analysis stock Kline coverage is 79.90%" in reason for reason in readiness.reasons)
 
@@ -89,22 +90,22 @@ def test_check_data_readiness_uses_direct_analysis_coverage_fallback(monkeypatch
             return {"status": "ok"}
         if path == "/api/tw/universe/coverage?interval=1d":
             return {"newest_latest_date": "2026-05-13"}
-        if path == "/api/tw/universe/analysis-coverage?interval=1d":
+        if path == "/api/tw/universe/analysis-coverage?interval=1d&date=2026-05-13":
             raise RuntimeError("route still running old SQL")
         if "status=running" in path or "status=pending" in path:
             return {"items": []}
         if path == "/api/taifex/institutional?date=2026-05-13":
-            return {"resolved_date": "2026-05-13"}
+            return {"resolved_date": "2026-05-13", "source_counts": {"twse_t86": 1000, "tpex_3itrade_hedge": 800}}
         if path == "/api/tw/chips/coverage?date=2026-05-13":
-            return {"resolved_date": "2026-05-13"}
+            return {"resolved_date": "2026-05-13", "source_counts": {"twse_t86": 1000, "tpex_3itrade_hedge": 800}}
         raise AssertionError(path)
 
     monkeypatch.setattr(report_email, "_http_json", fake_http_json)
     monkeypatch.setattr(
         report_email,
         "_fetch_analysis_coverage_direct",
-        lambda interval, errors: {
-            "latest_coverage_pct": 94.6,
+        lambda interval, errors, target_date: {
+            "target_date": "2026-05-13", "coverage_basis": "validated_target_date", "latest_coverage_pct": 94.6,
             "latest_covered_count": 1836,
             "universe_count": 1939,
         },

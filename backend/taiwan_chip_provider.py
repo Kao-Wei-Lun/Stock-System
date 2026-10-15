@@ -356,6 +356,11 @@ class TaiwanChipProvider:
             ]
             if merged_snapshots:
                 await db.upsert_taiwan_chip_snapshots(merged_snapshots)
+                # Persist useful partial data, but a strict daily job needs both markets.
+                missing_sources = [source for source in normalized_sources
+                                   if not fetched_results.get(source, {}).get('snapshots')]
+                if missing_sources and not allow_fallback:
+                    raise RuntimeError('Official chip sources incomplete: ' + ','.join(missing_sources))
                 return {
                     "requested_date": requested_iso,
                     "resolved_date": requested_iso,
@@ -568,7 +573,8 @@ class TaiwanChipProvider:
         security_name = str(row_map.get("security_name") or "").strip()
         if not security_code:
             return None
-        ticker = resolve_taiwan_ticker(security_code) or f"{security_code}.{default_suffix}"
+        # Official exchange endpoint is authoritative; avoid remote lookup per row.
+        ticker = f"{security_code}.{default_suffix}"
 
         foreign_ex_buy = _parse_optional_int(row_map.get("foreign_ex_dealer_buy"))
         foreign_ex_sell = _parse_optional_int(row_map.get("foreign_ex_dealer_sell"))

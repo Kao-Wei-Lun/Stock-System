@@ -383,6 +383,20 @@ async def daily_institutional_sync_loop(
             log.warning("Daily institutional snapshot sync failed: %s", exc)
 
 
+async def sync_taiwan_chips_for_day(sync_snapshot, target_date, *, attempts=6, retry_seconds=300, logger=None):
+    log = logger or logging.getLogger(__name__)
+    for attempt in range(1, attempts + 1):
+        try:
+            payload = await asyncio.wait_for(sync_snapshot(target_date, allow_fallback=False), 180)
+            if str(payload.get('resolved_date'))[:10] != target_date.isoformat():
+                raise RuntimeError('Official chip snapshot did not reach the requested trading date')
+            return payload
+        except Exception as exc:
+            log.warning('Taiwan chip attempt %s/%s for %s failed: %s', attempt, attempts, target_date, exc)
+            if attempt == attempts: raise
+            await asyncio.sleep(retry_seconds)
+
+
 async def daily_taiwan_chip_sync_loop(
     sync_snapshot,
     app_tz: tzinfo,
@@ -413,7 +427,11 @@ async def daily_taiwan_chip_sync_loop(
         await asyncio.sleep(sleep_seconds)
         target_date = datetime.now(app_tz).date()
         try:
-            payload = await sync_snapshot(target_date)
+            from tw_trading_calendar import calendar
+            if calendar.session(target_date)['status'] != 'open':
+                log.info('Taiwan chip scheduled sync skipped: calendar not open for %s', target_date)
+                continue
+            payload = await sync_taiwan_chips_for_day(sync_snapshot, target_date, logger=log)
             log.info(
                 "Taiwan chip snapshot synced: requested=%s resolved=%s rows=%s source=%s",
                 payload.get("requested_date"),
@@ -549,9 +567,9 @@ def _tw_history_retry_needed(
     return latest_pct is None or latest_pct < min_latest_coverage_pct
 
 
-async def _fetch_tw_history_retry_coverage(get_coverage, summary: dict | None) -> dict | None:
+async def _fetch_tw_history_retry_coverage(get_coverage, summary: dict | None, target_date=None) -> dict | None:
     if callable(get_coverage):
-        return await get_coverage("1d")
+        return await get_coverage("1d", target_date=target_date) if target_date else await get_coverage("1d")
     if isinstance(summary, dict):
         coverage = summary.get("analysis_coverage") or summary.get("coverage")
         return coverage if isinstance(coverage, dict) else None
@@ -625,7 +643,7 @@ async def taiwan_full_history_sync_loop(
                 log.warning("Taiwan full history sync attempt %s failed: %s", attempt, exc)
 
             try:
-                coverage = await _fetch_tw_history_retry_coverage(get_analysis_coverage, summary)
+                coverage = await _fetch_tw_history_retry_coverage(get_analysis_coverage, summary, target_date)
             except Exception as exc:
                 coverage = None
                 log.warning("Taiwan full history coverage check failed after attempt %s: %s", attempt, exc)

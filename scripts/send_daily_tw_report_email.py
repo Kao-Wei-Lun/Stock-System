@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 import os
 import re
@@ -191,7 +191,7 @@ def _fetch_json(base_url: str, path: str, errors: list[str]) -> object | None:
         return None
 
 
-def _fetch_analysis_coverage_direct(interval: str, errors: list[str]) -> object | None:
+def _fetch_analysis_coverage_direct(interval: str, errors: list[str], target_date: str) -> object | None:
     """Fallback used when a stale running API still has a broken readiness route."""
     backend_dir = PROJECT_ROOT / "backend"
     if str(backend_dir) not in sys.path:
@@ -202,7 +202,7 @@ def _fetch_analysis_coverage_direct(interval: str, errors: list[str]) -> object 
 
         await db.connect()
         try:
-            return await db.get_tw_analysis_kline_coverage(interval)
+            return await db.get_tw_analysis_kline_coverage(interval, target_date=target_date)
         finally:
             await db.close()
 
@@ -226,21 +226,21 @@ def check_data_readiness(
     reasons: list[str] = []
 
     health = _fetch_json(base, "/api/health", errors)
-    coverage = _fetch_json(base, "/api/tw/universe/coverage?interval=1d", errors)
     analysis_errors: list[str] = []
-    analysis_coverage = _fetch_json(base, "/api/tw/universe/analysis-coverage?interval=1d", analysis_errors)
-    if not isinstance(analysis_coverage, dict):
-        analysis_coverage = _fetch_analysis_coverage_direct("1d", analysis_errors)
+    analysis_coverage = _fetch_json(base, f"/api/tw/universe/analysis-coverage?interval=1d&date={expected_date}", analysis_errors)
+    if not isinstance(analysis_coverage, dict) or analysis_coverage.get('coverage_basis') != 'validated_target_date':
+        analysis_coverage = _fetch_analysis_coverage_direct("1d", analysis_errors, expected_date)
     if not isinstance(analysis_coverage, dict):
         errors.extend(analysis_errors)
-    running = _fetch_json(base, "/api/tw/history/status?interval=1d&status=running&limit=5000", errors)
-    pending = _fetch_json(base, "/api/tw/history/status?interval=1d&status=pending&limit=5000", errors)
+    diagnostic_errors = []
+    running = _fetch_json(base, "/api/tw/history/status?interval=1d&status=running&limit=5000", diagnostic_errors)
+    pending = _fetch_json(base, "/api/tw/history/status?interval=1d&status=pending&limit=5000", diagnostic_errors)
     chips = _fetch_json(base, f"/api/tw/chips/coverage?date={expected_date}", errors)
 
     api_ok = isinstance(health, dict) and str(health.get("status") or "").lower() == "ok"
     running_count = _items_count(running)
     pending_count = _items_count(pending)
-    kline_newest = _as_date_text((coverage or {}).get("newest_latest_date") if isinstance(coverage, dict) else None)
+    kline_newest = _as_date_text((analysis_coverage or {}).get("newest_latest_date") if isinstance(analysis_coverage, dict) else None)
     taifex_date = None  # Legacy result field retained; stock reports do not wait on derivatives.
     chip_raw_date = None
     if isinstance(chips, dict):
@@ -250,22 +250,25 @@ def check_data_readiness(
     stock_latest_count = 0
     stock_universe_count = 0
     if isinstance(analysis_coverage, dict):
-        stock_pct = _as_float(analysis_coverage.get("latest_coverage_pct") or analysis_coverage.get("coverage_pct"))
+        stock_pct = _as_float(analysis_coverage.get("latest_coverage_pct"))
         stock_latest_count = _as_int(
-            analysis_coverage.get("latest_covered_count") or analysis_coverage.get("covered_count")
+            analysis_coverage.get("latest_covered_count")
         )
         stock_universe_count = _as_int(analysis_coverage.get("universe_count"))
 
     if not api_ok:
         reasons.append("API health is not ok")
-    if running_count != 0:
-        reasons.append(f"running count is {running_count}")
-    if pending_count != 0:
-        reasons.append(f"pending count is {pending_count}")
-    if kline_newest != expected_date:
-        reasons.append(f"Kline newest date is {kline_newest}, expected {expected_date}")
+    # Historical jobs (including ETFs) are diagnostic, not evidence about this report date.
+    if not isinstance(analysis_coverage, dict) or analysis_coverage.get('target_date') != expected_date or analysis_coverage.get('coverage_basis') != 'validated_target_date':
+        reasons.append(f"Kline coverage is not verified for report date {expected_date}")
     if chip_date != expected_date:
         reasons.append(f"Chip date is {chip_date}, expected {expected_date}")
+    if isinstance(chips, dict):
+        sources = chips.get('source_counts') or {}
+        if not all(_as_int(sources.get(source)) > 0 for source in ('twse_t86', 'tpex_3itrade_hedge')):
+            reasons.append('Chip data must include both TWSE and TPEX official sources')
+    if stock_universe_count <= 0:
+        reasons.append('Analysis stock universe is empty')
     if stock_pct < min_stock_kline_ready_pct:
         reasons.append(f"Analysis stock Kline coverage is {stock_pct:.2f}%, expected >= {min_stock_kline_ready_pct:.2f}%")
 
@@ -317,7 +320,7 @@ def wait_for_data_ready(
 
         remaining = deadline - time.monotonic()
         if timeout_minutes <= 0 or remaining <= 0:
-            print("Data readiness wait timed out; generating report with available data.")
+            print("Data readiness wait timed out; formal report generation must stop.")
             return replace(readiness, timed_out=True)
 
         sleep_seconds = min(interval, max(1.0, remaining))
@@ -503,7 +506,7 @@ def main() -> int:
     parser.add_argument(
         "--min-stock-kline-ready-pct",
         type=float,
-        default=_float_env("DAILY_REPORT_MIN_STOCK_KLINE_READY_PCT", 80.0),
+        default=_float_env("DAILY_REPORT_MIN_STOCK_KLINE_READY_PCT", 99.0),
     )
     args = parser.parse_args()
 
@@ -521,13 +524,18 @@ def main() -> int:
         eml_path = PROJECT_ROOT / eml_path
 
     if args.wait_for_data_ready:
-        wait_for_data_ready(
+        readiness = wait_for_data_ready(
             base_url=args.base,
             report_date=report_date,
             timeout_minutes=args.data_ready_timeout_minutes,
             check_interval_seconds=args.data_ready_check_interval_seconds,
             min_stock_kline_ready_pct=args.min_stock_kline_ready_pct,
         )
+        _write_text(PROJECT_ROOT / 'log' / f'report_readiness_{report_date}.json',
+                    json.dumps(asdict(readiness), ensure_ascii=False, indent=2))
+        if not readiness.ready:
+            print('資料尚未就緒，已記錄缺漏原因；停止產製與寄送正式報告。')
+            return 2
 
     if args.context_only:
         os.environ["DAILY_REPORT_AI_ANALYSIS_ENABLED"] = "false"

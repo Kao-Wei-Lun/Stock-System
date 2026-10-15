@@ -488,10 +488,15 @@ async def get_taiwan_universe_coverage(
 @router.get("/tw/universe/analysis-coverage")
 async def get_taiwan_analysis_kline_coverage(
     interval: str = Query("1d", description="1d 1wk 1mo"),
+    date: str | None = Query(None, description="指定報告日期 YYYY-MM-DD"),
 ):
     normalized_interval = interval.strip().lower()
     if normalized_interval not in {"1d", "1wk", "1mo"}:
         raise HTTPException(400, "interval must be one of: 1d, 1wk, 1mo")
+    if date:
+        try: datetime.strptime(date, '%Y-%m-%d')
+        except ValueError: raise HTTPException(400, 'date must use YYYY-MM-DD')
+        return await db.get_tw_analysis_kline_coverage(normalized_interval, target_date=date)
     return await db.get_tw_analysis_kline_coverage(normalized_interval)
 
 

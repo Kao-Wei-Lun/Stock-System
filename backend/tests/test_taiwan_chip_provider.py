@@ -30,6 +30,32 @@ class StubSession:
         return StubResponse(self.payload, status_code=self.status_code)
 
 
+def test_official_market_does_not_depend_on_remote_symbol_directory(monkeypatch):
+    def unexpected_lookup(code): raise AssertionError('Official rows must not query FinMind')
+    monkeypatch.setattr(provider_module, 'resolve_taiwan_ticker', unexpected_lookup)
+    provider = TaiwanChipProvider(session=StubSession({}))
+    fields = ['security_code', 'security_name', 'institutional_net']
+    row = ['2330', '台積電', '100']
+    assert provider._build_snapshot_from_row(row, fields, '2026-10-15', 'current')['ticker'] == '2330.TW'
+    assert provider._build_snapshot_from_row(row, fields, '2026-10-15', 'current',
+        source='tpex_3itrade_hedge', default_suffix='TWO')['ticker'] == '2330.TWO'
+
+
+@pytest.mark.anyio
+async def test_strict_chip_sync_saves_partial_but_does_not_claim_complete(monkeypatch):
+    async def counts(day): return {}
+    saved = []
+    async def save(rows): saved.extend(rows)
+    monkeypatch.setattr(provider_module.db, 'get_taiwan_chip_snapshot_source_counts', counts)
+    monkeypatch.setattr(provider_module.db, 'upsert_taiwan_chip_snapshots', save)
+    provider = TaiwanChipProvider(session=StubSession({}))
+    monkeypatch.setattr(provider, '_fetch_sources_sync', lambda *args: {
+        'twse': {'snapshots': [{'ticker': '2330.TW'}]}, 'tpex': {'snapshots': []}})
+    with pytest.raises(RuntimeError, match='incomplete'):
+        await provider.ensure_daily_snapshot('2026-10-15', allow_fallback=False)
+    assert saved == [{'ticker': '2330.TW'}]
+
+
 def test_taiwan_chip_provider_parses_current_t86_format(monkeypatch):
     monkeypatch.setattr(provider_module, "resolve_taiwan_ticker", lambda code: f"{code}.TW")
     payload = {

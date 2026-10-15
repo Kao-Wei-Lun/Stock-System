@@ -478,7 +478,28 @@ class MarketDataMixin:
         payload["interval"] = interval
         return payload
 
-    async def get_tw_analysis_kline_coverage(self, interval: str = "1d") -> Dict[str, Any]:
+    async def get_ohlcv_on_date_many(self, tickers, target_date: str, interval: str = "1d") -> Dict[str, Dict]:
+        from datetime import date, timedelta
+        day = date.fromisoformat(target_date)
+        end = (day + timedelta(days=1)).isoformat()
+        normalized = self._normalized_tickers(tickers)
+        rows = []
+        for start in range(0, len(normalized), 100):
+            batch = normalized[start:start + 100]
+            placeholders = ','.join('%s' for _ in batch)
+            rows.extend(await self._fetchall(
+                f"SELECT * FROM ohlcv WHERE ticker IN ({placeholders}) AND `interval`=%s AND date >= %s AND date < %s",
+                (*batch, interval, day.isoformat(), end)))
+        # Duplicate timestamps within a daily session are not a complete daily bar.
+        grouped = {}
+        duplicates = set()
+        for row in rows:
+            ticker = row['ticker']
+            if ticker in grouped: duplicates.add(ticker)
+            grouped[ticker] = row
+        return {ticker: row for ticker, row in grouped.items() if ticker not in duplicates}
+
+    async def get_tw_analysis_kline_coverage(self, interval: str = "1d", target_date: Optional[str] = None) -> Dict[str, Any]:
         universe = await self.list_tw_equity_universe(
             active_only=True,
             include_etf=False,
@@ -505,7 +526,28 @@ class MarketDataMixin:
             if expected_latest_date
             else 0
         )
+        extras = {}
+        if target_date:
+            from datetime import date
+            import math
+            target_date = date.fromisoformat(target_date).isoformat()
+            day_rows = await self.get_ohlcv_on_date_many(analysis_tickers, target_date, interval)
+            valid = set()
+            for ticker, row in day_rows.items():
+                try:
+                    o, h, l, c, v = (float(row.get(k)) for k in ('open', 'high', 'low', 'close', 'volume'))
+                    if (row.get('source') == 'fubon_neo' and str(row['date'])[:10] == target_date
+                        and all(math.isfinite(x) for x in (o,h,l,c,v)) and min(o,h,l,c) > 0
+                        and l <= min(o,c) <= max(o,c) <= h and v >= 0):
+                        valid.add(ticker)
+                except (TypeError, ValueError, KeyError):
+                    pass
+            expected_latest_date = target_date
+            latest_covered_count = len(valid)
+            extras = {'target_date': target_date, 'coverage_basis': 'validated_target_date',
+                      'missing_tickers': sorted(set(analysis_tickers) - valid)}
         return {
+            **extras,
             "universe_count": universe_count,
             "covered_count": covered_count,
             "latest_covered_count": latest_covered_count,
