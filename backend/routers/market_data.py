@@ -118,6 +118,7 @@ async def _get_ohlc_payload(
     limit: int | None = None,
     since: str | None = None,
     warmup: int = 0,
+    auto_sync: bool = True,
 ):
     ticker = normalize_ticker(ticker)
     period, interval = _normalize_ohlc_query(period, interval)
@@ -126,7 +127,8 @@ async def _get_ohlc_payload(
         query_options = {"limit": max(limit or 1, warmup), "since": since}
     rows = await db.get_ohlcv(ticker, period=period, interval=interval, **query_options)
 
-    if since is None and (_needs_history_backfill(rows, period) or _has_suspicious_daily_rows(ticker, rows, interval)):
+    # Reports validate a stored snapshot; a read must not start another backfill.
+    if auto_sync and since is None and (_needs_history_backfill(rows, period) or _has_suspicious_daily_rows(ticker, rows, interval)):
         fetch_period = "max" if period in FULL_HISTORY_PERIODS else period
         await fetcher.fetch_and_store(ticker, period=fetch_period, interval=interval, include_info=False)
         rows = await db.get_ohlcv(ticker, period=period, interval=interval, **query_options)
@@ -194,8 +196,9 @@ async def get_kline(
     limit: int | None = Query(None, ge=1, le=5000),
     since: str | None = Query(None),
     warmup: int = Query(0, ge=0, le=2000),
+    auto_sync: bool = Query(True, description="Allow missing history to be fetched; false reads stored data only"),
 ):
-    return await _get_ohlc_payload(ticker, period, interval, limit=limit, since=since, warmup=warmup)
+    return await _get_ohlc_payload(ticker, period, interval, limit=limit, since=since, warmup=warmup, auto_sync=auto_sync)
 
 
 @router.get("/ohlc/{ticker}")

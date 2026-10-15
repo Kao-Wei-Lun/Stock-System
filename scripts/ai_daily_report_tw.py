@@ -1458,7 +1458,8 @@ def _data_status_warning_reasons(
 def _fetch_recent_daily_rows(base_url: str, ticker: str, *, period: str = "3mo") -> list[dict]:
     encoded = urllib.parse.quote(ticker, safe="")
     timeout = _env_int("DAILY_REPORT_KLINE_FETCH_TIMEOUT_SECONDS", 30, minimum=3, maximum=30)
-    payload = _fetch_optional_json(f"{base_url}/api/kline/{encoded}?period={period}&interval=1d", timeout=timeout)
+    # Report generation uses stored prices; missing history stays unavailable.
+    payload = _fetch_optional_json(f"{base_url}/api/kline/{encoded}?period={period}&interval=1d&auto_sync=false", timeout=timeout)
     rows = payload.get("data") or []
     valid_rows: list[dict] = []
     if not isinstance(rows, list):
