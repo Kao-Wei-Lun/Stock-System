@@ -91,6 +91,29 @@ class SchedulerDependencies:
     evaluate_opportunities: Any = None
     refresh_stock_calendar: Any = None
     backfill_stock_minutes: Any = None
+    sync_security_status: Any = None
+
+
+def next_security_status_sync(now):
+    slots = [datetime.combine(now.date(), time_of_day(h,m), tzinfo=now.tzinfo)
+             for h,m in ((8,30),(14,30),(18,30))]
+    return min((s for s in slots if s > now),
+               default=datetime.combine(now.date()+timedelta(days=1),time_of_day(8,30),tzinfo=now.tzinfo))
+
+
+async def security_status_sync_loop(sync, app_tz, logger):
+    await asyncio.sleep(30)
+    while True:
+        try:
+            result = await sync()
+            ok = result.get('status') == 'ok'
+            logger.info('Official security status sync: %s', result)
+        except Exception as exc:
+            ok = False
+            logger.warning('Official security status sync failed: %s', type(exc).__name__)
+        now = datetime.now(app_tz)
+        delay = max(1,(next_security_status_sync(now)-now).total_seconds())
+        await asyncio.sleep(delay if ok else min(delay,1800))
 
 
 def next_fubon_maintenance_window(
@@ -1109,6 +1132,10 @@ class BackgroundScheduler:
     def start(self) -> None:
         if self._tasks:
             return
+
+        if self._deps.sync_security_status is not None:
+            self._create_task('official-security-status', security_status_sync_loop(
+                self._deps.sync_security_status, self._settings.app_tz, self._log))
 
         if self._settings.startup_download_enabled:
             self._create_task(

@@ -14,11 +14,13 @@ from display_name_resolver import resolve_display_name
 from futopt_history_service import load_futopt_ohlc_db_first, sync_futopt_intraday_ohlc
 from fubon_provider import FubonMarketdataAuthenticationError
 from fubon_symbols import is_dynamic_futopt_alias, looks_like_futopt_search_query
-from providers import fetcher, fubon_futopt_provider, fubon_market_snapshot_provider
+from providers import fetcher, fubon_futopt_provider, fubon_market_snapshot_provider, security_status_service
 from schemas import QuoteResponse
 from tw_symbol_lookup import search_taiwan_tickers
 
 log = logging.getLogger(__name__)
+
+
 
 # These will be injected from main.py on startup
 _fetch_and_store_quote_snapshot = None
@@ -49,6 +51,16 @@ INTRADAY_PERIODS = {"1d", "5d", "1mo", "3mo", "6mo"}
 FUTOPT_ALLOWED_INTERVALS = {"1m", "5m", "15m", "30m", "60m", "1h"}
 
 router = APIRouter(prefix="/api", tags=["market_data"])
+
+
+@router.get('/tw/security-status')
+async def security_status_health():
+    return {'sources': await db.get_security_status_health()}
+
+
+@router.post('/tw/security-status/sync')
+async def sync_security_status(force: bool = Query(False)):
+    return await security_status_service.sync(force=force)
 _snapshot_summary_cache = AsyncTTLCache(ttl_seconds=10, max_entries=8)
 _db_stats_cache = AsyncTTLCache(ttl_seconds=300, max_entries=1)
 _db_stats_last_success: dict | None = None

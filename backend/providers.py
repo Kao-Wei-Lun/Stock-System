@@ -27,6 +27,7 @@ from market_intelligence import MacroSnapshotProvider, MarketEventProvider, News
 from quote_provider import YahooFinanceQuoteProvider
 from screener_engine import ScreenerEngine
 from taiwan_chip_provider import TaiwanChipProvider
+from taiwan_security_status import TaiwanSecurityStatusService
 from ws_manager import ConnectionManager
 from opportunity_service import OpportunityService
 from pathlib import Path
@@ -62,6 +63,7 @@ news_provider = NewsProvider()
 macro_snapshot_provider = MacroSnapshotProvider(fetcher)
 fundamentals_provider = FundamentalsProvider()
 taiwan_chip_provider = TaiwanChipProvider(fetcher)
+security_status_service = TaiwanSecurityStatusService(db)
 screener_engine = ScreenerEngine()
 latest_public_fx_provider = TaifexDailyFxRateProvider()
 ws_manager = ConnectionManager()

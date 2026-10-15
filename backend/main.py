@@ -46,6 +46,7 @@ from quote_refresh_service import QuoteRefreshService
 from macro_regime import build_macro_dashboard_payload
 from paper_trading.margin_sync import sync_all_paper_trading_account_margins
 from providers import (
+    security_status_service,
     alert_engine,
     opportunity_service,
     fetcher,
@@ -571,6 +572,7 @@ background_scheduler = BackgroundScheduler(
         sync_paper_trading_margins=sync_paper_trading_margins,
         sync_taiwan_full_history=sync_taiwan_full_history,
         get_taiwan_analysis_kline_coverage=db.get_tw_analysis_kline_coverage,
+        sync_security_status=security_status_service.sync,
         create_mysql_backup=create_scheduled_mysql_backup,
         get_mysql_backup_status=get_scheduled_mysql_backup_health,
         quote_refresh_service=quote_refresh_service,
