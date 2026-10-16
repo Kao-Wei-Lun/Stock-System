@@ -43,3 +43,16 @@ def test_complete_daily_prices_do_not_hide_minute_failure():
     assert result['source_completeness'][0]['status']=='available'
     assert result['source_completeness'][1]['status']=='partial'
     assert any(r['source']=='分鐘確認' for r in result['repair_queue'])
+
+
+def test_report_chip_enrichment_accepts_explicit_null_accumulation_profile(monkeypatch,tmp_path):
+    from scripts import ai_daily_report_tw as report
+    evidence=report.report_evidence
+    token=evidence.RUN.set(evidence.begin(tmp_path,'2026-10-15'))
+    try:
+        monkeypatch.setattr(report,'_fetch_optional_json',lambda *a,**k:{'series':[{'snapshot_date':'2026-10-15','source':'twse_t86','institutional_net_buy_sell':5}]})
+        row={'ticker':'2330.TW','accumulation_profile':None}
+        report._ensure_chip_profiles('http://test',[row])
+        assert row['accumulation_profile']['chip']['latest_date']=='2026-10-15'
+        assert row['accumulation_profile']['chip']['institutional_5d_sum'] is None
+    finally:evidence.RUN.reset(token)

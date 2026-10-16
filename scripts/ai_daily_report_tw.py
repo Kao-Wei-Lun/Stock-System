@@ -724,7 +724,7 @@ def _ensure_chip_profiles(base_url: str, candidates: list[dict]) -> None:
         if isinstance(payload, dict):
             if run:
                 chip = report_evidence.chip_evidence(payload,run['report_date'])
-                item.setdefault('accumulation_profile',{})['chip'] = chip
+                item['accumulation_profile']={**(item.get('accumulation_profile') or {}),'chip':chip}
             else:
                 _merge_chip_profile(item, _chip_profile_from_history_payload(payload))
 
