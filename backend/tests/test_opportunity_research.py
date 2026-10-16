@@ -46,3 +46,8 @@ def test_research_observation_is_immutable_and_deduplicated(tmp_path):
     again=save_observation_events(tmp_path,[item],'2026-10-15T09:22:00+08:00')
     assert first==again and again['signals'][0]['close']==101
     assert (tmp_path/'research_signals/signals_2026-10-15.json').exists()
+    import json
+    first['signals'][0]['event_id']='legacy-event-id'
+    path=tmp_path/'research_signals/signals_2026-10-15.json'
+    path.write_text(json.dumps(first),encoding='utf-8')
+    assert save_observation_events(tmp_path,[item],'2026-10-15T09:23:00+08:00')==first

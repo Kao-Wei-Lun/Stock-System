@@ -90,9 +90,12 @@ def save_observation_events(folder, items, now):
     now=instant(now);path=Path(folder)/'research_signals'/f'signals_{now.date()}.json'
     payload=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'schema_version':2,'report_date':str(now.date()),'signals':[]}
     known={r['event_id']:r for r in payload['signals']}
+    setups={(r.get('strategy_version'),r.get('ticker'),r.get('created_at')) for r in known.values()}
     for item in items:
         result=item.get('opening_retest') or {}
         if result.get('status')!='confirmed_observation' or not item.get('created_at'):continue
+        identity=(VERSION,item['ticker'],item['created_at'])
+        if identity in setups:continue  # Also retain older archive IDs unchanged.
         # One first observation per admitted setup, even if a later data repair
         # changes the inferred retest minute. Never count that repair as a win.
         key=hashlib.sha256(f"{VERSION}:{item['ticker']}:{item['created_at']}".encode()).hexdigest()[:24]
@@ -102,6 +105,7 @@ def save_observation_events(folder, items, now):
             'created_at':item['created_at'],'available_at':result['available_at'],'observed_at':now.isoformat(),
             'breakout_price':result['opening_high'],'signal_low':result['invalidation_price'],
             'performance_basis':'signal_close_observation_not_executable_return','research_only':True})
+        setups.add(identity)
     payload['signals']=list(known.values())
     path.parent.mkdir(parents=True,exist_ok=True);temp=path.with_suffix('.tmp')
     temp.write_text(json.dumps(payload,ensure_ascii=False,allow_nan=False),encoding='utf-8');temp.replace(path)
