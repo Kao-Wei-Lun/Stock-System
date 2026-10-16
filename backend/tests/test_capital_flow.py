@@ -83,6 +83,11 @@ def test_daily_review_excludes_future_and_nonstock_sectors(tmp_path):
     assert {r['instrument_type'] for r in review['sectors']}=={'stock'}
     assert len(review['leaders'])==2
     assert service.daily_review('2026-10-15',start)['status']=='unavailable'
+    service.ingest(snapshots(start),start+timedelta(minutes=7))
+    fallback=service.daily_review('2026-10-16',start+timedelta(minutes=7))
+    assert fallback['as_of']=='2026-10-16T09:06:00+08:00'
+    assert fallback['latest_collection_at']=='2026-10-16T09:07:00+08:00'
+    assert fallback['closing_status']=='not_yet_verified'
 
 
 def test_valid_stock_history_survives_unrelated_trial_but_rejects_different_duration(tmp_path):

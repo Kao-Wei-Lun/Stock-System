@@ -132,6 +132,7 @@ def lines(context):
     rows += ['', '- 固定天數價格上漲比例不是成交勝率；缺資料及未成熟訊號不列入成功／失敗分母。','']
     activity=context.get('capital_activity') or {}
     rows += ['### 股票產業成交活躍度','',f"- 截止 {activity.get('as_of','未取得')}；封存採樣 {activity.get('sample_count',0)} 次；最近 5 分鐘區間。"]
+    if activity.get('closing_status')!='close_observed':rows.append('- 尚未取得可用的收盤區間；以下僅為最後可用盤中摘要，不代表完整收盤成交分布。')
     for r in activity.get('sectors',[])[:10]:
         if r.get('instrument_type')!='stock':continue
         def number(value):return f'{value:.2f}' if isinstance(value,(int,float)) else '未提供'
