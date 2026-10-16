@@ -47,7 +47,7 @@ def test_identical_prefix_previous_five_days_only_and_unfinished_bars_excluded()
 def test_current_incomplete_or_incomparable_volume_is_unknown(mode):
     rows, daily = fixture()
     if mode == 'gap': rows.pop(-2)
-    elif mode == 'duplicate': rows.append(copy.deepcopy(rows[-1]))
+    elif mode == 'duplicate': rows.append({**rows[-1], 'volume': 999})
     elif mode == 'negative': rows[-1]['volume'] = -1
     elif mode == 'nan': rows[-1]['volume'] = float('nan')
     elif mode == 'missing_source': rows[-1].pop('source')

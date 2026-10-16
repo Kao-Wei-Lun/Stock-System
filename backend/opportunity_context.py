@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta
 import math
 from statistics import mean
 from zoneinfo import ZoneInfo
+from stock_bar_time import normalized
 
 TZ = ZoneInfo('Asia/Taipei')
 
@@ -31,11 +32,12 @@ def build_intraday_context(minute_rows, daily_rows, now):
     result = {'same_time_volume': volume, 'price_context': quote}
     grouped = defaultdict(list)
     try:
+        minute_rows = normalized([r for r in minute_rows if _time(r.get('time') or r.get('date')) + timedelta(minutes=1) <= now])
         for row in minute_rows:
             dt = _time(row.get('time') or row.get('date'))
             if dt + timedelta(minutes=1) <= now and time(9) <= dt.time().replace(tzinfo=None) <= time(13, 30):
                 grouped[dt.date().isoformat()].append((dt, row))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, KeyError):
         volume['reason'] = '分鐘時間格式無效'
         return result
     current = sorted(grouped.get(today, []), key=lambda item: item[0])

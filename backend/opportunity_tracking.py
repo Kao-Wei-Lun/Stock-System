@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from opportunity_context import summarize_watchlist
+from stock_bar_time import normalized
 
 TZ = ZoneInfo('Asia/Taipei')
 VERSION = 'stock-intraday-observation-v1'
@@ -34,6 +35,12 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
     if not all(math.isfinite(v) for v in (trigger, maximum, stop)) or not 0 < stop < trigger <= maximum:
         raise ValueError('Invalid frozen price plan')
     parsed = []
+    try:
+        rows = normalized([r for r in rows if timestamp(r.get('time') or r.get('date')) + timedelta(minutes=1) <= now
+                           and timestamp(r.get('time') or r.get('date')).date().isoformat() > plan['signal_date']])
+    except (ValueError, KeyError, TypeError):
+        result.update(execution_status='data_unavailable', reasons=['分鐘資料重複衝突或格式無效'], actionable_observation=False)
+        return result
     previous = None
     for row in rows:
         dt = timestamp(row.get('time') or row.get('date'))

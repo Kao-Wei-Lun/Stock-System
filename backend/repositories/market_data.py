@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 from database.helpers import *
 from database.core import DEFAULT_OWNER_ID
+from stock_bar_time import stock_minutes, normalized, query_bounds, select_range
 # Import common serialization helpers here if needed
 
 class MarketDataMixin:
@@ -15,6 +16,8 @@ class MarketDataMixin:
     async def upsert_ohlcv_batch(self, ticker: str, rows: List[Dict], interval: str = "1d") -> int:
         if not rows:
             return 0
+        if stock_minutes(ticker, interval):
+            rows = normalized(rows)
 
         sql = """
             INSERT INTO `ohlcv`
@@ -87,6 +90,10 @@ class MarketDataMixin:
     ) -> List[Dict]:
         period_start = _period_to_date(period)
         lower_bound = since or period_start
+        if stock_minutes(ticker, interval):
+            from datetime import datetime, timedelta
+            rows = await self.get_ohlcv_range(ticker, lower_bound, (datetime.now() + timedelta(days=1)).isoformat(), interval)
+            return rows[-max(1, min(int(limit), 5000)):] if limit is not None else rows
         select_sql = """
             SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `updated_at`
             FROM `ohlcv`
@@ -115,6 +122,9 @@ class MarketDataMixin:
         end_date: str,
         interval: str = "1d",
     ) -> List[Dict]:
+        minute = stock_minutes(ticker, interval)
+        if minute:
+            start_date, end_date, low, high = query_bounds(start_date, end_date)
         sql = """
             SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `updated_at`
             FROM `ohlcv`
@@ -125,7 +135,7 @@ class MarketDataMixin:
             async with conn.cursor(aiomysql.DictCursor) as cur:
                 await cur.execute(sql, (ticker, interval, start_date, end_date))
                 rows = await cur.fetchall()
-        return list(rows)
+        return select_range(rows, low, high) if minute else list(rows)
 
     async def get_latest_ohlcv(self, ticker: str, interval: str = "1d") -> Optional[Dict]:
         sql = """

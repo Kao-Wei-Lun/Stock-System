@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, time
 import math
 import re
 from zoneinfo import ZoneInfo
+from stock_bar_time import canonical
 
 TZ = ZoneInfo('Asia/Taipei')
 SOURCE = 'https://www.fbs.com.tw/TradeAPI/docs/market-data/http-api/historical/candles/'
@@ -42,7 +43,7 @@ async def backfill_minutes(manager, db, ticker, start, end, *, today=None):
     payload = await manager.fetch_stock_historical_candles(ticker.split('.')[0], from_date=str(start), to_date=str(end), timeframe='1', adjusted=False, sort='asc')
     rows = validated_minutes(payload, ticker, start, end)
     existing = await db.get_ohlcv_range(ticker, str(start), str(end)+' 23:59:59', interval='1m')
-    keys = {str(r['date']).replace('T',' ')[:19] for r in existing}
+    keys = {canonical(r['date']) for r in existing}
     missing = [r for r in rows if r['date'] not in keys]
     # Never relabel old symbols, replace another source, or rewrite old signals.
     inserted = await db.upsert_ohlcv_batch(ticker, missing, '1m') if missing else 0
