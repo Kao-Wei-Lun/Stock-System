@@ -35,7 +35,21 @@ describe("TaiwanHeatmap", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('keeps unclassified stocks in stocks and shows interval data independently', async () => {
+    globalThis.fetch.mockImplementation((url)=>jsonResponse(url.includes('capital-flow') ? {
+      as_of:'2026-10-16T10:00:00+08:00',windows:{'5':{status:'partial',items:[{ticker:'1234.TW',name:'未分類股票',instrument_type:'stock',sector:'未分類',amount:300,price:10}]}}
+    } : {data:[{ticker:'1234.TW',name:'未分類股票',sector:'未分類',trade_value:100,price:10}]}));
+    const wrapper=mount(TaiwanHeatmap,{props:{mode:'stocks'}});
+    await flushPromises();
+    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].name).toBe('未分類');
+    await wrapper.get('select').setValue('5');await flushPromises();
+    expect(wrapper.text()).toContain('部分可用');
+    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].value).toBe(300);
+    wrapper.unmount();
   });
 
   it("renders a TradingView-style stock heatmap palette and tooltip", async () => {

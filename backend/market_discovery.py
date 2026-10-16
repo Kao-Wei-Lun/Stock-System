@@ -47,7 +47,7 @@ def discover(universe,snapshots,now,limit=50,features=None):
     result.update(status='available' if valid else 'unavailable',eligible_count=len(selected))
     for q in selected[:limit]:
         result['items'].append({'ticker':q['ticker'],'name':q.get('name'),'sector':members[q['ticker']].get('sector') or '未分類',
-            'price':q['price'],'change_pct':q['change_pct'],'volume':q['volume'],'quote_timestamp':q['quote_timestamp'],
+            'price':q['price'],'change_pct':q['change_pct'],'volume':q['volume'],'trade_value':q.get('trade_value'),'quote_timestamp':q['quote_timestamp'],
             'signal_status':'watch_only','actionable_observation':False,'research_labels':labels[q['ticker']],
             'daily_evidence':(features or {}).get(q['ticker']), 'sector_evidence':stats[members[q['ticker']].get('sector') or '未分類'],
             'reason':'固定規則研究候選，待多日與分鐘確認；未驗證正期望值'})

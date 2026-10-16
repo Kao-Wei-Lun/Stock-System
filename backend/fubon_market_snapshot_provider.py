@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 from fubon_quote_provider import fubon_timestamp_to_iso
 from fubon_symbols import fubon_market_to_ticker
 from tw_symbol_lookup import get_taiwan_ticker_industry
+from capital_flow import instrument
 
 SNAPSHOT_CACHE_TTL_SECONDS = 60
 SUPPORTED_MARKETS = {"TSE", "OTC"}
@@ -76,6 +77,7 @@ def _normalize_snapshot_row(row: Dict[str, Any], market: str) -> Optional[Dict[s
         "symbol": symbol,
         "market": resolved_market,
         "type": row.get("type"),
+        "instrument_type": instrument(row),
         "name": row.get("name") or symbol,
         "sector": get_taiwan_ticker_industry(ticker) or "未分類",
         "open": _coerce_float(row.get("openPrice")),
@@ -86,6 +88,9 @@ def _normalize_snapshot_row(row: Dict[str, Any], market: str) -> Optional[Dict[s
         "change_pct": _coerce_float(row.get("changePercent")),
         "volume": _coerce_int(row.get("tradeVolume")),
         "trade_value": _coerce_int(row.get("tradeValue")),
+        "is_trial": row.get("isTrial", False),
+        "amount_currency": "TWD",
+        "volume_scope": "regular_lot_excludes_block",
         "quote_timestamp": fubon_timestamp_to_iso(row.get("lastUpdated")),
     }
 

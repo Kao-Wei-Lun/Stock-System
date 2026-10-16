@@ -834,7 +834,7 @@ export function buildIndicatorSnapshot(data, inputSettings = DEFAULT_INDICATOR_S
   }
 
   if (latestCmf != null) {
-    summaryParts.push(`<span>${latestCmf >= 0 ? "資金流入" : "資金流出"} / CMF ${latestCmf.toFixed(3)}</span>`);
+    summaryParts.push(`<span>${latestCmf >= 0 ? "量價買壓估計" : "量價賣壓估計"} / CMF ${latestCmf.toFixed(3)}</span>`);
     if (latestCmf >= 0) bull += 1;
     else bear += 1;
   }

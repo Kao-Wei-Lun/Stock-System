@@ -1,5 +1,6 @@
 <template>
   <div class="tw-heatmap-container" style="position: relative;">
+    <div class="flow-controls"><label>成交額區間 <select v-model="windowMinutes" aria-label="成交額區間"><option value="day">當日累積</option><option value="1">近 1 分鐘</option><option value="5">近 5 分鐘</option><option value="15">近 15 分鐘</option></select></label><span>{{ cutoff || '尚無快照' }} · 成交額不是淨流入</span></div>
     <div v-if="loading" class="heatmap-loading">載入中...</div>
     <div v-else-if="error" class="heatmap-error">{{ error }}</div>
     <template v-else>
@@ -12,7 +13,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, provide } from "vue";
+import { ref, onMounted, onUnmounted, watch, computed, provide } from "vue";
 import { use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { TreemapChart } from "echarts/charts";
@@ -38,6 +39,16 @@ const error = ref(null);
 const marketData = ref([]);
 const chartRef = ref(null);
 const activeSector = ref(null);
+const windowMinutes = ref('day');
+const cutoff = ref('');
+let refreshTimer, controller;
+function kind(item) {
+  if (item.instrument_type) return item.instrument_type;
+  const symbol=String(item.symbol || item.ticker || '').split('.')[0];
+  if (symbol.startsWith('00')) return 'etf';
+  if (/^\d{4}$/.test(symbol)) return 'stock';
+  return 'other';
+}
 
 function clearSector() {
   activeSector.value = null;
@@ -247,23 +258,36 @@ const chartOption = computed(() => {
 });
 
 async function fetchHeatmapData() {
+  controller?.abort(); controller = new AbortController();
+  const requestController=controller, signal=requestController.signal;
+  const timeout=setTimeout(()=>requestController.abort(),10000);
   try {
     loading.value = true;
     error.value = null;
 
-    const [tseRes, otcRes] = await Promise.all([
-      secureFetch("/api/fubon/snapshot/TSE"),
-      secureFetch("/api/fubon/snapshot/OTC")
-    ]);
-
     let data = [];
+    if(windowMinutes.value !== 'day') {
+      const response=await secureFetch('/api/capital-flow',{signal});
+      if(!response.ok) throw Error('flow unavailable');
+      const result=await response.json(),part=result.windows?.[windowMinutes.value];
+      if(!part?.items?.length) throw Error('區間樣本尚未齊全');
+      data=part.items.map(row=>({...row,trade_value:row.amount}));
+      cutoff.value=`${result.as_of} ${result.stale ? '資料過期' : part.status==='available' ? '' : '部分可用'}`;
+    } else {
+    const [tseRes, otcRes] = await Promise.all([
+      secureFetch("/api/fubon/snapshot/TSE",{signal}),
+      secureFetch("/api/fubon/snapshot/OTC",{signal})
+    ]);
+    if(!tseRes.ok || !otcRes.ok) throw Error('market source unavailable');
     if (tseRes.ok) {
       const tseData = await tseRes.json();
       data = data.concat(tseData.data || []);
+      cutoff.value=`${tseData.date || ''} ${tseData.time || ''}`;
     }
     if (otcRes.ok) {
       const otcData = await otcRes.json();
       data = data.concat(otcData.data || []);
+    }
     }
 
     // Filter out inactive stocks
@@ -271,9 +295,9 @@ async function fetchHeatmapData() {
 
     // Filter by mode
     if (props.mode === "stocks") {
-      data = data.filter(item => item.sector && item.sector !== "未分類");
+      data = data.filter(item => kind(item)==='stock');
     } else if (props.mode === "indices") {
-      data = data.filter(item => !item.sector || item.sector === "未分類");
+      data = data.filter(item => ['index','etf','etn','fund','reit'].includes(kind(item)));
       // Since they are all "未分類", we can assign them to a single visual block or no block at all.
       // To prevent a single giant "未分類" border, we rename it to "大盤指數與 ETF"
       data.forEach(item => item.sector = "大盤指數與 ETF");
@@ -282,12 +306,12 @@ async function fetchHeatmapData() {
     // Sort by trade value descending to ensure biggest boxes are top
     data.sort((a, b) => (b.trade_value || 0) - (a.trade_value || 0));
 
-    marketData.value = data;
+    if(!signal.aborted) marketData.value = data;
   } catch (err) {
-    error.value = "無法載入台股百大成交值資料";
-    console.error("Heatmap fetch error:", err);
+    if(err.name!=='AbortError') error.value = "成交額資料尚未齊全或來源不可用；不能判斷資金動向。";
   } finally {
-    loading.value = false;
+    clearTimeout(timeout);
+    if(controller===requestController) loading.value = false;
   }
 }
 
@@ -308,11 +332,15 @@ function handleChartClick(params) {
 
 onMounted(() => {
   fetchHeatmapData();
+  refreshTimer=setInterval(()=>{if(!document.hidden && !loading.value)fetchHeatmapData();},60000);
 });
+watch([()=>props.mode,windowMinutes],fetchHeatmapData);
+onUnmounted(()=>{clearInterval(refreshTimer);controller?.abort();});
 </script>
 
 <style scoped>
 .tw-heatmap-container {
+  padding-top: 34px;
   width: 100%;
   height: 100%;
   min-height: 260px;
@@ -326,6 +354,8 @@ onMounted(() => {
     radial-gradient(circle at top, rgba(123, 231, 255, 0.08), transparent 38%),
     #131722;
 }
+.flow-controls { position:absolute; top:0; left:0; right:0; display:flex; gap:10px; align-items:center; font-size:11px; color:#cbd5e1; flex-wrap:wrap; }
+.flow-controls select { background:#182334; color:#e2e8f0; }
 
 .heatmap-loading,
 .heatmap-error {

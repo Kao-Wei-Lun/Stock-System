@@ -1,0 +1,70 @@
+from datetime import datetime, timedelta
+import json
+from capital_flow import CapitalFlowService, window_delta, sector_summary, instrument
+from opportunity_tracking import TZ
+
+
+def snapshots(stamp, amount=100):
+    return {market:{'market':market,'date':str(stamp.date()),'time':stamp.strftime('%H%M%S'),'data':[
+        {'ticker':ticker,'symbol':ticker.split('.')[0],'name':'一般股票','type':'EQUITY','sector':'電子',
+         'price':10,'trade_value':amount}]} for market,ticker in [('TSE','2330.TW'),('OTC','6488.TWO')]}
+
+
+def test_deltas_archive_identity_restart_and_cutoff(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
+    service.ingest(snapshots(start),start)
+    end=start+timedelta(minutes=1)
+    result=service.ingest(snapshots(end,400),end)
+    assert result['windows']['1']['valid']==2
+    assert sum(r['amount'] for r in result['windows']['1']['items'])==600
+    assert sum(r['amount'] for r in result['windows']['1']['sectors'])==600
+    assert result['windows']['5']['status']=='warming_up'
+    service.ingest(snapshots(end,999),end) # Same source snapshot cannot change archived evidence.
+    assert service.latest['windows']['1']['items'][0]['amount']==300
+    restored=CapitalFlowService(tmp_path)
+    result=restored.ingest(snapshots(end+timedelta(minutes=1),700),end+timedelta(minutes=1))
+    assert result['windows']['1']['sectors'][0]['share_change_pp']==0
+    assert restored.snapshot(str(start.date()),start)['as_of']==start.isoformat()
+    nextday=start+timedelta(days=1)
+    assert restored.ingest(snapshots(nextday,1),nextday)['windows']['1']['status']=='warming_up'
+
+
+def test_corrections_missing_and_trial_do_not_become_zero(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
+    service.ingest(snapshots(start,400),start)
+    end=start+timedelta(minutes=1)
+    result=service.ingest(snapshots(end,300),end)
+    assert result['windows']['1']['items']==[]
+    frame=service._frames['TSE'][-1]
+    del frame['rows']['2330.TW']['trade_value']
+    assert window_delta(service._frames['TSE'],1)['items']==[]
+    assert instrument({'symbol':'1234','sector':'未分類'})=='stock'
+    assert instrument({'symbol':'0050','sector':'電子'})=='etf'
+
+
+def test_sector_change_requires_identical_members_and_shows_concentration():
+    a={'ticker':'a','instrument_type':'stock','sector':'電子','amount':80}
+    b={**a,'ticker':'b','amount':20}
+    result=sector_summary([a,b],[a])
+    assert result[0]['share_change_pp'] is None
+    assert result[0]['top1_pct']==80 and result[0]['top3_pct']==100
+
+
+def test_historical_baselines_need_five_completed_dates(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,5,9,tzinfo=TZ)
+    for day in range(6):
+        stamp=start+timedelta(days=day)
+        service.ingest(snapshots(stamp,100),stamp)
+        result=service.ingest(snapshots(stamp+timedelta(minutes=1),200),stamp+timedelta(minutes=1))
+    history=result['windows']['1']['items'][0]['same_time_history']
+    assert history['sample_count']==5 and history['ratio']==1
+
+
+def test_missing_snapshot_interval_and_future_time_fail_closed(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
+    service.ingest(snapshots(start),start)
+    end=start+timedelta(minutes=5)
+    result=service.ingest(snapshots(end,500),end)
+    assert result['windows']['5']['market_windows']['TSE']['status']=='gap'
+    result=service.ingest(snapshots(end+timedelta(minutes=2)),end)
+    assert result['source_errors']==['TSE','OTC']

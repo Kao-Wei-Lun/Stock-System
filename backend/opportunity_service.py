@@ -15,7 +15,7 @@ from opportunity_research import daily_features, opening_retest
 
 
 class OpportunityService:
-    def __init__(self, db, fetcher, log_dir, *, snapshot_provider=None, pipeline_mode=False):
+    def __init__(self, db, fetcher, log_dir, *, snapshot_provider=None, pipeline_mode=False, capital_flow=None):
         self.db, self.fetcher, self.log_dir = db, fetcher, Path(log_dir)
         self.snapshot_provider = snapshot_provider
         self.lock = asyncio.Lock()
@@ -27,6 +27,7 @@ class OpportunityService:
         self._market_lock = asyncio.Lock()
         self._health = {}
         self._eligibility_cache = None
+        self.capital_flow = capital_flow
 
     def _open(self, now):
         return calendar.session(now.date())['status'] == 'open' and time(9) <= now.time().replace(tzinfo=None) <= time(13, 35)
@@ -165,6 +166,8 @@ class OpportunityService:
                     if isinstance(results[i],dict):results[i]={**results[i],'data':[q for q in results[i].get('data',[]) if q.get('ticker') not in excluded]}
             except Exception as exc:
                 errors.append({'component':'dated_eligibility','error_type':type(exc).__name__})
+        if self.capital_flow is not None:
+            self.capital_flow.ingest(dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors

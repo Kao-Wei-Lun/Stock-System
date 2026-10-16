@@ -32,6 +32,7 @@ from ws_manager import ConnectionManager
 from opportunity_service import OpportunityService
 from company_evidence import CompanyEvidenceService
 from pathlib import Path
+from capital_flow import CapitalFlowService
 
 _yahoo_fetcher = DataFetcher()
 fubon_manager = FubonSDKManager()
@@ -40,8 +41,9 @@ yahoo_quote_provider = YahooFinanceQuoteProvider(_yahoo_fetcher)
 fubon_quote_provider = FubonQuoteProvider(fubon_manager)
 fubon_futopt_provider = FubonFutoptProvider(fubon_manager)
 fubon_market_snapshot_provider = FubonMarketSnapshotProvider(fubon_manager, db=db)
+capital_flow_service = CapitalFlowService(Path(__file__).resolve().parents[1] / 'log')
 opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log',
-                                           snapshot_provider=fubon_market_snapshot_provider, pipeline_mode=True)
+                                           snapshot_provider=fubon_market_snapshot_provider, pipeline_mode=True, capital_flow=capital_flow_service)
 company_evidence_service = CompanyEvidenceService(Path(__file__).resolve().parents[1]/'log')
 
 

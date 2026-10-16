@@ -1,0 +1,182 @@
+"""Dated turnover observations. Turnover is activity, never net capital inflow."""
+from collections import defaultdict
+from datetime import datetime, timedelta, time
+from pathlib import Path
+from statistics import median
+import json
+import math
+import re
+from stock_bar_time import instant
+from opportunity_queue import save_json
+
+VERSION = 'stock-capital-activity-v1'
+WINDOWS = (1, 5, 15)
+NOTICE = '成交額代表交易活躍度，不是淨流入；買賣力道為來源統計或推估，無法識別法人身份。僅供觀察，不保證獲利。'
+
+
+def finite(value, minimum=0):
+    try: return not isinstance(value,bool) and value is not None and math.isfinite(float(value)) and float(value)>=minimum
+    except (ValueError,TypeError): return False
+
+
+def instrument(row):
+    """Do not classify unlabelled ordinary stocks as indices or funds."""
+    symbol=str(row.get('symbol') or row.get('ticker','').split('.')[0])
+    name=str(row.get('name') or '').upper()
+    kind=str(row.get('security_type') or row.get('type') or '').upper()
+    if kind in ('INDEX','INDICES') or symbol.startswith('^'):return 'index'
+    if 'REIT' in name or '受益' in name:return 'reit'
+    if 'ETN' in name or symbol.startswith('020'):return 'etn'
+    if row.get('is_etf') in (True,1,'1') or kind=='ETF' or symbol.startswith('00'):return 'etf'
+    if '基金' in name or kind=='FUND':return 'fund'
+    if re.fullmatch(r'\d{4}',symbol) and '存託' not in name and '特別' not in name:return 'stock'
+    return 'other'
+
+
+def frame_time(payload):
+    text=str(payload['time']).replace(':','').zfill(6)
+    return instant(f"{payload['date']}T{text[:2]}:{text[2:4]}:{text[4:6]}+08:00")
+
+
+def window_delta(frames, minutes):
+    if not frames:return {'status':'unavailable','items':[],'reason':'尚無行情快照'}
+    end=frames[-1];stamp=instant(end['event_time']);target=stamp-timedelta(minutes=minutes)
+    candidates=[f for f in frames[:-1] if abs((instant(f['event_time'])-target).total_seconds())<=30]
+    if not candidates:return {'status':'warming_up','items':[],'reason':'尚無完整區間起點'}
+    start=min(candidates,key=lambda f:abs((instant(f['event_time'])-target).total_seconds()))
+    chain=[f for f in frames if start['event_time']<=f['event_time']<=end['event_time']]
+    if any((instant(b['event_time'])-instant(a['event_time'])).total_seconds()>95 for a,b in zip(chain,chain[1:])):
+        return {'status':'gap','items':[],'reason':'快照間隔缺漏，暫停區間比較'}
+    members=set(chain[0]['rows'])
+    for f in chain:members &= set(f['rows'])
+    items=[];rejected=0
+    for ticker in sorted(members):
+        series=[f['rows'][ticker] for f in chain];a,b=series[0],series[-1]
+        values=[r.get('trade_value') for r in series]
+        if (not all(finite(v) for v in values) or any(float(y)<float(x) for x,y in zip(values,values[1:]))
+                or any(r.get('is_trial') for r in series)
+                or len({(r['instrument_type'],r['sector']) for r in series})!=1):
+            rejected+=1;continue
+        items.append({**b,'ticker':ticker,'amount':float(values[-1])-float(values[0]),
+                      'price_change_pct':(float(b['price'])/float(a['price'])-1)*100 if finite(a.get('price'),.000001) and finite(b.get('price'),.000001) else None})
+    return {'status':'available' if items and not rejected and len(members)==len(end['rows']) else 'partial',
+            'start':start['event_time'],'end':end['event_time'], 'actual_seconds':(stamp-instant(start['event_time'])).total_seconds(),
+            'expected':len(end['rows']), 'valid':len(items),'rejected':rejected,
+            'items':items,'reason':'同日同口徑累計成交額差分；缺漏與修正不補零'}
+
+
+def sector_summary(items, previous=()):
+    groups=defaultdict(list);prior={r['ticker']:r for r in previous}
+    for row in items:groups[(row['instrument_type'],row['sector'])].append(row)
+    totals=defaultdict(float)
+    for row in items:totals[row['instrument_type']]+=row['amount']
+    # Share changes use the same complete ticker set in both periods.
+    comparable=bool(items) and {r['ticker'] for r in items}==set(prior) and all(
+        (r['sector'],r['instrument_type'])==(prior[r['ticker']]['sector'],prior[r['ticker']]['instrument_type']) for r in items)
+    prior_totals=defaultdict(float)
+    for row in previous:prior_totals[row['instrument_type']]+=row['amount']
+    output=[]
+    for (kind,sector),rows in groups.items():
+        amount=sum(r['amount'] for r in rows);total=totals[kind];share=amount/total*100 if total>0 else None
+        prev_amount=sum(prior[r['ticker']]['amount'] for r in rows) if comparable else None
+        prev_share=prev_amount/prior_totals[kind]*100 if comparable and prior_totals[kind]>0 else None
+        ranked=sorted(rows,key=lambda r:r['amount'],reverse=True)
+        output.append({'instrument_type':kind,'sector':sector,'amount':amount,'members':len(rows),'share_pct':share,
+            'share_change_pp':share-prev_share if share is not None and prev_share is not None else None,
+            'comparison_status':'same_members' if comparable else 'unavailable_members_or_history',
+            'top1_pct':ranked[0]['amount']/amount*100 if amount>0 else None,
+            'top3_pct':sum(r['amount'] for r in ranked[:3])/amount*100 if amount>0 else None,
+            'rising_members':sum((r.get('price_change_pct') or 0)>0 for r in rows),
+            'leaders':[{'ticker':r['ticker'],'name':r.get('name'),'amount':r['amount']} for r in ranked[:3]]})
+    return sorted(output,key=lambda r:-r['amount'])
+
+
+class CapitalFlowService:
+    def __init__(self, folder):
+        self.folder=Path(folder);self.latest={};self._frames={};self._day=None
+
+    def ingest(self, snapshots, now, universe=()):
+        now=instant(now);day=str(now.date());members={r['ticker']:r for r in universe or []}
+        if self._day!=day:self._frames={};self._day=day
+        errors=[]
+        for market,payload in snapshots.items():
+            try:
+                stamp=frame_time(payload)
+                if payload.get('market')!=market or str(stamp.date())!=day or not time(9)<=stamp.time().replace(tzinfo=None)<=time(13,35) or not 0<=(now-stamp).total_seconds()<=180:
+                    raise ValueError('invalid_snapshot_time')
+                rows={};duplicates=set()
+                for raw in payload.get('data',[]):
+                    ticker=raw.get('ticker')
+                    if not ticker:continue
+                    if ticker in rows:duplicates.add(ticker);continue
+                    meta={**raw,**members.get(ticker,{})}
+                    rows[ticker]={'ticker':ticker,'name':raw.get('name'),'market':market,'instrument_type':instrument(meta),
+                        'sector':meta.get('sector') or '未分類','trade_value':raw.get('trade_value'),'price':raw.get('price'),
+                        'is_trial':raw.get('is_trial'), 'classification_source':'名冊／代碼與名稱規則', 'classification_effective_date':None}
+                for ticker in duplicates:rows.pop(ticker,None)
+                frame={'date':day,'market':market,'source':'fubon_snapshot','event_time':stamp.isoformat(),'available_at':now.isoformat(),
+                       'volume_scope':'regular_lot_excludes_block','amount_currency':'TWD','rows':rows}
+                folder=self.folder/'flow_snapshots'/day;folder.mkdir(parents=True,exist_ok=True)
+                path=folder/f'{market}_{stamp:%H%M%S}.json'
+                if path.exists():frame=json.loads(path.read_text(encoding='utf-8'))
+                else:save_json(path,frame)
+                if market not in self._frames:
+                    self._frames[market]=[json.loads(p.read_text(encoding='utf-8')) for p in sorted(folder.glob(market+'_*.json'))[-36:]]
+                history=self._frames[market]
+                if not history or frame['event_time']>history[-1]['event_time']:history.append(frame)
+                self._frames[market]=[f for f in history if f['event_time']<=now.isoformat() and f['available_at']<=now.isoformat()][-36:]
+            except (ValueError,TypeError,KeyError):errors.append(market)
+        windows={}
+        healthy={m:f for m,f in self._frames.items() if f and 0<=(now-instant(f[-1]['event_time'])).total_seconds()<=180 and m not in errors}
+        aligned=len(healthy)==2 and abs((instant(healthy['TSE'][-1]['event_time'])-instant(healthy['OTC'][-1]['event_time'])).total_seconds())<=30
+        for length in WINDOWS:
+            parts={m:window_delta(f,length) for m,f in healthy.items()}
+            items=[r for part in parts.values() for r in part['items']]
+            previous=[]
+            for m,frames in healthy.items():
+                cutoff=instant(frames[-1]['event_time'])-timedelta(minutes=length)
+                prior_frames=[f for f in frames if instant(f['event_time'])<=cutoff]
+                previous.extend(window_delta(prior_frames,length)['items'])
+            ready=aligned and all(p['status']=='available' for p in parts.values())
+            windows[str(length)]={'status':'available' if ready else 'partial' if items else 'warming_up',
+                'items':sorted(items,key=lambda r:-r['amount']), 'sectors':sector_summary(items,previous) if aligned else [],
+                'market_windows':{m:{k:v for k,v in p.items() if k!='items'} for m,p in parts.items()},
+                'valid':len(items),'expected':sum(p.get('expected',0) for p in parts.values()),
+                'unknown_sector_amount':sum(r['amount'] for r in items if r['sector']=='未分類'),
+                'cross_market_aligned':aligned}
+        result={'version':VERSION,'date':day,'as_of':now.isoformat(),'source_cutoffs':{m:f[-1]['event_time'] for m,f in healthy.items()},
+                'status':'available' if windows['1']['status']=='available' else 'partial', 'windows':windows,'source_errors':errors,'notice':NOTICE}
+        self._baselines(result)
+        self.latest=result
+        save_json(self.folder/'capital_flow'/day/f'{now:%H%M}.json',result)
+        save_json(self.folder/'capital_flow'/'latest.json',result)
+        return result
+
+    def _baselines(self, result):
+        clock=instant(result['as_of']).strftime('%H%M');days=sorted(p for p in (self.folder/'capital_flow').glob('????-??-??') if p.name<result['date'])[-20:]
+        samples=defaultdict(list)
+        for day in days:
+            path=day/(clock+'.json')
+            if not path.exists():continue
+            previous=json.loads(path.read_text(encoding='utf-8'))
+            for window,data in previous.get('windows',{}).items():
+                if data.get('status')!='available':continue
+                for row in data.get('items',[]):samples[(window,row['ticker'])].append(row['amount'])
+        for window,data in result['windows'].items():
+            for row in data['items']:
+                values=samples[(window,row['ticker'])];base=median(values) if len(values)>=5 else None
+                row['same_time_history']={'sample_count':len(values),'median_amount':base,
+                    'ratio':row['amount']/base if base and base>0 else None,
+                    'percentile':sum(v<=row['amount'] for v in values)/len(values)*100 if len(values)>=5 else None,
+                    'status':'available' if base and base>0 else 'insufficient_evidence'}
+
+    def snapshot(self, day=None, cutoff=None):
+        now=instant(datetime.now().astimezone());day=day or str(now.date())
+        limit=instant(cutoff) if cutoff else now
+        files=sorted((self.folder/'capital_flow'/day).glob('*.json'),reverse=True)
+        for path in files:
+            value=json.loads(path.read_text(encoding='utf-8'))
+            if instant(value['as_of'])<=limit:
+                value['stale']=(now-instant(value['as_of'])).total_seconds()>180
+                return value
+        return {'status':'unavailable','date':day,'windows':{},'notice':NOTICE,'reason':'尚無截止前封存資料'}
