@@ -239,6 +239,8 @@ class StockFlowStream:
                 'queue_depth':self.queue.qsize(),'health':self._health,'notice':NOTICE}
 
     def _archive(self, batch):
+        from flow_storage import check_storage
+        self._health['storage']=check_storage(self.folder)
         grouped={}
         for row in batch:grouped.setdefault(row['event_time'][:13].replace(':',''),[]).append(row)
         for key,rows in grouped.items():

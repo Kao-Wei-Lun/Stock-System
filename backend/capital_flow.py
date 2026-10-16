@@ -96,6 +96,8 @@ class CapitalFlowService:
         self.folder=Path(folder);self.latest={};self._frames={};self._day=None
 
     def ingest(self, snapshots, now, universe=()):
+        from flow_storage import check_storage
+        check_storage(self.folder)
         now=instant(now);day=str(now.date());members={r['ticker']:r for r in universe or []}
         if self._day!=day:self._frames={};self._day=day
         errors=[]

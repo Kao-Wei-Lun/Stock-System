@@ -17,7 +17,7 @@
       <p v-if="errors.stream" class="warning">{{ errors.stream }}</p>
       <p>來源狀態：{{ stream.health?.subscriptions?.ready ? '訂閱已就緒' : '等待或部分訂閱' }} · 排隊 {{ stream.queue_depth ?? 0 }} · 已知遺失 {{ stream.counters?.dropped ?? 0 }} · 封存遺失 {{ stream.counters?.archive_lost ?? 0 }}</p>
       <p v-if="!stream.items?.length">尚無可用串流名單，等待交易時段採樣。</p>
-      <article v-for="r in stream.items || []" :key="r.ticker"><strong>{{ r.ticker }} · {{ r.source_mode || '待確認' }}</strong>
+      <div class="stream-list"><article v-for="r in stream.items || []" :key="r.ticker"><strong>{{ r.ticker }} · {{ r.source_mode || '待確認' }}</strong>
         <p>收取 {{ time(r.received_at) }} · {{ r.unit_evidence ? '成交單位已對帳' : '單位未驗證，不換算成交金額' }}<br>來源均價 {{ number(r.average_price) }}</p>
         <p v-for="n in ['1','5']" :key="n">{{ n }} 分鐘：{{ status(r.windows?.[n]?.status) }}
           <template v-if="!streamOld && r.windows?.[n]?.status === 'available'">
@@ -27,7 +27,8 @@
           </template><template v-else> · {{ streamOld ? '畫面資料過期' : r.windows?.[n]?.reason || '等待完整區間' }}</template>
         </p>
         <p>五檔委託（未成交）：{{ r.books && !r.books.stale && !streamOld ? '不平衡 '+number(r.books.imbalance)+'／價差 '+number(r.books.spread) : '未取得或過期' }}</p>
-      </article>
+      </article></div>
+      <p v-if="stream.health?.archive_error" class="warning">封存失敗：{{ stream.health.archive_error }}。區間暫停判斷，請檢查容量與磁碟狀態。</p>
     </details>
   </section>
 </template>
@@ -65,5 +66,5 @@ onMounted(()=>{load('market');timer=setInterval(()=>{clock.value=Date.now();elap
 onUnmounted(()=>{alive=false;clearInterval(timer);Object.values(pending).forEach(c=>c.abort());});
 </script>
 <style scoped>
-.capital-flow{border:1px solid var(--border-color,#445);border-radius:8px;padding:14px;margin:16px 0}.capital-flow p{line-height:1.7;font-size:13px}label{display:inline-block;margin:0 16px 8px 0}select{margin-left:8px;background:var(--bg-color,#18202b);color:inherit}.table-scroll{overflow:auto}table{width:100%;font-size:12px;white-space:nowrap}td,th{padding:8px;text-align:left;border-bottom:1px solid #445}article{border-top:1px solid #445;padding-top:12px}.warning{color:#e8b45c}summary{cursor:pointer;padding:8px 0}
+.capital-flow{border:1px solid var(--border-color,#445);border-radius:8px;padding:14px;margin:16px 0}.capital-flow p{line-height:1.7;font-size:13px}label{display:inline-block;margin:0 16px 8px 0}select{margin-left:8px;background:var(--bg-color,#18202b);color:inherit}.table-scroll{overflow:auto;max-height:300px}.stream-list{max-height:420px;overflow:auto}table{width:100%;font-size:12px;white-space:nowrap}td,th{padding:8px;text-align:left;border-bottom:1px solid #445}article{border-top:1px solid #445;padding-top:12px}.warning{color:#e8b45c}summary{cursor:pointer;padding:8px 0}
 </style>
