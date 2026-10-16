@@ -4,9 +4,12 @@ import json
 from pathlib import Path
 from market_breadth import stock_candidate,_quote_reason,TZ
 from tw_trading_calendar import calendar
+from collections import defaultdict
+from statistics import median
+from opportunity_research import classify_snapshot, VERSION, RULES
 
 
-def discover(universe,snapshots,now,limit=50):
+def discover(universe,snapshots,now,limit=50,features=None):
     now=now.astimezone(TZ);day=str(now.date())
     result={'version':'snapshot-discovery-v1','date':day,'as_of':now.isoformat(),'status':'unavailable','items':[],
             'valid_sample_count':0,'notice':'全名冊快照中的觀察候選，依來源成交量排序；漲幅1%至7%僅為固定研究篩選，沒有突破確認或勝率保證。未驗證分鐘與多日條件，不產生買賣指令。'}
@@ -32,12 +35,22 @@ def discover(universe,snapshots,now,limit=50):
             candidates[ticker]=quote
     valid=[q for t,q in candidates.items() if t not in duplicates]
     result['valid_sample_count']=len(valid)
-    selected=sorted((q for q in valid if 1<=float(q['change_pct'])<=7),key=lambda q:(-float(q['volume']),q['ticker']))
+    groups=defaultdict(list)
+    for q in valid: groups[members[q['ticker']].get('sector') or '未分類'].append(q)
+    stats={s:{'count':len(qs),'up_pct':100*sum(float(q['change_pct'])>0 for q in qs)/len(qs)} for s,qs in groups.items()}
+    benchmark=median(float(q['change_pct']) for q in valid) if valid else 0
+    labels={q['ticker']:classify_snapshot(q,stats[members[q['ticker']].get('sector') or '未分類'],benchmark,(features or {}).get(q['ticker'])) for q in valid}
+    selected=sorted((q for q in valid if labels[q['ticker']]),key=lambda q:(-len(labels[q['ticker']]),-float(q['volume']),q['ticker']))
+    result.update(research_version=VERSION,research_rules=RULES,cross_market_median_pct=benchmark,
+                  feature_coverage=sum(q['ticker'] in (features or {}) for q in valid),
+                  notice='全市場有效樣本的多型態研究觀察，先依符合型態數、再依來源成交量排序；量單位為來源單位，未視為資金流入。多日相對強弱與盤中抗跌分開，候選不是買賣指令或勝率保證。')
     result.update(status='available' if valid else 'unavailable',eligible_count=len(selected))
     for q in selected[:limit]:
         result['items'].append({'ticker':q['ticker'],'name':q.get('name'),'sector':members[q['ticker']].get('sector') or '未分類',
             'price':q['price'],'change_pct':q['change_pct'],'volume':q['volume'],'quote_timestamp':q['quote_timestamp'],
-            'signal_status':'watch_only','actionable_observation':False,'reason':'當日漲幅介於1%至7%；依來源成交量排序，待多日與分鐘確認'})
+            'signal_status':'watch_only','actionable_observation':False,'research_labels':labels[q['ticker']],
+            'daily_evidence':(features or {}).get(q['ticker']), 'sector_evidence':stats[members[q['ticker']].get('sector') or '未分類'],
+            'reason':'固定規則研究候選，待多日與分鐘確認；未驗證正期望值'})
     return result
 
 

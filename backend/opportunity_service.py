@@ -11,6 +11,7 @@ from opportunity_context import build_intraday_context
 from market_breadth import build_market_breadth
 from portfolio_budget import read_profile
 from tw_trading_calendar import calendar
+from opportunity_research import daily_features, opening_retest
 
 
 class OpportunityService:
@@ -70,17 +71,46 @@ class OpportunityService:
         backfill=getattr(self.fetcher,'backfill_stock_minutes',None)
         if not callable(backfill) or self._history_lock.locked():return 0
         async with self._history_lock:
+            if self.pipeline_mode:
+                await self.prepare_daily_features(now)
             folder=self.log_dir/'minute_backfill'/str(now.date());folder.mkdir(parents=True,exist_ok=True)
-            tickers=list(dict.fromkeys(p['ticker'] for p in load_frozen_plans(self.log_dir,now)))[:20]
+            selected, _ = self._select(now)
+            tickers=list(dict.fromkeys(p['ticker'] for p in selected + load_frozen_plans(self.log_dir,now)))[:20]
             count=0
             for ticker in tickers:
                 path=folder/(ticker+'.json')
-                if path.exists():continue
+                if path.exists():
+                    prior=json.loads(path.read_text(encoding='utf-8'))
+                    if prior.get('status') != 'unavailable' or prior.get('attempts',1) >= 3: continue
                 try:result=await asyncio.wait_for(backfill(ticker,str(now.date()-timedelta(days=14)),str(now.date()-timedelta(days=1))),30)
                 except Exception as exc:result={'ticker':ticker,'status':'unavailable','error_type':type(exc).__name__}
+                result['attempts']=(prior.get('attempts',1)+1) if path.exists() else 1
                 path.write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8');count+=1
                 await asyncio.sleep(.3)
             return count
+
+    async def prepare_daily_features(self, now):
+        path = self.log_dir/'opportunity_features'/f'features_{now.date()}.json'
+        if path.exists(): return
+        prior = calendar.previous_or_same(now.date()-timedelta(days=1))
+        universe = await self.db.list_tw_equity_universe(active_only=True, include_etf=False, markets=['TSE','OTC'])
+        sectors = {r['ticker']:r.get('sector') for r in universe}
+        tickers = list(sectors)+['^TWII','^TWOII']
+        rows_by_ticker = {}
+        for offset in range(0,len(tickers),50):
+            batch=tickers[offset:offset+50]
+            sql=' UNION ALL '.join('(SELECT ticker,date,close,source FROM ohlcv WHERE ticker=%s AND `interval`=\'1d\' AND date<=%s ORDER BY date DESC LIMIT 21)' for _ in batch)
+            rows=await asyncio.wait_for(self.db._fetchall(sql,tuple(v for t in batch for v in (t,prior))),15)
+            for r in rows: rows_by_ticker.setdefault(r['ticker'],[]).append(r)
+        features=daily_features(rows_by_ticker,sectors,prior)
+        save_json(path,{'date':str(now.date()),'source_date':prior,'generated_at':datetime.now(TZ).isoformat(),'features':features})
+
+    def _features(self, now):
+        path=self.log_dir/'opportunity_features'/f'features_{now.date()}.json'
+        if not path.exists(): return {}
+        value=json.loads(path.read_text(encoding='utf-8'))
+        if timestamp(value['generated_at']) > now: return {}  # Historical replay cannot borrow later features.
+        return value['features']
 
     async def collect_market_breadth(self, now=None):
         # Each input has a bounded wait. One failed market must not discard the
@@ -101,7 +131,8 @@ class OpportunityService:
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
         result['source_errors'] = errors
         from market_discovery import discover, save_discovery
-        self._discovery = save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),now or datetime.now(TZ)))
+        as_of=now or datetime.now(TZ)
+        self._discovery = save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of,features=self._features(as_of)))
         return result
 
     async def evaluate(self, now=None):
@@ -147,6 +178,8 @@ class OpportunityService:
                     item = evaluate_intraday_plan(plan, minute, now, dates)
                     item.update(context)
                     item['same_time_volume_ratio'] = context['same_time_volume']['ratio']
+                    if plan.get('created_at'):
+                        item['opening_retest'] = opening_retest(minute, plan['created_at'], now)
                     items.append(item)
                 except Exception as exc:
                     items.append({**plan, 'execution_status': 'data_unavailable', 'status_label': '資料不足',
