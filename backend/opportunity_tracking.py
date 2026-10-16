@@ -1,6 +1,6 @@
 """Deterministic stock watch-plan monitoring. A trigger is never a fill."""
 from collections import Counter
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 import hashlib
 import json
 import math
@@ -154,6 +154,14 @@ def read_opportunity_snapshot(log_dir, report_date):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+def _evidence_json(value):
+    # Database status evidence includes native dates. Preserve their precision
+    # and offset; never invent a timezone or stringify arbitrary invalid values.
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    raise TypeError(f'Unsupported evidence type: {type(value).__name__}')
+
+
 def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_breadth=None, risk_profile=None, discovery=None, pipeline=None, queue=None):
     now = timestamp(now)
     day = now.date().isoformat()
@@ -195,6 +203,6 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_br
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f'opportunities_{day}.json'
     temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+    temp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2, allow_nan=False, default=_evidence_json), encoding='utf-8')
     temp.replace(path)
     return snapshot

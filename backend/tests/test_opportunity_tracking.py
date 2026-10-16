@@ -15,6 +15,22 @@ def plan():
                 strategy_id='stock_trend_pullback')
 
 
+def test_snapshot_preserves_database_status_dates_without_stalling(tmp_path):
+    now = datetime(2026, 10, 16, 9, 25, tzinfo=TZ)
+    evidence = {'status': 'partial', 'dated_eligibility': {
+        'exclusions': [{'ticker': '1234.TW', 'effective_from': now.date()}],
+        'status_sources': [{'fetched_at': now}]}}
+    persist_snapshot(tmp_path, [], now, market_breadth=evidence)
+    saved = read_opportunity_snapshot(tmp_path, str(now.date()))
+    dated = saved['market_breadth']['dated_eligibility']
+    assert saved['as_of'] == now.isoformat()
+    assert dated['exclusions'][0]['effective_from'] == '2026-10-16'
+    assert dated['status_sources'][0]['fetched_at'] == now.isoformat()
+    with pytest.raises(TypeError):
+        persist_snapshot(tmp_path, [], now, market_breadth={'unexpected': object()})
+    assert read_opportunity_snapshot(tmp_path, str(now.date())) == saved
+
+
 @pytest.mark.anyio
 async def test_historical_backfill_is_separate_bounded_and_persistently_deduplicated(tmp_path,monkeypatch):
     from unittest.mock import AsyncMock
