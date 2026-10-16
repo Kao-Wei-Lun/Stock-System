@@ -68,3 +68,18 @@ def test_missing_snapshot_interval_and_future_time_fail_closed(tmp_path):
     assert result['windows']['5']['market_windows']['TSE']['status']=='gap'
     result=service.ingest(snapshots(end+timedelta(minutes=2)),end)
     assert result['source_errors']==['TSE','OTC']
+
+
+def test_daily_review_excludes_future_and_nonstock_sectors(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
+    for minute in range(7):
+        stamp=start+timedelta(minutes=minute)
+        data=snapshots(stamp,100+minute*100)
+        data['TSE']['data'].append({**data['TSE']['data'][0],'ticker':'0050.TW','symbol':'0050','trade_value':1000000})
+        service.ingest(data,stamp)
+    review=service.daily_review('2026-10-16',start+timedelta(minutes=5))
+    assert review['sample_count']==6
+    assert review['as_of']=='2026-10-16T09:05:00+08:00'
+    assert {r['instrument_type'] for r in review['sectors']}=={'stock'}
+    assert len(review['leaders'])==2
+    assert service.daily_review('2026-10-15',start)['status']=='unavailable'

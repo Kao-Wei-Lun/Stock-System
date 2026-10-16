@@ -74,6 +74,8 @@ def attach(context):
     add('官方營收／公告',len(company.get('items',[])),None,company.get('status','unavailable'),'資料月份不等於發布日期；以封存與發布時間限制可知範圍',company.get('checked_at'))
     breadth=intraday.get('market_breadth') or {}
     add('市場廣度',breadth.get('valid_count'),breadth.get('universe_count'),breadth.get('status','unavailable'),'有效報價與應交易名冊分開',breadth.get('data_cutoff'))
+    activity=context.get('capital_activity') or {}
+    add('盤中成交額',activity.get('valid'),activity.get('expected'),activity.get('status','unavailable'),'成交額非淨流入；混合商品來源涵蓋數與普通股摘要分開',activity.get('as_of'))
     market=context.get('market_context') or {}
     add('現貨／宏觀',None,None,'fetched' if market.get('updated_at') else 'unavailable','晚於截止或缺時間的資料不作歷史判斷',market.get('updated_at'))
     context['source_completeness']=sources
@@ -128,4 +130,17 @@ def lines(context):
     summary=(context.get('signal_backtest_summary') or {}).get('independent_events') or {}
     if summary:rows.append(f"- 獨立型態事件 {summary.get('count')} 筆；重複型態觀察 {summary.get('duplicates')} 筆，分組價格驗證另列結構化資料。")
     rows += ['', '- 固定天數價格上漲比例不是成交勝率；缺資料及未成熟訊號不列入成功／失敗分母。','']
+    activity=context.get('capital_activity') or {}
+    rows += ['### 股票產業成交活躍度','',f"- 截止 {activity.get('as_of','未取得')}；封存採樣 {activity.get('sample_count',0)} 次；最近 5 分鐘區間。"]
+    for r in activity.get('sectors',[])[:10]:
+        if r.get('instrument_type')!='stock':continue
+        def number(value):return f'{value:.2f}' if isinstance(value,(int,float)) else '未提供'
+        rows.append(f"- {r['sector']}：成交額 {r['amount']:,.0f} 元，占普通股樣本 {number(r.get('share_pct'))}%；較前一可比區間 {number(r.get('share_change_pp'))} 個百分點；最大單股占比 {number(r.get('top1_pct'))}%。")
+    for r in activity.get('leaders',[])[:15]:
+        change=r.get('observed_price_change_pct')
+        text=f'採樣首見後價格變化 {change:+.2f}%' if isinstance(change,(int,float)) else '後續價格比較未提供'
+        rows.append(f"- {r['ticker']} {r.get('name') or ''}：首次列入成交額前十名 {r['first_seen_at']}；{r['status']}；{text}。")
+    rows += [f"- {activity.get('reason') or activity.get('scope_note','沒有截止前封存，不能推斷當時成交熱度。')}",
+             f"- {activity.get('classification_note','分類生效日期未驗證。')}",
+             '- 成交額不是淨流入，盤中估計無法辨識法人身份；盤後法人資料另列。僅供觀察，不保證獲利。','']
     return rows

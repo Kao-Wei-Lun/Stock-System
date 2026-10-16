@@ -69,3 +69,14 @@ def test_prior_context_is_archived_when_a_report_is_regenerated(monkeypatch,tmp_
     report.build_report(base_url='http://example.invalid',report_date='2026-10-15')
     assert path.read_bytes()!=old
     assert any(p.read_bytes()==old for p in (tmp_path/'report_revisions/2026-10-15').glob('*.json'))
+
+
+def test_stock_activity_report_preserves_unknown_share_and_scope():
+    ctx={'capital_activity':{'as_of':'2026-10-16T13:30:00+08:00','sectors':[
+        {'instrument_type':'stock','sector':'電子','amount':100,'share_pct':60,'share_change_pp':None,'top1_pct':90},
+        {'instrument_type':'etf','sector':'ETF測試','amount':200}],
+        'leaders':[{'ticker':'2330.TW','first_seen_at':'2026-10-16T10:00:00+08:00','status':'末次未在前十名，不能據此判定走弱'}]}}
+    text='\n'.join(e.lines(ctx))
+    assert '未提供 個百分點' in text and 'ETF測試' not in text
+    assert '不能據此判定走弱' in text and '成交額不是淨流入' in text
+    assert not any(word in text for word in ('期貨','模擬','Bot'))

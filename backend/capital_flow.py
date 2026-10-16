@@ -150,7 +150,37 @@ class CapitalFlowService:
         self.latest=result
         save_json(self.folder/'capital_flow'/day/f'{now:%H%M}.json',result)
         save_json(self.folder/'capital_flow'/'latest.json',result)
+        # Compact dated summaries keep report reads bounded; full constituent
+        # observations remain separate evidence, never replaced by a narrative.
+        review={'as_of':result['as_of'],'source_cutoffs':result['source_cutoffs'],'windows':{}}
+        for window,data in windows.items():
+            review['windows'][window]={k:data[k] for k in ('status','valid','expected','cross_market_aligned')}
+            review['windows'][window]['sectors']=[r for r in data['sectors'] if r['instrument_type']=='stock']
+            review['windows'][window]['leaders']=[{k:r.get(k) for k in ('ticker','name','price','price_change_pct','amount','same_time_history','classification_source','classification_effective_date')} for r in data['items'] if r['instrument_type']=='stock'][:10]
+        save_json(self.folder/'flow_daily'/day/f'{now:%H%M}.json',review)
         return result
+
+    def daily_review(self, day, cutoff):
+        limit=instant(cutoff);frames=[]
+        for path in sorted((self.folder/'flow_daily'/day).glob('*.json')):
+            row=json.loads(path.read_text(encoding='utf-8'))
+            if instant(row['as_of'])<=limit and all(instant(t)<=limit for t in row.get('source_cutoffs',{}).values()):frames.append(row)
+        if not frames:return {'status':'unavailable','date':day,'notice':NOTICE,'reason':'沒有截止前的股票成交額封存，不推測資金撤退。'}
+        first={};last=frames[-1];latest=last['windows'].get('5',{})
+        for frame in frames:
+            for row in frame['windows'].get('5',{}).get('leaders',[]):
+                first.setdefault(row['ticker'],{'ticker':row['ticker'],'name':row.get('name'),'first_seen_at':frame['as_of'],'first_price':row.get('price')})
+        latest_leaders={r['ticker']:r for r in latest.get('leaders',[])}
+        for ticker,row in first.items():
+            end=latest_leaders.get(ticker)
+            row['latest_leader']=end is not None
+            row['observed_price_change_pct']=(end['price']/row['first_price']-1)*100 if end and finite(end.get('price'),.000001) and finite(row['first_price'],.000001) else None
+            row['status']='仍在末次前十名' if end else '末次未在前十名，不能據此判定走弱'
+        return {'status':latest.get('status','unavailable'),'date':day,'as_of':last['as_of'],'source_cutoffs':last['source_cutoffs'],
+                'sample_count':len(frames),'valid':latest.get('valid'),'expected':latest.get('expected'),
+                'window_minutes':5,'sectors':latest.get('sectors',[]),'leaders':list(first.values()),'notice':NOTICE,
+                'classification_note':'分類依名冊／代碼與名稱規則；生效日期未驗證。',
+                'scope_note':'涵蓋數為混合商品來源樣本；下列產業與領先股僅普通股。首見是本系統採樣首見，不代表當日最早。'}
 
     def _baselines(self, result):
         clock=instant(result['as_of']).strftime('%H%M');days=sorted(p for p in (self.folder/'capital_flow').glob('????-??-??') if p.name<result['date'])[-20:]

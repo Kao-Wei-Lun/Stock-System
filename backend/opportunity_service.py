@@ -171,7 +171,7 @@ class OpportunityService:
             except Exception as exc:
                 errors.append({'component':'dated_eligibility','error_type':type(exc).__name__})
         if self.capital_flow is not None:
-            self.capital_flow.ingest(dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
+            await asyncio.to_thread(self.capital_flow.ingest,dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors
@@ -238,6 +238,11 @@ class OpportunityService:
             self._health['evaluation'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3),
                 'tracked_stocks': len(cache), 'current_count': sum(i.get('quality') == 'current' for i in items),
                 'status': 'complete' if all(i.get('quality') == 'current' for i in items) else 'partial'}
+            if self.capital_flow:
+                from flow_research import observe
+                observed_now=explicit_now or datetime.now(TZ)
+                await asyncio.to_thread(observe,self.log_dir,items,self.capital_flow.latest,
+                                        self.flow_stream.view(observed_now) if self.flow_stream else {},observed_now)
             snapshot = persist_snapshot(self.log_dir, items, explicit_now or datetime.now(TZ), omitted=sum(q['status']=='queued' for q in queue),
                                         market_breadth=self._breadth, risk_profile=read_profile(self.log_dir), discovery=self._discovery,
                                         pipeline=self._health, queue=queue)

@@ -4153,6 +4153,8 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     codex_context["data_quality"] = {"degraded": data_pool_incomplete, "reasons": data_warning_reasons,
                                      "report_date_coverage": date_coverage}
     codex_context['company_evidence']=_fetch_optional_json(f'{base_url}/api/market/company-evidence?date={report_date}',timeout=15)
+    from urllib.parse import urlencode
+    codex_context['capital_activity']=_fetch_optional_json(f'{base_url}/api/capital-flow/daily?'+urlencode({'report_date':report_date,'cutoff':cutoff}),timeout=15)
     codex_context['company_evidence']['items']=[r for r in codex_context['company_evidence'].get('items',[])
         if r.get('ticker') in {c.get('ticker') for c in codex_context.get('candidates',[])}
         and r.get('available_at') and datetime.fromisoformat(r['available_at'])<=datetime.fromisoformat(cutoff)]

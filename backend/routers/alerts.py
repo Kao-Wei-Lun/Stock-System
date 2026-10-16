@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException, Query
 from datetime import date
 from datetime import datetime
+import asyncio
 from portfolio_budget import StockRiskProfile, TZ, read_profile, save_profile, allocate_stock_budget
 from providers import opportunity_service, capital_flow_service, stock_flow_stream
 
@@ -22,7 +23,14 @@ async def get_capital_flow(report_date: date | None = None, cutoff: datetime | N
         raise HTTPException(400,'截止時間必須帶時區')
     if cutoff and report_date and cutoff.astimezone(TZ).date()!=report_date:
         raise HTTPException(400,'截止時間與報告日期不符')
-    return capital_flow_service.snapshot(str(report_date) if report_date else None,cutoff)
+    return await asyncio.to_thread(capital_flow_service.snapshot,str(report_date) if report_date else None,cutoff)
+
+
+@router.get('/capital-flow/daily')
+async def get_daily_capital_flow(report_date: date, cutoff: datetime):
+    if cutoff.tzinfo is None or cutoff.astimezone(TZ).date()!=report_date:
+        raise HTTPException(400,'截止時間需帶時區且與報告日期一致')
+    return await asyncio.to_thread(capital_flow_service.daily_review,str(report_date),cutoff)
 
 
 @router.get('/capital-flow/stream')

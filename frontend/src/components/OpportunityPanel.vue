@@ -43,6 +43,7 @@
       </details>
       <p>{{ snapshot.watchlist_breadth.notice }}</p>
     </div>
+    <CapitalFlowPanel />
     <PortfolioBudgetPanel :snapshot-as-of="snapshot.as_of" />
     <CalendarMonitorPanel />
     <details v-if="snapshot.market_discovery" aria-label="全市場觀察候選"><summary>全市場觀察候選（{{ snapshot.market_discovery.items?.length || 0 }}）</summary>
@@ -59,6 +60,8 @@
       <p v-if="item.opening_retest">開盤區間回測研究：{{ item.opening_retest.reason }}</p>
       <dl><dt>觸發價</dt><dd>{{ price(item.entry_trigger) }}</dd><dt>追價上限</dt><dd>{{ price(item.max_entry_price) }}</dd><dt>失效價</dt><dd>{{ price(item.stop_price) }}</dd></dl>
       <p>資料：{{ qualityName(item.quality) }} · {{ formatTime(item.last_bar_time) }}</p>
+      <details v-if="item.minute_coverage"><summary>分鐘缺口與修復</summary><p>缺少 {{ item.minute_coverage.missing_minutes }} 分鐘；無成交證據 {{ item.minute_coverage.verified_no_trade_minutes ?? 0 }} 分鐘。</p><p v-for="(gap,i) in item.minute_coverage.ranges || []" :key="i">{{ gap.start }} ～ {{ gap.end }}</p><p v-if="item.repair">修復 {{ item.repair.coverage_status }}；嘗試 {{ item.repair.attempts }} 次；下次 {{ item.repair.next_retry_at || '等待人工檢查' }}</p></details>
+      <p v-if="item.flow_research">成交動向研究：{{ item.flow_research.reason }}；{{ item.flow_research.notice }}</p>
       <p v-if="item.same_time_volume?.status === 'available'">同時段累積量比：{{ price(item.same_time_volume.ratio) }} 倍 · {{ item.same_time_volume.sample_count }} 天完整歷史<br>截至 {{ formatTime(item.same_time_volume.cutoff) }}<br>樣本：{{ item.same_time_volume.sample_dates?.join('、') }}</p>
       <p v-else>同時段累積量比：未提供 · {{ item.same_time_volume?.reason || '舊快照未提供，等待更新' }}</p>
       <details v-if="item.same_time_volume?.excluded_dates?.length"><summary>未採用的歷史日期</summary>
@@ -78,6 +81,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import PortfolioBudgetPanel from './PortfolioBudgetPanel.vue';
 import CalendarMonitorPanel from './CalendarMonitorPanel.vue';
+import CapitalFlowPanel from './CapitalFlowPanel.vue';
 const snapshot = ref({ items: [], events: [] });
 const loading = ref(false);
 const error = ref('');
