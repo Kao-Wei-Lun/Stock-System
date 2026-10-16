@@ -3,6 +3,16 @@ import { afterEach, expect, test, vi } from 'vitest';
 import OpportunityPanel from './OpportunityPanel.vue';
 
 afterEach(() => vi.unstubAllGlobals());
+test('shows pipeline freshness and queued discovery reason', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok:true, json:async () => ({
+    pipeline:{evaluation:{duration_seconds:1.2,current_count:1,tracked_stocks:2}},
+    queue:[{plan_id:'q',ticker:'2330.TW',reason:'同股去重或本輪額度已滿',created_at:'2026-10-16T09:30:00+08:00'}],items:[]
+  })}));
+  const wrapper=mount(OpportunityPanel); await flushPromises();
+  expect(wrapper.text()).toContain('確認耗時 1.2 秒');
+  expect(wrapper.text()).toContain('同股去重或本輪額度已滿');
+  wrapper.unmount();
+});
 test('displays observation limits and persisted event state', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ items: [{ plan_id: 'a', ticker: '2330.TW', status_label: '條件已觸發', entry_trigger: 100, max_entry_price: 101, stop_price: 95, quality: 'gap', reasons: ['缺棒'] }], events: [] }) }));
   const wrapper = mount(OpportunityPanel);

@@ -769,11 +769,16 @@ class FubonSDKManager:
                 kwargs["sort"] = str(sort)
             return candles(**kwargs)
 
-        return await self._call_marketdata_rest(
-            self.get_rest_stock,
-            _fetch_sync,
-            operation="stock intraday candles",
-        )
+        # Share a conservative candle budget with history backfills. Timeout
+        # while waiting for admission does not issue an SDK request.
+        async with self._stock_history_lock:
+            delay = self._stock_history_next_at - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._stock_history_next_at = time.monotonic() + 1.1
+            return await self._call_marketdata_rest(
+                self.get_rest_stock, _fetch_sync, operation="stock intraday candles",
+            )
 
     async def fetch_stock_historical_candles(
         self,

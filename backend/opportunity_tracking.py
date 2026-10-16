@@ -28,7 +28,8 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
               'quality': 'unavailable', 'reasons': [], 'last_bar_time': None,
               'same_time_volume_ratio': None, 'portfolio_risk': None,
               'notice': '價格條件觸發不等於成交；量比需完整同來源歷史，個人持倉未知時不推估風險額度。'}
-    if not plan.get('plan_id') or plan.get('signal_date', '') >= now.date().isoformat():
+    admitted = timestamp(plan['created_at']) if plan.get('created_at') else None
+    if not plan.get('plan_id') or (not admitted and plan.get('signal_date', '') >= now.date().isoformat()):
         result.update(execution_status='not_eligible', reasons=['只追蹤先前已凍結的一般股票計畫'])
         return result
     trigger, maximum, stop = (float(plan[k]) for k in ('entry_trigger', 'max_entry_price', 'stop_price'))
@@ -37,14 +38,15 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
     parsed = []
     try:
         rows = normalized([r for r in rows if timestamp(r.get('time') or r.get('date')) + timedelta(minutes=1) <= now
-                           and timestamp(r.get('time') or r.get('date')).date().isoformat() > plan['signal_date']])
+                           and (timestamp(r.get('time') or r.get('date')) >= admitted if admitted else
+                                timestamp(r.get('time') or r.get('date')).date().isoformat() > plan['signal_date'])])
     except (ValueError, KeyError, TypeError):
         result.update(execution_status='data_unavailable', reasons=['分鐘資料重複衝突或格式無效'], actionable_observation=False)
         return result
     previous = None
     for row in rows:
         dt = timestamp(row.get('time') or row.get('date'))
-        if dt.date().isoformat() <= plan['signal_date'] or dt + timedelta(minutes=1) > now:
+        if (not admitted and dt.date().isoformat() <= plan['signal_date']) or dt + timedelta(minutes=1) > now:
             continue  # Never inspect unfinished candles or signal-day prices.
         if not time(9) <= dt.time().replace(tzinfo=None) <= time(13, 30):
             continue
@@ -79,7 +81,8 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
         if previous is None or previous.date() != dt.date():
             if previous and previous.time().replace(tzinfo=None) < time(13, 29):
                 gaps = True
-            if dt.time().replace(tzinfo=None) != time(9):
+            expected_first = (admitted.replace(second=0, microsecond=0) + (timedelta(minutes=1) if admitted.second or admitted.microsecond else timedelta())) if admitted else datetime.combine(dt.date(), time(9), TZ)
+            if dt != expected_first:
                 gaps = True
             earlier = {d for d in dates if d < day}
             observed = {b[0].date().isoformat() for b in parsed if b[0] < dt}
@@ -126,7 +129,7 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
     result['status_label'] = LABELS[result['execution_status']]
     if result['quality'] != 'current':
         result['reasons'].append('分鐘資料缺漏或過期；既有事件只供追蹤，不是目前可執行訊號')
-    result['actionable_observation'] = state == 'triggered' and result['quality'] == 'current'
+    result['actionable_observation'] = state == 'triggered' and result['quality'] == 'current' and not plan.get('research_only')
     return result
 
 
@@ -151,7 +154,7 @@ def read_opportunity_snapshot(log_dir, report_date):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_breadth=None, risk_profile=None, discovery=None):
+def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_breadth=None, risk_profile=None, discovery=None, pipeline=None, queue=None):
     now = timestamp(now)
     day = now.date().isoformat()
     previous = previous if previous is not None else read_opportunity_snapshot(log_dir, day)
@@ -183,6 +186,7 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_br
                 'market_breadth': market_breadth or {'status': 'unavailable', 'notice': '尚無市場廣度資料，不以缺資料推定平盤。'},
                 'portfolio_budget': budget,
                 'market_discovery': discovery,
+                'pipeline': pipeline or {}, 'queue': queue or [],
                 'notice': '觀察條件不是成交或獲利保證；未連接真實下單。' if items else '尚無盤後凍結計畫；下一次報告產生合格計畫後才開始追蹤。'}
     folder = Path(log_dir) / 'opportunities'
     folder.mkdir(parents=True, exist_ok=True)

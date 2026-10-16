@@ -1,12 +1,17 @@
 <template>
   <section class="opportunities" aria-label="盤中機會追蹤">
     <div class="head"><strong>盤中機會追蹤</strong><button @click="load" :disabled="loading">重新整理</button></div>
-    <p>沿用盤後凍結計畫；價格觸發不是成交或獲利保證。</p>
+    <p>追蹤盤後計畫與當日新增觀察；價格觸發不是成交或獲利保證。新研究候選僅供觀察。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="snapshot.market_session && snapshot.market_session.status !== 'open'" role="status">{{ snapshot.notice }}</p>
     <p v-else-if="!error && !snapshot.items?.length">{{ snapshot.notice || '尚無可追蹤計畫，等待盤後產生條件完整的股票名單。' }}</p>
     <p v-if="snapshot.as_of">更新：{{ formatTime(snapshot.as_of) }}<span v-if="stale"> · 追蹤快照已超過 3 分鐘，請勿當成即時訊號</span></p>
     <p v-if="snapshot.omitted_plans">另有 {{ snapshot.omitted_plans }} 個計畫超過本輪追蹤上限。</p>
+    <details v-if="snapshot.pipeline?.evaluation"><summary>掃描時效與候選佇列</summary>
+      <p>確認耗時 {{ snapshot.pipeline.evaluation.duration_seconds }} 秒；有效 {{ snapshot.pipeline.evaluation.current_count }}／{{ snapshot.pipeline.evaluation.tracked_stocks }} 檔。</p>
+      <p>全市場更新：{{ formatTime(snapshot.pipeline.market?.as_of) }}；分鐘採集：{{ formatTime(snapshot.pipeline.minutes?.completed_at) }}；採集失敗 {{ snapshot.pipeline.minutes?.failures?.length ?? '未知' }} 檔。</p>
+      <p v-for="row in snapshot.queue || []" :key="row.plan_id">{{ row.ticker }}：{{ row.reason }}<span v-if="row.created_at"> · 首次建立 {{ formatTime(row.created_at) }}</span></p>
+    </details>
     <div aria-label="股票市場與產業廣度" class="market-breadth">
       <strong>股票市場與產業廣度</strong>
       <template v-if="snapshot.market_breadth?.markets?.length">
@@ -48,6 +53,7 @@
     <article v-for="item in snapshot.items || []" :key="item.plan_id">
       <div class="head"><strong>{{ item.ticker }}</strong><span>{{ item.status_label || item.execution_status }}</span></div>
       <p>{{ strategyName(item.strategy_id) }} · {{ item.signal_date }} 的計畫</p>
+      <p v-if="item.created_at">當日候選建立：{{ formatTime(item.created_at) }}；只確認建立後的完成棒。{{ item.research_only ? '新規則尚在研究，不列為可執行訊號。' : '' }}</p>
       <dl><dt>觸發價</dt><dd>{{ price(item.entry_trigger) }}</dd><dt>追價上限</dt><dd>{{ price(item.max_entry_price) }}</dd><dt>失效價</dt><dd>{{ price(item.stop_price) }}</dd></dl>
       <p>資料：{{ qualityName(item.quality) }} · {{ formatTime(item.last_bar_time) }}</p>
       <p v-if="item.same_time_volume?.status === 'available'">同時段累積量比：{{ price(item.same_time_volume.ratio) }} 倍 · {{ item.same_time_volume.sample_count }} 天完整歷史<br>截至 {{ formatTime(item.same_time_volume.cutoff) }}<br>樣本：{{ item.same_time_volume.sample_dates?.join('、') }}</p>
@@ -80,7 +86,7 @@ const breadthStatus = value => ({ available: '名冊樣本資料可用', partial
 const percent = value => value == null ? '未提供' : `${Number(value).toFixed(2)}%`;
 const price = value => value == null ? '—' : Number(value).toFixed(2);
 const formatTime = value => value ? new Date(value).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) : '未取得';
-const strategyName = value => ({ stock_compression_breakout: '收斂突破', stock_trend_pullback: '趨勢拉回再轉強' }[value] || '研究計畫');
+const strategyName = value => ({ stock_compression_breakout: '收斂突破', stock_trend_pullback: '趨勢拉回再轉強', snapshot_followthrough: '盤中強勢延續觀察' }[value] || '研究計畫');
 const qualityName = value => ({ current: '已更新', gap: '缺棒，停止判定', stale: '資料過期', unavailable: '未取得', revised: '歷史資料異動，停止判定' }[value] || '未驗證');
 async function load() {
   if (loading.value) return;

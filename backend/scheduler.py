@@ -91,6 +91,8 @@ class SchedulerDependencies:
     evaluate_opportunities: Any = None
     refresh_stock_calendar: Any = None
     backfill_stock_minutes: Any = None
+    refresh_opportunity_market: Any = None
+    collect_opportunity_minutes: Any = None
     sync_security_status: Any = None
 
 
@@ -1324,6 +1326,13 @@ class BackgroundScheduler:
                     logger=self._log,
                 ),
             )
+
+        for name, callback, delay in (
+            ('opportunity-market', self._deps.refresh_opportunity_market, 15),
+            ('opportunity-minutes', self._deps.collect_opportunity_minutes, 25),
+        ):
+            if callback is not None:
+                self._create_task(name, alert_evaluator_loop(callback, poll_interval_seconds=60, startup_delay_seconds=delay, logger=self._log))
 
         if self._deps.refresh_stock_calendar is not None:
             self._create_task('stock-calendar-maintenance', alert_evaluator_loop(

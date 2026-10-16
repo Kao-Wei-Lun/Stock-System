@@ -40,7 +40,7 @@ fubon_quote_provider = FubonQuoteProvider(fubon_manager)
 fubon_futopt_provider = FubonFutoptProvider(fubon_manager)
 fubon_market_snapshot_provider = FubonMarketSnapshotProvider(fubon_manager, db=db)
 opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log',
-                                         snapshot_provider=fubon_market_snapshot_provider)
+                                           snapshot_provider=fubon_market_snapshot_provider, pipeline_mode=True)
 
 
 async def _resolve_realtime_futopt_contract(ticker: str) -> dict | None:

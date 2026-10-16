@@ -3,6 +3,8 @@ import asyncio
 import json
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from time import monotonic
+from opportunity_queue import admit, select_plans, save_json
 
 from opportunity_tracking import TZ, timestamp, evaluate_intraday_plan, load_frozen_plans, persist_snapshot, read_opportunity_snapshot
 from opportunity_context import build_intraday_context
@@ -12,12 +14,55 @@ from tw_trading_calendar import calendar
 
 
 class OpportunityService:
-    def __init__(self, db, fetcher, log_dir, *, snapshot_provider=None):
+    def __init__(self, db, fetcher, log_dir, *, snapshot_provider=None, pipeline_mode=False):
         self.db, self.fetcher, self.log_dir = db, fetcher, Path(log_dir)
         self.snapshot_provider = snapshot_provider
         self.lock = asyncio.Lock()
         self._history_lock = asyncio.Lock()
         self._discovery = None
+        self.pipeline_mode = pipeline_mode
+        self._breadth = None
+        self._collection_lock = asyncio.Lock()
+        self._market_lock = asyncio.Lock()
+        self._health = {}
+
+    def _open(self, now):
+        return calendar.session(now.date())['status'] == 'open' and time(9) <= now.time().replace(tzinfo=None) <= time(13, 35)
+
+    def _select(self, now):
+        plans = load_frozen_plans(self.log_dir, now)
+        candidates = admit(self.log_dir, self._discovery, now) if self.pipeline_mode else []
+        return select_plans(plans, candidates, self.snapshot(str(now.date())).get('items', []), now, calendar.sessions_after)
+
+    async def refresh_market(self, now=None):
+        now = now or datetime.now(TZ)
+        if not self._open(now) or self._market_lock.locked(): return 0
+        async with self._market_lock:
+            started = monotonic()
+            self._breadth = await self.collect_market_breadth(now)
+            admit(self.log_dir, self._discovery, now)
+            self._health['market'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3), 'status': self._breadth['status']}
+            return 0
+
+    async def collect_minutes(self, now=None):
+        now = now or datetime.now(TZ)
+        if not self._open(now) or self._collection_lock.locked(): return 0
+        async with self._collection_lock:
+            started = monotonic()
+            plans, _ = self._select(now)
+            failures = []
+            # One request at a time, maximum 20 per cycle. This complements the
+            # provider's shared quota limiter; evaluation never awaits downloads.
+            for p in plans:
+                try:
+                    count = await asyncio.wait_for(self.fetcher.fetch_and_store(p['ticker'], period='5d', interval='1m', include_info=False), 8)
+                    if count == 0: failures.append({'ticker': p['ticker'], 'reason': 'empty_response'})
+                except Exception as exc:
+                    failures.append({'ticker': p['ticker'], 'reason': type(exc).__name__})
+                await asyncio.sleep(.3)
+            self._health['minutes'] = {'as_of': now.isoformat(), 'completed_at': datetime.now(TZ).isoformat(),
+                'duration_seconds': round(monotonic()-started, 3), 'requested': len(plans), 'failures': failures}
+            return 0
 
     async def backfill_plan_history(self, now=None):
         """Separate scheduled work: historical downloads never delay live evaluation."""
@@ -67,7 +112,10 @@ class OpportunityService:
         if self.lock.locked():
             return 0
         async with self.lock:
-            plans = load_frozen_plans(self.log_dir, now)
+            started = monotonic()
+            if not self.pipeline_mode:
+                await self.refresh_market(now)
+            plans, queue = self._select(now)
             active_ids = {i.get('plan_id') for i in self.snapshot(now.date().isoformat()).get('items', [])
                           if i.get('execution_status') == 'triggered'}
             plans.sort(key=lambda p: p['plan_id'] not in active_ids)
@@ -78,14 +126,15 @@ class OpportunityService:
                     if ticker not in cache:
                         # Existing hybrid provider prefers the configured Taiwan
                         # feed. No external notification or order is dispatched.
-                        try:
-                            await asyncio.wait_for(self.fetcher.fetch_and_store(ticker, period='5d', interval='1m', include_info=False), timeout=8)
-                        except Exception:
-                            pass  # Stored bars are still evaluated with freshness checks.
+                        if not self.pipeline_mode:
+                            try:
+                                await asyncio.wait_for(self.fetcher.fetch_and_store(ticker, period='5d', interval='1m', include_info=False), timeout=8)
+                            except Exception:
+                                pass  # Stored bars are still evaluated with freshness checks.
                         start = min((now.date() - timedelta(days=30)).isoformat(),
                                     min(p['signal_date'] for p in plans[:20] if p['ticker'] == ticker))
-                        minute = await self.db.get_ohlcv_range(ticker, start, now.isoformat(), interval='1m')
-                        daily = await self.db.get_ohlcv_range(ticker, start, now.date().isoformat(), interval='1d')
+                        minute = await asyncio.wait_for(self.db.get_ohlcv_range(ticker, start, now.isoformat(), interval='1m'), 3)
+                        daily = await asyncio.wait_for(self.db.get_ohlcv_range(ticker, start, now.date().isoformat(), interval='1d'), 3)
                         row_days = {timestamp(r.get('time') or r['date']).date().isoformat() for r in minute + daily}
                         open_days = {d for d in row_days if calendar.session(d)['status'] == 'open'}
                         minute = [r for r in minute if timestamp(r.get('time') or r['date']).date().isoformat() in open_days]
@@ -103,9 +152,12 @@ class OpportunityService:
                     items.append({**plan, 'execution_status': 'data_unavailable', 'status_label': '資料不足',
                                   'quality': 'unavailable', 'reasons': [f'資料讀取失敗：{type(exc).__name__}'],
                                   'events': [], 'watchlist_only': True, 'actionable_observation': False})
-            breadth = await self.collect_market_breadth(explicit_now)
-            snapshot = persist_snapshot(self.log_dir, items, explicit_now or datetime.now(TZ), omitted=max(0, len(plans) - 20),
-                                        market_breadth=breadth, risk_profile=read_profile(self.log_dir), discovery=self._discovery)
+            self._health['evaluation'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3),
+                'tracked_stocks': len(cache), 'current_count': sum(i.get('quality') == 'current' for i in items),
+                'status': 'complete' if all(i.get('quality') == 'current' for i in items) else 'partial'}
+            snapshot = persist_snapshot(self.log_dir, items, explicit_now or datetime.now(TZ), omitted=sum(q['status']=='queued' for q in queue),
+                                        market_breadth=self._breadth, risk_profile=read_profile(self.log_dir), discovery=self._discovery,
+                                        pipeline=self._health, queue=queue)
             return snapshot['new_events']
 
     def snapshot(self, day=None):
