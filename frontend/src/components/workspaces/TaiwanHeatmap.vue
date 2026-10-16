@@ -81,7 +81,8 @@ function formatPrice(price) {
 }
 
 function formatChange(changePct) {
-  const pct = Number.parseFloat(changePct) || 0;
+  const pct = Number.parseFloat(changePct);
+  if(!Number.isFinite(pct))return '漲跌未提供';
   return `${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`;
 }
 
@@ -110,7 +111,7 @@ const chartOption = computed(() => {
     const sector = item.sector || "未分類";
     const tradeValue = Number(item.trade_value || 0);
     const sizeValue = tradeValue > 0 ? tradeValue : 1;
-    const change = Number(item.change_pct || 0);
+    const change = item.change_pct == null ? null : Number(item.change_pct);
     const symbolName = item.name || item.ticker || "未命名";
 
     if (!sectorGroups[sector]) {
@@ -271,7 +272,8 @@ async function fetchHeatmapData() {
       if(!response.ok) throw Error('flow unavailable');
       const result=await response.json(),part=result.windows?.[windowMinutes.value];
       if(!part?.items?.length) throw Error('區間樣本尚未齊全');
-      data=part.items.map(row=>({...row,trade_value:row.amount}));
+      data=part.items.map(row=>({...row,trade_value:row.amount,change_pct:row.price_change_pct}));
+      if(signal.aborted)return;
       cutoff.value=`${result.as_of} ${result.stale ? '資料過期' : part.status==='available' ? '' : '部分可用'}`;
     } else {
     const [tseRes, otcRes] = await Promise.all([
@@ -281,11 +283,13 @@ async function fetchHeatmapData() {
     if(!tseRes.ok || !otcRes.ok) throw Error('market source unavailable');
     if (tseRes.ok) {
       const tseData = await tseRes.json();
+      if(signal.aborted)return;
       data = data.concat(tseData.data || []);
       cutoff.value=`${tseData.date || ''} ${tseData.time || ''}`;
     }
     if (otcRes.ok) {
       const otcData = await otcRes.json();
+      if(signal.aborted)return;
       data = data.concat(otcData.data || []);
     }
     }
@@ -308,7 +312,7 @@ async function fetchHeatmapData() {
 
     if(!signal.aborted) marketData.value = data;
   } catch (err) {
-    if(err.name!=='AbortError') error.value = "成交額資料尚未齊全或來源不可用；不能判斷資金動向。";
+    if(controller===requestController && err.name!=='AbortError') error.value = "成交額資料尚未齊全或來源不可用；不能判斷資金動向。";
   } finally {
     clearTimeout(timeout);
     if(controller===requestController) loading.value = false;

@@ -9,6 +9,7 @@
       {{ status(interval.status) }} · 有效 {{ interval.valid ?? '未知' }}／混合商品樣本 {{ interval.expected ?? '未知' }} 檔
       <strong v-if="market.stale || marketOld"> · 歷史快照，請勿當成即時資訊</strong></p>
     <p v-if="!interval.cross_market_aligned">兩市場時間尚未對齊，暫停跨市場產業比較。</p>
+    <p v-for="(r,m) in interval.market_windows || {}" :key="m">{{ m==='TSE'?'上市':'上櫃' }}實際區間 {{ time(r.start) }} → {{ time(r.end) }}（{{ r.actual_seconds ?? '未知' }} 秒）</p>
     <p>未分類產業成交額 {{ money(interval.unknown_sector_amount) }}；分類生效日期尚未驗證。</p>
     <div class="table-scroll"><table v-if="sectors.length"><thead><tr><th>產業</th><th>區間成交額</th><th>占比／變化</th><th>上漲成員</th><th>最大單股／前三大</th></tr></thead>
       <tbody><tr v-for="s in sectors" :key="s.instrument_type+s.sector"><td>{{ s.sector }}</td><td>{{ money(s.amount) }}</td><td>{{ pct(s.share_pct) }}／{{ number(s.share_change_pp) }} 百分點</td><td>{{ s.rising_members }}／{{ s.members }}</td><td>{{ pct(s.top1_pct) }}／{{ pct(s.top3_pct) }}</td></tr></tbody></table></div>

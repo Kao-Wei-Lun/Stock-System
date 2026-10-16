@@ -187,13 +187,25 @@ class CapitalFlowService:
     def _baselines(self, result):
         clock=instant(result['as_of']).strftime('%H%M');days=sorted(p for p in (self.folder/'capital_flow').glob('????-??-??') if p.name<result['date'])[-20:]
         samples=defaultdict(list)
+        current={window:{r['ticker']:r for r in data['items']} for window,data in result['windows'].items()}
         for day in days:
             path=day/(clock+'.json')
             if not path.exists():continue
             previous=json.loads(path.read_text(encoding='utf-8'))
             for window,data in previous.get('windows',{}).items():
-                if data.get('status')!='available':continue
-                for row in data.get('items',[]):samples[(window,row['ticker'])].append(row['amount'])
+                # Partial market coverage must not discard valid individual
+                # stocks forever (some unrelated instruments can be in trial).
+                if data.get('status') not in ('available','partial'):continue
+                for row in data.get('items',[]):
+                    today=current.get(window,{}).get(row['ticker'])
+                    if not today or (today['instrument_type'],today['sector'])!=(row['instrument_type'],row['sector']):continue
+                    old_window=data.get('market_windows',{}).get(row.get('market'),{})
+                    new_window=result['windows'][window].get('market_windows',{}).get(row.get('market'),{})
+                    if not old_window.get('actual_seconds') or not new_window.get('actual_seconds'):continue
+                    if abs(old_window['actual_seconds']-new_window['actual_seconds'])>5:continue
+                    old_clock=instant(old_window['end']);new_clock=instant(new_window['end'])
+                    if abs((old_clock-new_clock.replace(year=old_clock.year,month=old_clock.month,day=old_clock.day)).total_seconds())>30:continue
+                    samples[(window,row['ticker'])].append(row['amount'])
         for window,data in result['windows'].items():
             for row in data['items']:
                 values=samples[(window,row['ticker'])];base=median(values) if len(values)>=5 else None

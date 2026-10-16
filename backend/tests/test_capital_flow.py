@@ -83,3 +83,19 @@ def test_daily_review_excludes_future_and_nonstock_sectors(tmp_path):
     assert {r['instrument_type'] for r in review['sectors']}=={'stock'}
     assert len(review['leaders'])==2
     assert service.daily_review('2026-10-15',start)['status']=='unavailable'
+
+
+def test_valid_stock_history_survives_unrelated_trial_but_rejects_different_duration(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,5,9,tzinfo=TZ)
+    for day in range(6):
+        stamp=start+timedelta(days=day)
+        for seconds in (0,60):
+            at=stamp+timedelta(seconds=seconds);data=snapshots(at,100+seconds)
+            data['TSE']['data'].append({**data['TSE']['data'][0],'ticker':'1234.TW','symbol':'1234','is_trial':True})
+            result=service.ingest(data,at)
+    history=result['windows']['1']['items'][0]['same_time_history']
+    assert history['sample_count']==5 and history['ratio']==1
+    at=start+timedelta(days=6)
+    service.ingest(snapshots(at),at)
+    result=service.ingest(snapshots(at+timedelta(seconds=75),300),at+timedelta(seconds=75))
+    assert result['windows']['1']['items'][0]['same_time_history']['sample_count']==0
