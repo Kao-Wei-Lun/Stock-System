@@ -1103,6 +1103,7 @@ class BackgroundScheduler:
         active_count = sum(1 for task in self._tasks if not task.done())
         return {
             "running": active_count > 0,
+            "business_failed_count": sum(bool(v.get('consecutive_failures')) for v in self._job_runs.values()),
             "task_count": len(self._tasks),
             "active_count": active_count,
             "failed_count": failed_count,
@@ -1130,8 +1131,24 @@ class BackgroundScheduler:
             "last_success_at": finished_at if success else previous.get("last_success_at"),
             "last_failure_at": finished_at if not success else previous.get("last_failure_at"),
             "last_error": None if success else str(error or "unknown error")[:500],
+            "consecutive_failures": 0 if success else previous.get('consecutive_failures',0)+1,
             "details": details or {},
         }
+
+    def _job_callback(self, name, callback):
+        async def run():
+            started = time.monotonic()
+            self._job_runs.setdefault(name,{})['last_attempt_at'] = datetime.now().astimezone().isoformat()
+            try:
+                result = await callback()
+            except Exception as exc:
+                self.record_job_result(name,success=False,duration_seconds=time.monotonic()-started,error=type(exc).__name__)
+                raise
+            owner = getattr(callback,'__self__',None)
+            details = dict(getattr(owner,'_health',{}))
+            self.record_job_result(name,success=True,duration_seconds=time.monotonic()-started,details=details)
+            return result
+        return run
 
     def start(self) -> None:
         if self._tasks:
@@ -1322,7 +1339,7 @@ class BackgroundScheduler:
             self._create_task(
                 "opportunity-tracker",
                 alert_evaluator_loop(
-                    evaluate_active_alerts=self._deps.evaluate_opportunities,
+                    evaluate_active_alerts=self._job_callback('opportunity-tracker',self._deps.evaluate_opportunities),
                     poll_interval_seconds=60,
                     startup_delay_seconds=30,
                     logger=self._log,
@@ -1334,7 +1351,7 @@ class BackgroundScheduler:
             ('opportunity-minutes', self._deps.collect_opportunity_minutes, 25),
         ):
             if callback is not None:
-                self._create_task(name, alert_evaluator_loop(callback, poll_interval_seconds=60, startup_delay_seconds=delay, logger=self._log))
+                self._create_task(name, alert_evaluator_loop(self._job_callback(name,callback), poll_interval_seconds=60, startup_delay_seconds=delay, logger=self._log))
         if self._deps.refresh_company_evidence is not None:
             self._create_task('company-evidence', alert_evaluator_loop(self._deps.refresh_company_evidence, poll_interval_seconds=1800, startup_delay_seconds=20, logger=self._log))
         if self._deps.repair_report_data is not None:

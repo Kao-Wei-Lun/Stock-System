@@ -21,7 +21,7 @@ def timestamp(value):
     return dt.replace(tzinfo=TZ) if dt.tzinfo is None else dt.astimezone(TZ)
 
 
-def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
+def evaluate_intraday_plan(plan, rows, now, trading_dates=(), no_trade=()):
     now = timestamp(now)
     result = {**plan, 'tracking_version': VERSION, 'watchlist_only': True,
               'execution_status': 'pending_trigger', 'events': [], 'as_of': now.isoformat(),
@@ -82,14 +82,15 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
             if previous and previous.time().replace(tzinfo=None) < time(13, 29):
                 gaps = True
             expected_first = (admitted.replace(second=0, microsecond=0) + (timedelta(minutes=1) if admitted.second or admitted.microsecond else timedelta())) if admitted else datetime.combine(dt.date(), time(9), TZ)
-            if dt != expected_first:
+            from minute_quality import missing_between
+            if dt != expected_first and missing_between(expected_first, dt, no_trade, now):
                 gaps = True
             earlier = {d for d in dates if d < day}
             observed = {b[0].date().isoformat() for b in parsed if b[0] < dt}
             if earlier - observed:
                 gaps = True
         elif dt - previous != timedelta(minutes=1):
-            if not (time(13,24)<=previous.time().replace(tzinfo=None)<time(13,30) and dt.time().replace(tzinfo=None)==time(13,30)):
+            if missing_between(previous+timedelta(minutes=1), dt, no_trade, now):
                 gaps = True
         previous = dt
         result['last_bar_time'] = dt.isoformat()
@@ -130,6 +131,8 @@ def evaluate_intraday_plan(plan, rows, now, trading_dates=()):
     if result['quality'] != 'current':
         result['reasons'].append('分鐘資料缺漏或過期；既有事件只供追蹤，不是目前可執行訊號')
     result['actionable_observation'] = state == 'triggered' and result['quality'] == 'current' and not plan.get('research_only')
+    from minute_quality import describe_gaps
+    result['minute_coverage'] = describe_gaps(rows, plan, now, dates, no_trade)
     return result
 
 
@@ -192,8 +195,16 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_br
     # Remember terminal states even after a plan leaves the limited work queue.
     # Otherwise the next round (or restart) would resurrect a rejected setup.
     plan_states = dict(previous.get('plan_states') or {})
+    observations = dict(previous.get('plan_observations') or {})
     for item in previous.get('items', []) + items:
         plan_states[item['plan_id']] = item.get('execution_status')
+    for item in items:
+        prior = observations.get(item['plan_id'], {})
+        blocked = item.get('quality') != 'current'
+        observations[item['plan_id']] = {'plan_id':item['plan_id'], 'ticker':item['ticker'],
+            'execution_status':item.get('execution_status'), 'quality':item.get('quality'),
+            'last_evaluated_at':now.isoformat(), 'blocked_since':(prior.get('blocked_since') or now.isoformat()) if blocked else None,
+            'minute_coverage':item.get('minute_coverage'), 'repair':item.get('repair')}
     snapshot = {'version': VERSION, 'status': 'available' if items else 'awaiting_plans', 'date': day, 'as_of': now.isoformat(),
                 'items': items, 'events': list(events.values()), 'counts': dict(Counter(i['execution_status'] for i in items)),
                 'omitted_plans': omitted, 'new_events': new, 'watchlist_only': True,
@@ -204,6 +215,7 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_br
                 'pipeline': pipeline or {}, 'queue': queue or [],
                 'research_observation_count': len(research_signals['signals']),
                 'plan_states': plan_states,
+                'plan_observations': observations,
                 'notice': '觀察條件不是成交或獲利保證；未連接真實下單。' if items else '尚無盤後凍結計畫；下一次報告產生合格計畫後才開始追蹤。'}
     folder = Path(log_dir) / 'opportunities'
     folder.mkdir(parents=True, exist_ok=True)

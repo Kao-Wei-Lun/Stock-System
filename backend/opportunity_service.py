@@ -36,7 +36,7 @@ class OpportunityService:
         candidates = admit(self.log_dir, self._discovery, now) if self.pipeline_mode else []
         snapshot = self.snapshot(str(now.date()))
         states = [{'plan_id': key, 'execution_status': value} for key, value in (snapshot.get('plan_states') or {}).items()]
-        return select_plans(plans, candidates, states + snapshot.get('items', []), now, calendar.sessions_after)
+        return select_plans(plans, candidates, states + snapshot.get('items', []) + list((snapshot.get('plan_observations') or {}).values()), now, calendar.sessions_after, discovery=self._discovery)
 
     async def refresh_market(self, now=None):
         now = now or datetime.now(TZ)
@@ -78,16 +78,20 @@ class OpportunityService:
                 await self.prepare_daily_features(now)
             folder=self.log_dir/'minute_backfill'/str(now.date());folder.mkdir(parents=True,exist_ok=True)
             selected, _ = self._select(now)
-            tickers=list(dict.fromkeys(p['ticker'] for p in selected + load_frozen_plans(self.log_dir,now)))[:20]
+            observations=list((self.snapshot(str(now.date())).get('plan_observations') or {}).values())
+            damaged=[p for p in observations if (p.get('minute_coverage') or {}).get('missing_minutes',0)>0]
+            tickers=list(dict.fromkeys(p['ticker'] for p in damaged + selected + load_frozen_plans(self.log_dir,now)))[:20]
             count=0
             for ticker in tickers:
                 path=folder/(ticker+'.json')
                 if path.exists():
                     prior=json.loads(path.read_text(encoding='utf-8'))
-                    if prior.get('status') != 'unavailable' or prior.get('attempts',1) >= 3: continue
-                try:result=await asyncio.wait_for(backfill(ticker,str(now.date()-timedelta(days=14)),str(now.date()-timedelta(days=1))),30)
+                    if (prior.get('status') != 'unavailable' and ticker not in {p['ticker'] for p in damaged}) or prior.get('attempts',1) >= 3: continue
+                try:result=await asyncio.wait_for(backfill(ticker,str(now.date()-timedelta(days=14)),str(now.date() if ticker in {p['ticker'] for p in damaged} else now.date()-timedelta(days=1))),30)
                 except Exception as exc:result={'ticker':ticker,'status':'unavailable','error_type':type(exc).__name__}
                 result['attempts']=(prior.get('attempts',1)+1) if path.exists() else 1
+                result.update(last_attempt_at=now.isoformat(), next_retry_at=(now+timedelta(minutes=30)).isoformat() if result['attempts']<3 else None,
+                              coverage_status='pending_recheck', notice='取得資料不等於缺口已解決，下一輪確認重新檢查')
                 path.write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8');count+=1
                 await asyncio.sleep(.3)
             return count
@@ -210,6 +214,10 @@ class OpportunityService:
                     # sources miss an entire trading day. Holidays add no age.
                     dates = calendar.sessions_after(plan['signal_date'], now.date())
                     item = evaluate_intraday_plan(plan, minute, now, dates)
+                    repair_path=self.log_dir/'minute_backfill'/str(now.date())/(ticker+'.json')
+                    if repair_path.exists():
+                        item['repair']=json.loads(repair_path.read_text(encoding='utf-8'))
+                        item['repair']['coverage_status']='resolved' if item.get('minute_coverage',{}).get('missing_minutes')==0 else 'unresolved'
                     item.update(context)
                     item['same_time_volume_ratio'] = context['same_time_volume']['ratio']
                     if plan.get('created_at'):
