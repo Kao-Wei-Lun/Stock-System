@@ -44,6 +44,7 @@ class StockFlowStream:
         self.run_id=uuid4().hex;self.pending=[];self.latest={};self._health={}
         self._held={};self._last_unit_attempt={};self._drop_generation=0;self._last_flush=0;self._last_publish=0
         self._candidate_tickers=[]
+        self._audit_date=None
 
     def set_candidates(self, items):
         self._candidate_tickers=list(dict.fromkeys(r['ticker'] for r in items if r.get('ticker','').endswith(('.TW','.TWO')) and instrument(r)=='stock'))[:20]
@@ -78,6 +79,13 @@ class StockFlowStream:
                             proof['available_at']=now.isoformat();state['unit']=proof
                 except Exception as exc:self._health['unit_error']=type(exc).__name__
         self._health['as_of']=now.isoformat()
+        if now.hour>=14 and self._audit_date!=str(now.date()):
+            from flow_validation import audit
+            price_path=self.folder/'flow_price_evidence.json'
+            prices=json.loads(price_path.read_text(encoding='utf-8')) if price_path.exists() else None
+            result=await asyncio.to_thread(audit,self.folder,now,prices,(10,30,50),'2026-11-16')
+            await asyncio.to_thread(save_json,self.folder/'flow_research'/f'audit_{now.date()}.json',result)
+            self._health['research_gate']=result['gate'];self._audit_date=str(now.date())
         return 0
 
     def enqueue(self, message):

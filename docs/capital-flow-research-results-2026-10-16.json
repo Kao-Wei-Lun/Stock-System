@@ -1,0 +1,845 @@
+{
+  "version": "stock-flow-observation-v1",
+  "cutoff": "2026-10-16T11:40:00+08:00",
+  "rules": {
+    "same_time_min_days": 5,
+    "heat_ratio_min": 2,
+    "persistence_minutes": 3,
+    "previous_ask_min_pct": 60,
+    "weak_ask_max_pct": 40,
+    "cooldown_minutes": 30,
+    "minimum_forward_days": 20,
+    "minimum_independent_events": 50,
+    "research_only": true
+  },
+  "cohorts": {
+    "baseline": {
+      "independent_events": 0,
+      "latest_quality_current": 0,
+      "invalidated_count": 0,
+      "invalidation_proportion_all_observations": null,
+      "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+      "sectors": {},
+      "horizons": {
+        "1": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "3": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "5": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "10": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        }
+      },
+      "events": []
+    },
+    "heat_retest": {
+      "independent_events": 0,
+      "latest_quality_current": 0,
+      "invalidated_count": 0,
+      "invalidation_proportion_all_observations": null,
+      "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+      "sectors": {},
+      "horizons": {
+        "1": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "3": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "5": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "10": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        }
+      },
+      "events": []
+    },
+    "buying_divergence": {
+      "independent_events": 0,
+      "latest_quality_current": 0,
+      "invalidated_count": 0,
+      "invalidation_proportion_all_observations": null,
+      "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+      "sectors": {},
+      "horizons": {
+        "1": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "3": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "5": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "10": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        }
+      },
+      "events": []
+    }
+  },
+  "same_clock_baseline": {
+    "independent_events": 0,
+    "latest_quality_current": 0,
+    "invalidated_count": 0,
+    "invalidation_proportion_all_observations": null,
+    "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+    "sectors": {},
+    "horizons": {
+      "1": {
+        "count": 0,
+        "mean_pct": null,
+        "median_pct": null,
+        "minimum_pct": null,
+        "maximum_pct": null,
+        "positive_price_proportion": null,
+        "cost_scenarios": [
+          {
+            "round_trip_bps": 10.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 30.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 50.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          }
+        ],
+        "statuses": {}
+      },
+      "3": {
+        "count": 0,
+        "mean_pct": null,
+        "median_pct": null,
+        "minimum_pct": null,
+        "maximum_pct": null,
+        "positive_price_proportion": null,
+        "cost_scenarios": [
+          {
+            "round_trip_bps": 10.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 30.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 50.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          }
+        ],
+        "statuses": {}
+      },
+      "5": {
+        "count": 0,
+        "mean_pct": null,
+        "median_pct": null,
+        "minimum_pct": null,
+        "maximum_pct": null,
+        "positive_price_proportion": null,
+        "cost_scenarios": [
+          {
+            "round_trip_bps": 10.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 30.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 50.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          }
+        ],
+        "statuses": {}
+      },
+      "10": {
+        "count": 0,
+        "mean_pct": null,
+        "median_pct": null,
+        "minimum_pct": null,
+        "maximum_pct": null,
+        "positive_price_proportion": null,
+        "cost_scenarios": [
+          {
+            "round_trip_bps": 10.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 30.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          },
+          {
+            "round_trip_bps": 50.0,
+            "mean_price_change_less_assumed_cost_pct": null,
+            "positive_proportion": null
+          }
+        ],
+        "statuses": {}
+      }
+    },
+    "events": []
+  },
+  "holdout": {
+    "baseline": {
+      "independent_events": 0,
+      "latest_quality_current": 0,
+      "invalidated_count": 0,
+      "invalidation_proportion_all_observations": null,
+      "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+      "sectors": {},
+      "horizons": {
+        "1": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "3": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "5": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "10": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        }
+      },
+      "events": []
+    },
+    "heat_retest": {
+      "independent_events": 0,
+      "latest_quality_current": 0,
+      "invalidated_count": 0,
+      "invalidation_proportion_all_observations": null,
+      "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+      "sectors": {},
+      "horizons": {
+        "1": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "3": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "5": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "10": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        }
+      },
+      "events": []
+    },
+    "buying_divergence": {
+      "independent_events": 0,
+      "latest_quality_current": 0,
+      "invalidated_count": 0,
+      "invalidation_proportion_all_observations": null,
+      "terminal_state_notice": "非失效不代表成功；資料阻擋與仍觀察中另計。",
+      "sectors": {},
+      "horizons": {
+        "1": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "3": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "5": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        },
+        "10": {
+          "count": 0,
+          "mean_pct": null,
+          "median_pct": null,
+          "minimum_pct": null,
+          "maximum_pct": null,
+          "positive_price_proportion": null,
+          "cost_scenarios": [
+            {
+              "round_trip_bps": 10.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 30.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            },
+            {
+              "round_trip_bps": 50.0,
+              "mean_price_change_less_assumed_cost_pct": null,
+              "positive_proportion": null
+            }
+          ],
+          "statuses": {}
+        }
+      },
+      "events": []
+    }
+  },
+  "lead_minutes_vs_baseline_median": null,
+  "gate": {
+    "minimum_forward_days": 20,
+    "completed_forward_days": 0,
+    "minimum_mature_events": 50,
+    "mature_heat_events_10d": 0,
+    "holdout_from": "2026-11-16",
+    "holdout_events_10d": 0,
+    "sample_ready": false,
+    "strategy_promoted": false
+  },
+  "coverage": {
+    "observations": 0,
+    "quality_counts": {},
+    "heat_baseline_available": 0
+  },
+  "price_errors": {},
+  "evidence": [],
+  "price_evidence_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "notice": "只比較已封存的同母體觀察；後續價格變化與假設成本敏感度不是成交損益或策略勝率。正提前分鐘表示新條件較早；同時點對照可能含新條件樣本，非因果實驗。股務事件未處理者不計報酬。",
+  "conclusion": "未完成獨立留出期、股務事件與執行模型驗證，不晉升策略；樣本不足或缺價格不補零。"
+}
