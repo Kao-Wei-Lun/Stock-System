@@ -93,6 +93,8 @@ class SchedulerDependencies:
     backfill_stock_minutes: Any = None
     refresh_opportunity_market: Any = None
     collect_opportunity_minutes: Any = None
+    refresh_company_evidence: Any = None
+    repair_report_data: Any = None
     sync_security_status: Any = None
 
 
@@ -1333,6 +1335,10 @@ class BackgroundScheduler:
         ):
             if callback is not None:
                 self._create_task(name, alert_evaluator_loop(callback, poll_interval_seconds=60, startup_delay_seconds=delay, logger=self._log))
+        if self._deps.refresh_company_evidence is not None:
+            self._create_task('company-evidence', alert_evaluator_loop(self._deps.refresh_company_evidence, poll_interval_seconds=1800, startup_delay_seconds=20, logger=self._log))
+        if self._deps.repair_report_data is not None:
+            self._create_task('report-data-repair', alert_evaluator_loop(self._deps.repair_report_data, poll_interval_seconds=1800, startup_delay_seconds=60, logger=self._log))
 
         if self._deps.refresh_stock_calendar is not None:
             self._create_task('stock-calendar-maintenance', alert_evaluator_loop(

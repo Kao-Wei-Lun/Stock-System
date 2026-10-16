@@ -656,17 +656,19 @@ class MarketDataMixin:
         ticker: str,
         limit: int = 260,
         interval: str = "1d",
+        end_date: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         clean_limit = max(2, min(limit, 1000))
+        dated = ' AND `date`<=%s' if end_date else ''
         rows = await self._fetchall(
-            """
+            f"""
             SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `updated_at`
             FROM `ohlcv`
-            WHERE `ticker`=%s AND `interval`=%s
+            WHERE `ticker`=%s AND `interval`=%s{dated}
             ORDER BY `date` DESC
             LIMIT %s
             """,
-            (ticker, interval, clean_limit),
+            (ticker, interval, *((end_date,) if end_date else ()), clean_limit),
         )
         return list(reversed(rows))
 

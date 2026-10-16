@@ -2,6 +2,7 @@
 import hashlib
 import json
 from .feedback import feedback_lines
+from .evidence import lines as evidence_lines
 
 
 def snapshot_id(context):
@@ -27,5 +28,7 @@ def decision_lines(context, *, degraded=False):
         "", "### 前次計畫與訊號驗證", "- 保留已記錄觀察條件與盤中事件；1／3／5／10日訊號表依實際價格驗證，不代表已成交。"]
     if context.get('decision_feedback'):
         lines.extend(feedback_lines(context))
+    if context.get('source_completeness'):
+        lines.extend(evidence_lines(context))
     lines += ["- 風險提醒：所有候選是觀察清單，歷史表現不保證未來收益；資料缺漏、跳空與流動性可能擴大損失。", ""]
     return lines

@@ -30,6 +30,7 @@ from taiwan_chip_provider import TaiwanChipProvider
 from taiwan_security_status import TaiwanSecurityStatusService
 from ws_manager import ConnectionManager
 from opportunity_service import OpportunityService
+from company_evidence import CompanyEvidenceService
 from pathlib import Path
 
 _yahoo_fetcher = DataFetcher()
@@ -41,6 +42,7 @@ fubon_futopt_provider = FubonFutoptProvider(fubon_manager)
 fubon_market_snapshot_provider = FubonMarketSnapshotProvider(fubon_manager, db=db)
 opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log',
                                            snapshot_provider=fubon_market_snapshot_provider, pipeline_mode=True)
+company_evidence_service = CompanyEvidenceService(Path(__file__).resolve().parents[1]/'log')
 
 
 async def _resolve_realtime_futopt_contract(ticker: str) -> dict | None:
@@ -63,6 +65,8 @@ news_provider = NewsProvider()
 macro_snapshot_provider = MacroSnapshotProvider(fetcher)
 fundamentals_provider = FundamentalsProvider()
 taiwan_chip_provider = TaiwanChipProvider(fetcher)
+from report_data_repair import ReportDataRepair
+report_data_repair = ReportDataRepair(db,fetcher,taiwan_chip_provider,Path(__file__).resolve().parents[1]/'log')
 security_status_service = TaiwanSecurityStatusService(db)
 screener_engine = ScreenerEngine()
 latest_public_fx_provider = TaifexDailyFxRateProvider()

@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 import os
 from typing import Any, Callable
+from .evidence import RUN
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,8 @@ def assemble_source_data(
             method="POST",
             json_body={
                 "filters": {
+                    'report_date':report_date,
+                    'analysis_cutoff':(RUN.get() or {}).get('analysis_cutoff',report_date+'T19:30:00+08:00'),
                     "market": "TW",
                     "setup_type": "accumulation",
                     "sort_by": "accumulation_score",
@@ -88,6 +91,8 @@ def assemble_source_data(
             method="POST",
             json_body={
                 "filters": {
+                    'report_date':report_date,
+                    'analysis_cutoff':(RUN.get() or {}).get('analysis_cutoff',report_date+'T19:30:00+08:00'),
                     "market": "TW",
                     "setup_type": "any",
                     "sort_by": "score",
@@ -101,11 +106,11 @@ def assemble_source_data(
     except Exception:  # noqa: BLE001 - optional momentum pool
         momentum_candidates_raw = []
 
-    taifex: dict | None = None
+    taifex: dict | None = None  # Legacy field now holds stock-index cards only.
     try:
         taifex_value = http_json(
-            f"{base_url}/api/taifex/institutional?date={report_date}",
-            timeout=60,
+            f"{base_url}/api/market/spot-reference?date={report_date}",
+            timeout=15,
         )
         taifex = taifex_value if isinstance(taifex_value, dict) else None
     except Exception:  # noqa: BLE001 - report can render without TAIFEX

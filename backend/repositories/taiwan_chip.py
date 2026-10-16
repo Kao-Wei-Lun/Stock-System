@@ -525,6 +525,7 @@ class TaiwanChipMixin:
         self,
         ticker: Optional[str] = None,
         limit: int = 30,
+        end_date: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         clean_limit = max(1, min(limit, 200))
         filters = ["1=1"]
@@ -532,6 +533,9 @@ class TaiwanChipMixin:
         if ticker:
             filters.append("`ticker`=%s")
             params.append(ticker)
+        if end_date:
+            filters.append('`snapshot_date`<=%s')
+            params.append(end_date)
         filters.append(f"`source` IN ({OFFICIAL_TAIWAN_CHIP_SOURCE_PLACEHOLDERS})")
         rows = await self._fetchall(
             f"""

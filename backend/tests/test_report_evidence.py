@@ -1,0 +1,45 @@
+import importlib.util
+from pathlib import Path
+from datetime import datetime
+import json
+import pytest
+from company_evidence import parse, CompanyEvidenceService
+from opportunity_queue import save_json
+
+spec=importlib.util.spec_from_file_location('evidence',Path(__file__).resolve().parents[2]/'scripts/daily_report/evidence.py')
+e=importlib.util.module_from_spec(spec);spec.loader.exec_module(e)
+
+
+def test_chip_windows_exclude_future_and_preserve_unknown():
+    rows=[{'snapshot_date':f'2026-10-{i:02d}','source':'twse_t86','institutional_net_buy_sell':10,'foreign_net_buy_sell':5,'dealer_net_buy_sell':None} for i in range(1,12)]
+    r=e.chip_evidence({'series':rows},'2026-10-10')
+    assert r['latest_date']=='2026-10-10' and r['institutional_5d_sum']==50
+    assert r['dealer_5d_sum'] is None and r['sample_counts']['dealer_5d_sum']==0
+    assert r['unit']=='股' and r['source']==['twse_t86']
+
+
+def test_news_timezones_and_cutoff_are_required():
+    rows=[{'published_at':t} for t in ['2026-10-15T19:00:00+08:00','2026-10-15T12:00:00Z','2026-10-15T12:00:00','bad']]
+    assert e.before_cutoff(rows,'2026-10-15T19:30:00+08:00')==[{**rows[0],'publication_status':'verified_timestamp'}]
+
+
+def test_company_period_is_not_publication_time_and_archive_is_dated(tmp_path):
+    fetched='2026-10-16T08:00:00+08:00'
+    r=parse([{'公司代號':'2330','資料年月':'11509','營業收入-當月營收':'123'}],'twse_revenue',fetched)[0]
+    assert r['published_at'] is None and r['available_at']==fetched
+    service=CompanyEvidenceService(tmp_path)
+    save_json(service.folder/'snapshot_20261016.json',{'checked_at':fetched,'items':[r]})
+    assert service.read('2026-10-15T19:30:00+08:00')['status']=='unavailable'
+    assert service.read('2026-10-16T19:30:00+08:00')['items'][0]['data_period']=='11509'
+    a=parse([{'公司代號':'2330','發言日期':'115/10/15','發言時間':'18:30:00','主旨 ':'董事會通過財報'}],'twse_announcements',fetched)[0]
+    assert a['published_at']=='2026-10-15T18:30:00+08:00'
+    with pytest.raises(ValueError):parse({'bad':1},'twse_revenue',fetched)
+
+
+def test_complete_daily_prices_do_not_hide_minute_failure():
+    ctx={'report_date':'2026-10-15','coverage':{'report_date_coverage':{'report_ready_coverage_pct':100,'latest_covered_count':10,'required_traded_count':10}},
+         'decision_feedback':{'intraday':{'items':[{'quality':'unavailable'}]}},'candidates':[]}
+    result=e.attach(ctx)
+    assert result['source_completeness'][0]['status']=='available'
+    assert result['source_completeness'][1]['status']=='partial'
+    assert any(r['source']=='分鐘確認' for r in result['repair_queue'])

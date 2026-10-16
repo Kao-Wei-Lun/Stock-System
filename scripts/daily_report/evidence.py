@@ -1,0 +1,131 @@
+"""Explicit report time contract and per-source completeness, shared by AI/fallback."""
+from contextvars import ContextVar
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+RUN = ContextVar('daily_report_evidence', default=None)
+TZ = ZoneInfo('Asia/Taipei')
+
+
+def begin(folder, day):
+    now = datetime.now(TZ)
+    cutoff = min(now, datetime.fromisoformat(day+'T19:30:00+08:00'))
+    return {'report_date':day,'analysis_cutoff':cutoff.isoformat(),'fetched_at':now.isoformat(),
+            'mode':'historical_reconstruction' if str(now.date())>day else 'daily_observation',
+            'run_id':now.strftime('%Y%m%dT%H%M%S%f'), 'folder':str(folder),'sources':[]}
+
+
+def record(url, value=None, error=None):
+    run=RUN.get()
+    if not run:return
+    endpoint=urlsplit(url).path
+    run['sources'].append({'endpoint':endpoint,'status':'failed' if error else 'fetched',
+                           'error_type':type(error).__name__ if error else None,'fetched_at':datetime.now(TZ).isoformat()})
+    if value is not None:
+        content=json.dumps(value,ensure_ascii=False,sort_keys=True,default=str)
+        key=hashlib.sha256((url+content).encode()).hexdigest()
+        path=Path(run['folder'])/'report_sources'/run['report_date']/run['run_id']/f'{key}.json'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(content,encoding='utf-8')
+        run['sources'][-1]['evidence_hash']=key
+
+
+def chip_evidence(payload, day):
+    rows=sorted((r for r in payload.get('series',[]) if str(r.get('snapshot_date',''))<=day),key=lambda r:str(r.get('snapshot_date')))
+    unique={str(r['snapshot_date']):r for r in rows};rows=list(unique.values())
+    fields={'institutional_5d_sum':('institutional_net_buy_sell',5),'foreign_5d_sum':('foreign_net_buy_sell',5),
+            'investment_trust_10d_sum':('investment_trust_net_buy_sell',10),'dealer_5d_sum':('dealer_net_buy_sell',5)}
+    result={'latest_date':rows[-1]['snapshot_date'] if rows else None,'source':sorted({r.get('source') or '未提供' for r in rows}),
+            'unit':'股','sample_counts':{},'sample_dates':[r['snapshot_date'] for r in rows],
+            'status':'available' if rows and str(rows[-1]['snapshot_date'])==day else 'stale' if rows else 'unavailable',
+            'available_at':None,'availability_note':'原始公告時刻未提供；歷史重建不宣稱當時已知'}
+    for output,(field,n) in fields.items():
+        values=[r.get(field) for r in rows[-n:] if isinstance(r.get(field),(int,float))]
+        result['sample_counts'][output]=len(values)
+        result[output]=sum(values) if len(values)==n else None
+    return result
+
+
+def attach(context):
+    day=context['report_date'];run=RUN.get() or begin('.',day)
+    context['evidence_contract']={k:run[k] for k in ('report_date','analysis_cutoff','fetched_at','mode','run_id')}
+    context['evidence_contract']['notice']='歷史重建按資料日期截取，無當時封存證據者不宣稱可重現當時決策；修訂另存版本。'
+    cs=context.get('candidates',[]);intraday=(context.get('decision_feedback') or {}).get('intraday') or {}
+    coverage=(context.get('coverage') or {}).get('report_date_coverage') or {}
+    sources=[]
+    def add(name,valid,total,status,reason,cutoff=None):
+        sources.append({'name':name,'target_date':day,'valid':valid,'expected':total,'status':status,'reason':reason,'cutoff':cutoff})
+    add('日K',coverage.get('latest_covered_count'),coverage.get('required_traded_count'),'available' if coverage.get('report_ready_coverage_pct')==100 else 'partial','具證據排除非應交易標的',day)
+    items=intraday.get('items',[])
+    add('分鐘確認',sum(i.get('quality')=='current' for i in items),len(items),'partial' if any(i.get('quality')!='current' for i in items) else 'available' if items else 'unavailable','缺棒／過期／衝突不算無機會',intraday.get('as_of'))
+    chips=[c.get('chip') or {} for c in cs]
+    n=sum(c.get('status')=='available' and all(c.get('sample_counts',{}).get(k,0)>=w for k,w in [('institutional_5d_sum',5),('investment_trust_10d_sum',10)]) for c in chips)
+    add('籌碼',n,len(cs),'available' if n==len(cs) and cs else 'partial','日期、股數及各窗口樣本數須同時合格',max((str(c.get('latest_date') or '') for c in chips),default=None))
+    add('產業分類',sum(bool(c.get('sector')) for c in cs),len(cs),'partial','分類來源與生效日期未驗證者不推定主題輪動')
+    news=context.get('news_events',[])
+    failed=sum(s['status']=='failed' for s in run['sources'] if any(x in s['endpoint'] for x in ('news','events')))
+    add('新聞／事件',len(news),None,'partial' if failed else 'fetched' if news else 'unavailable','僅已取回資料；空結果不等於無重大事件；未查詢的來源仍未知')
+    company=context.get('company_evidence') or {}
+    add('官方營收／公告',len(company.get('items',[])),None,company.get('status','unavailable'),'資料月份不等於發布日期；以封存與發布時間限制可知範圍',company.get('checked_at'))
+    breadth=intraday.get('market_breadth') or {}
+    add('市場廣度',breadth.get('valid_count'),breadth.get('universe_count'),breadth.get('status','unavailable'),'有效報價與應交易名冊分開',breadth.get('data_cutoff'))
+    market=context.get('market_context') or {}
+    add('現貨／宏觀',None,None,'fetched' if market.get('updated_at') else 'unavailable','晚於截止或缺時間的資料不作歷史判斷',market.get('updated_at'))
+    context['source_completeness']=sources
+    context['source_requests']=run['sources']
+    discovery=intraday.get('market_discovery') or {}
+    plans=context.get('observation_plans',[])
+    context['opportunity_funnel']={'valid_market_sample':discovery.get('valid_sample_count'), 'discovery_eligible':discovery.get('eligible_count'),
+        'displayed':len(discovery.get('items',[])), 'queued':sum(q.get('status')=='queued' for q in intraday.get('queue',[])),
+        'tracked':len(items),'minute_current':sum(i.get('quality')=='current' for i in items),
+        'confirmed_observations':sum(i.get('execution_status')=='triggered' for i in items),
+        'next_session_plans':sum(bool(p.get('plan_id')) for p in plans),'rejection_reasons':dict(Counter(r for p in plans if not p.get('plan_id') for r in p.get('reasons',[])))}
+    context['repair_queue']=[{'source':s['name'],'priority':1 if s['name'] in ('日K','分鐘確認') else 2,
+                            'status':'needs_evidence','reason':s['reason']} for s in sources if s['status'] not in ('available','fetched')]
+    return context
+
+
+def before_cutoff(records, cutoff):
+    """Unknown publication times are retained as unverified, not promoted as dated evidence."""
+    result=[]
+    limit=datetime.fromisoformat(cutoff)
+    for row in records:
+        text=row.get('published_at')
+        try:
+            stamp=datetime.fromisoformat(str(text).replace('Z','+00:00'))
+            if stamp.tzinfo is not None and stamp<=limit:
+                result.append({**row,'publication_status':'verified_timestamp'})
+        except (ValueError,TypeError):
+            pass
+    run=RUN.get()
+    if run:run['unverified_or_late_news']=run.get('unverified_or_late_news',0)+len(records)-len(result)
+    return result
+
+
+def lines(context):
+    labels={'available':'完整','partial':'部分可用','unavailable':'未取得','stale':'過期','fetched':'已取得部分證據'}
+    rows=['### 資料來源完整度','', '| 資料 | 有效／應有 | 狀態 | 截止與限制 |','|---|---:|---|---|']
+    for s in context.get('source_completeness',[]):
+        rows.append(f"| {s['name']} | {s['valid'] if s['valid'] is not None else '未知'}／{s['expected'] if s['expected'] is not None else '未知'} | {labels.get(s['status'],'待確認')} | {s.get('cutoff') or '未提供'}；{s['reason']} |")
+    contract=context.get('evidence_contract') or {}
+    rows += ['',f"- 分析截止：{contract.get('analysis_cutoff','未提供')}；版本：{contract.get('run_id','未建立')}。",f"- {contract.get('notice','來源缺漏不補零。')}"]
+    f=context.get('opportunity_funnel') or {}
+    rows += ['','### 機會篩選流程','',f"- 全市場有效樣本 {f.get('valid_market_sample','未知')} → 入選 {f.get('discovery_eligible','未知')} → 分鐘追蹤 {f.get('tracked','未知')} → 分鐘品質合格 {f.get('minute_current','未知')} → 條件已觸發 {f.get('confirmed_observations','未知')}。各層可能含不同批次，並非轉換率。"]
+    for reason,count in f.get('rejection_reasons',{}).items(): rows.append(f'- 次日未建計畫：{reason}，{count} 檔。')
+    company=context.get('company_evidence') or {}
+    rows += ['', '### 官方公司資料與事件', '']
+    candidates={c.get('ticker') for c in context.get('candidates',[])}
+    relevant=[r for r in company.get('items',[]) if r.get('ticker') in candidates]
+    for row in relevant[:30]:
+        title=str(row.get('title','')).replace('\n',' ').replace('|','／')
+        rows.append(f"- {row['ticker']}：{title}；來源 {row['source']}；發布 {row.get('published_at') or '時刻未提供'}；首次取得 {row.get('available_at','未提供')}。")
+    if not relevant:rows.append('- 尚無截止前已封存且可對應候選的官方公司資料，不代表沒有重大事件。')
+    summary=(context.get('signal_backtest_summary') or {}).get('independent_events') or {}
+    if summary:rows.append(f"- 獨立型態事件 {summary.get('count')} 筆；重複型態觀察 {summary.get('duplicates')} 筆，分組價格驗證另列結構化資料。")
+    rows += ['', '- 固定天數價格上漲比例不是成交勝率；缺資料及未成熟訊號不列入成功／失敗分母。','']
+    return rows

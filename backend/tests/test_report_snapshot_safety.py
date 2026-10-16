@@ -82,7 +82,7 @@ def test_full_degraded_report_snapshot_to_dry_run_without_network_or_email(tmp_p
     requests = []
     def fake_http(url, **kwargs):
         requests.append(url)
-        if '/taifex/institutional' in url:
+        if '/market/spot-reference' in url:
             return {'spot_reference': [{'ticker': '^TWII', 'price': 22000, 'low': 21900}],
                     'futures': {'private_derivative_marker': 'must_not_appear'}}
         return {}

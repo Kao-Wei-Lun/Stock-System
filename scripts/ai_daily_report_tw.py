@@ -33,6 +33,7 @@ try:
     from daily_report.validation import persist_and_validate_signals
     from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from daily_report.decision import decision_lines, snapshot_id
+    from daily_report import evidence as report_evidence
     from daily_report.feedback import build_feedback
     from daily_report.scope import REPORT_SCOPE, stock_only_markdown, public_report_context
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
@@ -43,6 +44,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report.validation import persist_and_validate_signals
     from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
     from scripts.daily_report.decision import decision_lines, snapshot_id
+    from scripts.daily_report import evidence as report_evidence
     from scripts.daily_report.feedback import build_feedback
     from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown, public_report_context
 
@@ -71,10 +73,17 @@ def _http_json(
         headers["Content-Type"] = "application/json"
 
     req = urllib.request.Request(url=url, method=method, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-        text = raw.decode("utf-8", errors="replace")
-        return json.loads(text)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            text = raw.decode("utf-8", errors="replace")
+            value = json.loads(text)
+        if method == 'GET' or '/screener/run' in url:
+            report_evidence.record(url,value)
+        return value
+    except Exception as exc:
+        report_evidence.record(url,error=exc)
+        raise
 
 
 @dataclass(frozen=True)
@@ -705,13 +714,19 @@ def _ensure_chip_profiles(base_url: str, candidates: list[dict]) -> None:
     seen: set[str] = set()
     for item in candidates:
         ticker = str(item.get("ticker") or "").strip()
-        if not ticker or ticker in seen or _has_chip_profile(item):
+        run = report_evidence.RUN.get()
+        if not ticker or ticker in seen or (_has_chip_profile(item) and not run):
             continue
         seen.add(ticker)
         encoded = urllib.parse.quote(ticker, safe="")
-        payload = _fetch_optional_json(f"{base_url}/api/tw/chips/{encoded}/history?days=20", timeout=25)
+        date_query = '&date='+run['report_date'] if run else ''
+        payload = _fetch_optional_json(f"{base_url}/api/tw/chips/{encoded}/history?days=20{date_query}", timeout=25)
         if isinstance(payload, dict):
-            _merge_chip_profile(item, _chip_profile_from_history_payload(payload))
+            if run:
+                chip = report_evidence.chip_evidence(payload,run['report_date'])
+                item.setdefault('accumulation_profile',{})['chip'] = chip
+            else:
+                _merge_chip_profile(item, _chip_profile_from_history_payload(payload))
 
 
 def _candidates_with_names(base_url: str, candidates_raw: list[object]) -> list[dict]:
@@ -1469,6 +1484,9 @@ def _fetch_recent_daily_rows(base_url: str, ticker: str, *, period: str = "3mo")
     for row in rows:
         if not isinstance(row, dict):
             continue
+        run = report_evidence.RUN.get()
+        if run and str(row.get('date',''))[:10] > run['report_date']:
+            continue
         close = _to_float(row.get("close"))
         if close is None or close <= 0:
             continue
@@ -2121,6 +2139,7 @@ def _candidate_for_ai(item: dict, validation_by_ticker: dict[str, dict], daily_r
         "kline_summary": cp.get("summary"),
         "kline_detail": _k_text(item),
         "chip": {
+            **{k:chip.get(k) for k in ('latest_date','source','unit','sample_counts','sample_dates','status','available_at','availability_note')},
             "institutional_5d_sum": chip.get("institutional_5d_sum"),
             "foreign_5d_sum": chip.get("foreign_5d_sum"),
             "investment_trust_10d_sum": chip.get("investment_trust_10d_sum"),
@@ -2129,6 +2148,8 @@ def _candidate_for_ai(item: dict, validation_by_ticker: dict[str, dict], daily_r
         "news_event_digest": item.get("news_event_digest"),
         "one_month_daily_bars": daily_rows,
         "daily_bars_1m": daily_rows,
+        "bar_schema": {'interval':'1d','daily_bars_1m_legacy_meaning':'one month of daily bars; not minute bars',
+                       'price_basis':'stored_close; corporate-action adjustments must be verified'},
         "technical_profile": technical_profile,
         "kline_structure": kline_structure,
         "support_resistance": {
@@ -2215,6 +2236,10 @@ def _build_codex_analysis_context(
     )
     ai_news_records = _enrich_ai_candidate_news(base_url, ticker_pool, report_date=report_date)
     combined_news_records = _dedupe_news_records(news_records + ai_news_records, limit=None)
+    if report_evidence.RUN.get():
+        cutoff=report_evidence.RUN.get()['analysis_cutoff']
+        combined_news_records=report_evidence.before_cutoff(combined_news_records,cutoff)
+        market_news=report_evidence.before_cutoff(market_news,cutoff)
     graded_by_ticker = {str(item.get("ticker") or "").upper().strip(): item for item in graded_candidates}
     candidates_for_ai: list[dict] = []
     for item in ticker_pool:
@@ -3912,6 +3937,18 @@ def _dated_coverage_markdown(coverage, *, details=False):
 
 
 def build_report(*, base_url: str, report_date: str) -> str:
+    run = report_evidence.begin(_report_log_dir(), report_date)
+    token = report_evidence.RUN.set(run)
+    try:
+        return _build_report(base_url=base_url,report_date=report_date)
+    finally:
+        folder = _report_log_dir()/'report_sources'/report_date/run['run_id']
+        folder.mkdir(parents=True,exist_ok=True)
+        (folder/'manifest.json').write_text(json.dumps({k:v for k,v in run.items() if k!='folder'},ensure_ascii=False,indent=2),encoding='utf-8')
+        report_evidence.RUN.reset(token)
+
+
+def _build_report(*, base_url: str, report_date: str) -> str:
     calendar.require_open(report_date)
     source_data = assemble_source_data(
         base_url=base_url,
@@ -4081,6 +4118,9 @@ def build_report(*, base_url: str, report_date: str) -> str:
         _fetch_db_news_records(base_url, report_date=report_date, limit=24) + generated_market_news,
         limit=24,
     )
+    cutoff=report_evidence.RUN.get()['analysis_cutoff']
+    news_records=report_evidence.before_cutoff(news_records,cutoff)
+    market_news=report_evidence.before_cutoff(market_news,cutoff)
     ai_max_tickers = _env_int("DAILY_REPORT_AI_MAX_TICKERS", 18, minimum=4, maximum=40)
     ai_history_days = _env_int("DAILY_REPORT_AI_HISTORY_DAYS", 30, minimum=22, maximum=60)
     codex_context = _build_codex_analysis_context(
@@ -4112,6 +4152,14 @@ def build_report(*, base_url: str, report_date: str) -> str:
     codex_context_error: str | None = None
     codex_context["data_quality"] = {"degraded": data_pool_incomplete, "reasons": data_warning_reasons,
                                      "report_date_coverage": date_coverage}
+    codex_context['company_evidence']=_fetch_optional_json(f'{base_url}/api/market/company-evidence?date={report_date}',timeout=15)
+    codex_context['company_evidence']['items']=[r for r in codex_context['company_evidence'].get('items',[])
+        if r.get('ticker') in {c.get('ticker') for c in codex_context.get('candidates',[])}
+        and r.get('available_at') and datetime.fromisoformat(r['available_at'])<=datetime.fromisoformat(cutoff)]
+    for candidate in codex_context.get('candidates',[]):
+        company_rows=[r for r in codex_context['company_evidence'].get('items',[]) if r.get('ticker')==candidate.get('ticker')]
+        candidate['company_evidence']=company_rows
+        candidate['classification_evidence']=[{'sector':r.get('sector'),'source':r.get('source'),'available_at':r.get('available_at')} for r in company_rows if r.get('sector')]
     try:
         plans_path = persist_plans(_report_log_dir(), report_date, codex_context["observation_plans"])
         # Reruns consume the frozen plans, never replace them with hindsight.
@@ -4119,6 +4167,7 @@ def build_report(*, base_url: str, report_date: str) -> str:
         codex_context["plan_evaluations"] = validate_prior_plans(
             _report_log_dir(), report_date, lambda ticker: _fetch_recent_daily_rows(base_url, ticker, period="6mo"))
         codex_context["decision_feedback"] = build_feedback(_report_log_dir(), codex_context)
+        codex_context = report_evidence.attach(codex_context)
         codex_context = public_report_context(codex_context)
         plans_by_ticker = {p["ticker"]: p for p in codex_context["observation_plans"]}
         for signal in daily_signals:
@@ -4126,8 +4175,16 @@ def build_report(*, base_url: str, report_date: str) -> str:
         signal_validation.save_daily_signals(_report_log_dir(), report_date, daily_signals,
                                             meta={"source": "ai_daily_report_tw", "base_url": base_url})
         codex_context_file = _report_log_dir() / f"codex_report_context_{report_date}.json"
+        revision_dir=_report_log_dir()/'report_revisions'/report_date
+        revision_dir.mkdir(parents=True,exist_ok=True)
+        if codex_context_file.exists():
+            old=codex_context_file.read_bytes()
+            import hashlib
+            archived=revision_dir/(hashlib.sha256(old).hexdigest()+'.json')
+            if not archived.exists():archived.write_bytes(old)
         codex_context["snapshot_id"] = snapshot_id(codex_context)
         codex_context_file.write_text(json.dumps(codex_context, ensure_ascii=False, indent=2), encoding="utf-8")
+        (revision_dir/(report_evidence.RUN.get()['run_id']+'.json')).write_text(json.dumps(codex_context,ensure_ascii=False,indent=2),encoding='utf-8')
     except Exception as exc:  # noqa: BLE001
         codex_context_error = str(exc)
 

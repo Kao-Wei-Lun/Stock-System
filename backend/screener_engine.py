@@ -74,6 +74,9 @@ def _distance_pct(value: float, anchor: Optional[float]) -> Optional[float]:
 
 def normalize_screener_filters(filters: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     source = dict(filters or {})
+    report_date = source.get('report_date')
+    if report_date:
+        report_date = date.fromisoformat(str(report_date)).isoformat()
     market = str(source.get("market") or "ALL").upper()
     if market not in {"ALL", "US", "TW", "HK", "INDEX"}:
         market = "ALL"
@@ -81,6 +84,8 @@ def normalize_screener_filters(filters: Optional[Dict[str, Any]]) -> Dict[str, A
     if setup_type not in {"any", "accumulation"}:
         setup_type = "any"
     return {
+        'report_date': report_date,
+        'analysis_cutoff': str(source.get('analysis_cutoff') or '') or None,
         "search": str(source.get("search") or "").strip(),
         "market": market,
         "sector": str(source.get("sector") or "").strip(),
@@ -951,7 +956,17 @@ def _build_decision_card(
 class ScreenerEngine:
     async def run(self, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         normalized_filters = normalize_screener_filters(filters)
-        macro_summary = build_macro_summary(await db.list_macro_snapshots())
+        report_date = normalized_filters.get('report_date')
+        macro_rows = await db.list_macro_snapshots(snapshot_date=report_date) if report_date else await db.list_macro_snapshots()
+        if report_date:
+            cutoff = datetime.fromisoformat(normalized_filters.get('analysis_cutoff') or f'{report_date}T19:30:00+08:00')
+            def known(row):
+                try:
+                    stamp=datetime.fromisoformat(str(row.get('quote_timestamp')).replace('Z','+00:00'))
+                    return stamp.tzinfo is not None and stamp <= cutoff
+                except (ValueError,TypeError): return False
+            macro_rows = [r for r in macro_rows if known(r)]
+        macro_summary = build_macro_summary(macro_rows)
         cache_key = json.dumps(
             {
                 "filters": normalized_filters,
@@ -974,7 +989,7 @@ class ScreenerEngine:
             except Exception:
                 data_coverage = {}
         results: List[Dict[str, Any]] = []
-        today = date.today()
+        today = date.fromisoformat(report_date) if report_date else date.today()
         date_to = (today + timedelta(days=normalized_filters["upcoming_event_days"] or 0)).isoformat()
         needs_accumulation = (
             normalized_filters["setup_type"] == "accumulation"
@@ -990,6 +1005,18 @@ class ScreenerEngine:
             market = infer_market(ticker) or "UNKNOWN"
             if normalized_filters["market"] != "ALL" and market != normalized_filters["market"]:
                 continue
+
+            dated_rows = None
+            if report_date:
+                dated_rows = await db.get_recent_ohlcv_rows(ticker, limit=260, end_date=report_date)
+                if len(dated_rows) < 20 or str(dated_rows[-1]['date'])[:10] != report_date: continue
+                row = {**row, **dated_rows[-1]}
+                row['avg_volume'] = mean(float(r['volume']) for r in dated_rows[-21:-1])
+                row['quote_change_pct'] = (float(dated_rows[-1]['close'])/float(dated_rows[-2]['close'])-1)*100
+                row['week_52_high'] = max(float(r['high']) for r in dated_rows)
+                row['week_52_low'] = min(float(r['low']) for r in dated_rows)
+                # Undated valuation metadata must not masquerade as historical fundamentals.
+                row['pe_ratio'] = row['dividend_yield'] = row['market_cap'] = None
 
             latest_close = _safe_float(row.get("close"))
             if normalized_filters["min_price"] is not None and latest_close < normalized_filters["min_price"]:
@@ -1015,7 +1042,7 @@ class ScreenerEngine:
             ):
                 continue
 
-            recent_rows = await db.get_recent_ohlcv_rows(ticker, limit=260)
+            recent_rows = dated_rows if dated_rows is not None else await db.get_recent_ohlcv_rows(ticker, limit=260)
             if len(recent_rows) < 20:
                 continue
             ma20 = _mean_close(recent_rows, 20)
@@ -1066,7 +1093,8 @@ class ScreenerEngine:
                     continue
             earliest_event = events[0] if events else None
 
-            chip_snapshot = await db.get_taiwan_chip_snapshot(ticker) if market == "TW" else None
+            dated_chips = await db.list_taiwan_chip_snapshots(ticker, limit=20, end_date=report_date) if report_date and market == 'TW' else None
+            chip_snapshot = (dated_chips[0] if dated_chips else None) if report_date else (await db.get_taiwan_chip_snapshot(ticker) if market == "TW" else None)
             chip_summary = chip_snapshot.get("summary") if chip_snapshot else None
             chip_bias = chip_summary.get("bias") if isinstance(chip_summary, dict) else None
             if normalized_filters["chip_bias"] in {"bullish", "bearish"} and chip_bias != normalized_filters["chip_bias"]:
@@ -1074,11 +1102,11 @@ class ScreenerEngine:
             chip_history = []
             if needs_accumulation and accumulation_candidate and market == "TW":
                 try:
-                    chip_history = await db.list_taiwan_chip_snapshots(ticker, limit=20)
+                    chip_history = dated_chips if dated_chips is not None else await db.list_taiwan_chip_snapshots(ticker, limit=20)
                 except Exception:
                     chip_history = []
 
-            institutional_signal = await _institutional_signal_for_ticker(ticker)
+            institutional_signal = None if report_date else await _institutional_signal_for_ticker(ticker)
             change_pct = _safe_float(row.get("quote_change_pct"))
             candlestick_profile = _build_candlestick_profile(
                 recent_rows,

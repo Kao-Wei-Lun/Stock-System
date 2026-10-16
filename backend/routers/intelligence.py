@@ -452,6 +452,7 @@ async def get_taiwan_chip_history(
     ticker: str,
     days: int = Query(20, ge=5, le=120),
     refresh: bool = Query(False),
+    date: str | None = Query(None),
 ):
     normalized = normalize_ticker(ticker)
 
@@ -467,8 +468,9 @@ async def get_taiwan_chip_history(
             log.warning("taiwan chip history refresh failed for %s: %s", normalized, exc)
 
     history_limit = max(days, 60)
-    snapshots = await db.list_taiwan_chip_snapshots(normalized, limit=history_limit)
-    if not snapshots:
+    target = _parse_iso_date_param(date, 'date') if date else None
+    snapshots = await db.list_taiwan_chip_snapshots(normalized, limit=history_limit, end_date=target.isoformat()) if target else await db.list_taiwan_chip_snapshots(normalized, limit=history_limit)
+    if not snapshots and not target:
         try:
             snapshot = await taiwan_chip_provider.sync_ticker_snapshot(normalized)
         except ValueError as exc:
@@ -679,6 +681,26 @@ async def get_taifex_institutional(
 
     payload["spot_reference"] = spot_cards
     return payload
+
+
+@router.get('/market/spot-reference')
+async def stock_spot_reference(date: str = Query(...)):
+    target = _parse_iso_date_param(date, 'date')
+    cards = []
+    for ticker in ('^TWII','^TWOII'):
+        rows = await db.get_recent_ohlcv_rows(ticker,limit=2,end_date=target.isoformat())
+        if not rows or str(rows[-1]['date'])[:10] != target.isoformat(): continue
+        row=rows[-1]; prior=rows[-2]['close'] if len(rows)>1 else None
+        cards.append({**row,'ticker':ticker,'price':row['close'],'source_date':target.isoformat(),
+                      'change':row['close']-prior if prior else None,'change_pct':(row['close']/prior-1)*100 if prior else None})
+    return {'spot_reference':cards,'date':target.isoformat(),'notice':'僅已存現貨指數；缺資料不改抓最新價冒充歷史。'}
+
+
+@router.get('/market/company-evidence')
+async def company_evidence(date: str = Query(...)):
+    target = _parse_iso_date_param(date, 'date')
+    from providers import company_evidence_service
+    return company_evidence_service.read(target.isoformat()+'T19:30:00+08:00')
 
 
 @router.get("/taifex/institutional/insights")

@@ -455,6 +455,9 @@ def compute_backtests(
                 "hit_10d": ret_10d > 0 if ret_10d is not None else None,
                 "performance_basis": "signal_close_observation_not_executable_return",
                 "score_version": signal.get("score_version", "legacy_unverified"),
+                'setup_id':(signal.get('observation_plan') or {}).get('setup_id'),
+                'strategy_id':(signal.get('observation_plan') or {}).get('strategy_id') or 'legacy_unknown',
+                'market_regime':signal.get('market_regime') or 'unknown',
                 "breakout_success": _breakout_success(future_rows, to_float(signal.get("breakout_price"))),
                 "failed_signal": _failed_signal(future_rows, to_float(signal.get("signal_low")), ma20),
             }
@@ -488,7 +491,21 @@ def summarize_backtests(backtests: list[dict], *, today_count: int, lookback_day
         if row.get("failed_signal") is True
     ]
     known_failed_base = [row for row in recent if row.get("failed_signal") is not None]
+    independent = {}
+    for row in sorted(recent,key=lambda r:str(r.get('signal_date'))):
+        key=(row['ticker'],row.get('setup_id') or (row.get('signal_date'),row.get('signal_status')))
+        independent.setdefault(key,row)
+    groups={}
+    for row in independent.values():
+        key=' / '.join(str(row.get(k) or 'unknown') for k in ('instrument_type','strategy_id','market_regime'))
+        groups.setdefault(key,[]).append(row)
     return {
+        'independent_events':{'count':len(independent),'duplicates':len(recent)-len(independent),
+            'unknown_identity':sum(not r.get('setup_id') for r in independent.values()),
+            'notice':'相同setup_id保留首次；舊資料無型態身份仍按日期觀察，不宣稱彼此獨立。',
+            'groups':{k:{str(h):{'mature':sum(r.get(f'return_{h}d') is not None for r in rows),
+                               'pending':sum(r.get(f'return_{h}d') is None for r in rows),
+                               'positive_price_return_pct':_known_rate(rows,f'hit_{h}d')} for h in (1,3,5,10)} for k,rows in groups.items()}},
         "horizon_samples": {
             str(days): {"mature": sum(row.get(f"return_{days}d") is not None for row in recent),
                         "pending": sum(row.get(f"return_{days}d") is None for row in recent)}

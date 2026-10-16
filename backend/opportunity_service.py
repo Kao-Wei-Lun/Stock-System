@@ -26,6 +26,7 @@ class OpportunityService:
         self._collection_lock = asyncio.Lock()
         self._market_lock = asyncio.Lock()
         self._health = {}
+        self._eligibility_cache = None
 
     def _open(self, now):
         return calendar.session(now.date())['status'] == 'open' and time(9) <= now.time().replace(tzinfo=None) <= time(13, 35)
@@ -93,6 +94,19 @@ class OpportunityService:
         path = self.log_dir/'opportunity_features'/f'features_{now.date()}.json'
         if path.exists(): return
         prior = calendar.previous_or_same(now.date()-timedelta(days=1))
+        manager=getattr(self.fetcher,'_fubon_manager',None)
+        if manager is not None:
+            from fubon_data_fetcher import _rows_from_fubon_candles
+            for ticker,symbol in (('^TWII','IX0001'),('^TWOII','IX0043')):
+                rows=await self.db.get_recent_ohlcv_rows(ticker,limit=21,end_date=prior)
+                if len(rows)<21 or str(rows[-1]['date'])[:10]!=prior:
+                    try:
+                        payload=await asyncio.wait_for(manager.fetch_stock_historical_candles(symbol,
+                            from_date=str(now.date()-timedelta(days=80)),to_date=prior,timeframe='D',adjusted=False,sort='asc'),20)
+                        if (payload or {}).get('symbol')!=symbol:raise ValueError('指數來源身份不符')
+                        await self.db.upsert_ohlcv_batch(ticker,_rows_from_fubon_candles(payload),'1d')
+                    except Exception as exc:
+                        self._health.setdefault('features',{})[ticker]=type(exc).__name__
         universe = await self.db.list_tw_equity_universe(active_only=True, include_etf=False, markets=['TSE','OTC'])
         sectors = {r['ticker']:r.get('sector') for r in universe}
         tickers = list(sectors)+['^TWII','^TWOII']
@@ -128,7 +142,25 @@ class OpportunityService:
                     results[index] = None
         else:
             errors.append({'component': 'provider', 'error_type': 'NotConfigured'})
+        eligibility = {}
+        as_of = now or datetime.now(TZ)
+        if self.pipeline_mode and results[0] is not None:
+            try:
+                cache=self._eligibility_cache
+                if not cache or cache[0]!=str(as_of.date()) or monotonic()-cache[1]>600:
+                    from market_breadth import _quote_reason
+                    valid={q['ticker'] for payload in results[1:] if isinstance(payload,dict) for q in payload.get('data',[]) if q.get('ticker') and not _quote_reason(q,as_of)}
+                    eligibility=await asyncio.wait_for(self.db.get_tw_day_exclusions([r['ticker'] for r in results[0]],str(as_of.date()),valid),8)
+                    self._eligibility_cache=(str(as_of.date()),monotonic(),eligibility)
+                else: eligibility=cache[2]
+                excluded={r['ticker'] for r in eligibility.get('exclusions',[])}
+                results[0]=[r for r in results[0] if r['ticker'] not in excluded]
+                for i in (1,2):
+                    if isinstance(results[i],dict):results[i]={**results[i],'data':[q for q in results[i].get('data',[]) if q.get('ticker') not in excluded]}
+            except Exception as exc:
+                errors.append({'component':'dated_eligibility','error_type':type(exc).__name__})
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
+        result['dated_eligibility'] = eligibility
         result['source_errors'] = errors
         from market_discovery import discover, save_discovery
         as_of=now or datetime.now(TZ)
