@@ -39,3 +39,15 @@ async def test_production_evaluation_does_not_wait_for_fetches(tmp_path):
     await service.evaluate(datetime(2026,10,5,9,4,tzinfo=TZ))
     fetch.assert_not_awaited()
     assert service.snapshot('2026-10-05')['pipeline']['evaluation']['status'] == 'complete'
+
+
+def test_terminal_plan_stays_removed_after_empty_round_and_restart(tmp_path, monkeypatch):
+    from opportunity_tracking import persist_snapshot
+    now = datetime(2026, 10, 5, 9, 4, tzinfo=TZ)
+    rejected = {**plan(), 'execution_status': 'too_extended', 'events': [], 'quality': 'current'}
+    persist_snapshot(tmp_path, [rejected], now)
+    persist_snapshot(tmp_path, [], now)
+    monkeypatch.setattr('opportunity_service.load_frozen_plans', lambda *_: [plan()])
+    restarted = OpportunityService(None, None, tmp_path, pipeline_mode=True)
+    selected, queue = restarted._select(now)
+    assert selected == [] and queue == []

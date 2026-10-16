@@ -93,7 +93,9 @@ def save_observation_events(folder, items, now):
     for item in items:
         result=item.get('opening_retest') or {}
         if result.get('status')!='confirmed_observation' or not item.get('created_at'):continue
-        key=hashlib.sha256(f"{VERSION}:{item['ticker']}:{item['created_at']}:{result['bar_time']}".encode()).hexdigest()[:24]
+        # One first observation per admitted setup, even if a later data repair
+        # changes the inferred retest minute. Never count that repair as a win.
+        key=hashlib.sha256(f"{VERSION}:{item['ticker']}:{item['created_at']}".encode()).hexdigest()[:24]
         known.setdefault(key,{'event_id':key,'setup_id':key,'ticker':item['ticker'],'sector':item.get('sector'),
             'instrument_type':'個股','signal_date':str(now.date()),'signal_status':'watch_only',
             'strategy_id':'opening_range_retest','strategy_version':VERSION,'close':result['close'],

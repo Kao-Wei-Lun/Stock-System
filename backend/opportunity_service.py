@@ -34,7 +34,9 @@ class OpportunityService:
     def _select(self, now):
         plans = load_frozen_plans(self.log_dir, now)
         candidates = admit(self.log_dir, self._discovery, now) if self.pipeline_mode else []
-        return select_plans(plans, candidates, self.snapshot(str(now.date())).get('items', []), now, calendar.sessions_after)
+        snapshot = self.snapshot(str(now.date()))
+        states = [{'plan_id': key, 'execution_status': value} for key, value in (snapshot.get('plan_states') or {}).items()]
+        return select_plans(plans, candidates, states + snapshot.get('items', []), now, calendar.sessions_after)
 
     async def refresh_market(self, now=None):
         now = now or datetime.now(TZ)

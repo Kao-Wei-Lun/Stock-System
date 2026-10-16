@@ -41,6 +41,8 @@ def test_research_observation_is_immutable_and_deduplicated(tmp_path):
         'available_at':'2026-10-15T09:21:00+08:00','close':101,'opening_high':100,'invalidation_price':98}}
     first=save_observation_events(tmp_path,[item],'2026-10-15T09:21:00+08:00')
     item['opening_retest']['close']=999
+    item['opening_retest']['bar_time']='2026-10-15T09:21:00+08:00'
+    item['opening_retest']['available_at']='2026-10-15T09:22:00+08:00'
     again=save_observation_events(tmp_path,[item],'2026-10-15T09:22:00+08:00')
     assert first==again and again['signals'][0]['close']==101
     assert (tmp_path/'research_signals/signals_2026-10-15.json').exists()

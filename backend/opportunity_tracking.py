@@ -189,6 +189,11 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_br
     budget = allocate_stock_budget(risk_profile, items, now)
     from opportunity_research import save_observation_events
     research_signals = save_observation_events(log_dir, items, now)
+    # Remember terminal states even after a plan leaves the limited work queue.
+    # Otherwise the next round (or restart) would resurrect a rejected setup.
+    plan_states = dict(previous.get('plan_states') or {})
+    for item in previous.get('items', []) + items:
+        plan_states[item['plan_id']] = item.get('execution_status')
     snapshot = {'version': VERSION, 'status': 'available' if items else 'awaiting_plans', 'date': day, 'as_of': now.isoformat(),
                 'items': items, 'events': list(events.values()), 'counts': dict(Counter(i['execution_status'] for i in items)),
                 'omitted_plans': omitted, 'new_events': new, 'watchlist_only': True,
@@ -198,6 +203,7 @@ def persist_snapshot(log_dir, items, now, *, omitted=0, previous=None, market_br
                 'market_discovery': discovery,
                 'pipeline': pipeline or {}, 'queue': queue or [],
                 'research_observation_count': len(research_signals['signals']),
+                'plan_states': plan_states,
                 'notice': '觀察條件不是成交或獲利保證；未連接真實下單。' if items else '尚無盤後凍結計畫；下一次報告產生合格計畫後才開始追蹤。'}
     folder = Path(log_dir) / 'opportunities'
     folder.mkdir(parents=True, exist_ok=True)
