@@ -94,6 +94,12 @@ class AlertUpdatePayload(BaseModel):
 # ─── Quote ───────────────────────────────────────────────────
 
 class QuoteResponse(BaseModel):
+    trade_value: float | None = None
+    trade_volume_at_bid: float | None = None
+    trade_volume_at_ask: float | None = None
+    average_price: float | None = None
+    trade_serial: int | str | None = None
+    is_trial: bool | None = None
     ticker: str
     source: str
     quote_type: str

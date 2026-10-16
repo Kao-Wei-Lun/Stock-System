@@ -58,6 +58,9 @@ fubon_realtime_pool = FubonRealtimeSubscriptionPool(
     fubon_manager,
     resolve_futopt_contract=_resolve_realtime_futopt_contract,
 )
+from flow_stream import StockFlowStream
+stock_flow_stream = StockFlowStream(Path(__file__).resolve().parents[1]/'log', fubon_realtime_pool, fubon_manager)
+opportunity_service.flow_stream = stock_flow_stream
 fubon_futopt_provider.configure_margin_manager_provider(fubon_realtime_pool.get_futures_manager)
 quote_provider = HybridQuoteProvider(fubon_quote_provider, yahoo_quote_provider)
 external_notifier = ExternalNotificationDispatcher.from_env()

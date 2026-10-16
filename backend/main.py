@@ -561,6 +561,7 @@ background_scheduler = BackgroundScheduler(
     collect_opportunity_minutes=opportunity_service.collect_minutes,
     refresh_company_evidence=__import__('providers').company_evidence_service.refresh,
     repair_report_data=__import__('providers').report_data_repair.refresh,
+    stock_flow_stream=__import__('providers').stock_flow_stream,
         sync_market_intelligence_snapshot=sync_market_intelligence_snapshot,
         get_subscribed_tickers=ws_manager.get_subscribed_tickers,
         broadcast_to_ticker=ws_manager.broadcast_to_ticker,

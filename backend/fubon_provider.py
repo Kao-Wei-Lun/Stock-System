@@ -1094,6 +1094,7 @@ class FubonSDKManager:
         if not payload:
             return
         state = self._ws_state[market_type]
+        payload['stream_session'] = f"{self._ws_generation}:{state.get('last_connected_at')}"
         state["last_message_at"] = datetime.now(timezone.utc).isoformat()
         state["state"] = "connected"
         self._update_subscription_state(payload)

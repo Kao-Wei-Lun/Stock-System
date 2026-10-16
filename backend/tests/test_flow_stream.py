@@ -1,0 +1,111 @@
+from datetime import datetime, timedelta
+import gzip
+import json
+from flow_stream import StockFlowStream, unit_evidence, trade_side
+from opportunity_tracking import TZ
+
+START=datetime(2026,10,16,9,tzinfo=TZ)
+
+
+def message(seconds, channel='trades', **kwargs):
+    stamp=START+timedelta(seconds=seconds)
+    data={'symbol':'2330','market':'TSE','price':10,'bid':9.9,'ask':10,'size':1,'volume':100+seconds,
+          'serial':seconds,'time':int(stamp.timestamp()*1000000),'isContinuous':True,**kwargs}
+    if channel=='aggregates':
+        data.update(lastUpdated=data['time'],avgPrice=10,closePrice=10,
+                    total={'tradeVolume':100+seconds*10,'tradeValue':(100+seconds*10)*10000,
+                           'tradeVolumeAtBid':40+seconds*4,'tradeVolumeAtAsk':50+seconds*5})
+    return {'market_type':'stock','event':'data','channel':channel,'account_id':1,'stream_session':'epoch1','data':data}
+
+
+def stream(tmp_path):
+    result=StockFlowStream(tmp_path);result.desired=frozenset(['2330.TW']);return result
+
+
+def test_aggregate_delta_unit_reconciliation_and_unknown_volume(tmp_path):
+    s=stream(tmp_path)
+    for second in range(61):s.process(message(second,'aggregates'),START+timedelta(seconds=second))
+    result=s.view(START+timedelta(seconds=60))['items'][0]
+    assert result['unit_evidence']['factor']==1000
+    w=result['windows']['1']
+    assert w['volume']==600 and w['at_bid']==240 and w['at_ask']==300 and w['unclassified_volume']==60
+    assert w['classified_pct']==90 and w['amount']==6000000
+    assert 'estimated_net_amount' not in w
+
+
+def test_trade_reconciliation_duplicates_trial_and_ambiguous_side(tmp_path):
+    s=stream(tmp_path)
+    for second in range(61):s.process(message(second),START+timedelta(seconds=second))
+    # Unit proof is independently obtained; no assumption that size means shares.
+    s.states['2330.TW']['unit']=unit_evidence(message(60,'aggregates')['data'])
+    s.process(message(60),START+timedelta(seconds=60))
+    result=s.view(START+timedelta(seconds=60))['items'][0]['windows']['1']
+    assert result['status']=='available' and result['estimated_net_amount']==600000
+    assert s.counters['duplicates']==1
+    assert trade_side(message(0,bid=10,ask=10)['data'])=='unknown'
+    assert trade_side(message(0,isTrial=True)['data'])=='unknown'
+    assert trade_side(message(0,isContinuous=False)['data'])=='unknown'
+    assert trade_side(message(0,price=9.95)['data'])=='unknown'
+    s.process(message(61,isTrial=True),START+timedelta(seconds=61))
+    assert s.counters['trial_excluded']==1
+    s._archive(s.pending)
+    records=[json.loads(line) for line in gzip.open(next((tmp_path/'flow_stream_events').rglob('*.gz')),'rt',encoding='utf8')]
+    assert len(records)==61 and len({r['serial'] for r in records})==61
+
+
+def test_missing_trade_reconnect_and_conflicting_duplicate_do_not_show_flow(tmp_path):
+    s=stream(tmp_path)
+    for second in range(61):
+        if second!=30:s.process(message(second),START+timedelta(seconds=second))
+    assert s.view(START+timedelta(seconds=60))['items'][0]['windows']['1']['status']=='gap'
+    restart=message(61);restart['stream_session']='epoch2'
+    s.process(restart,START+timedelta(seconds=61))
+    assert s.view(START+timedelta(seconds=61))['items'][0]['windows']['1']['status']=='warming_up'
+    restart['data']['size']=5;s.process(restart,START+timedelta(seconds=61))
+    assert s.counters['duplicate_conflict']==1 and not s.states['2330.TW']['trades']
+
+
+def test_unknown_unit_and_source_inconsistency_stay_unknown(tmp_path):
+    assert unit_evidence({'total':{'tradeValue':12345,'tradeVolume':1},'avgPrice':10}) is None
+    s=stream(tmp_path)
+    for second in range(61):s.process(message(second),START+timedelta(seconds=second))
+    w=s.view(START+timedelta(seconds=60))['items'][0]['windows']['1']
+    assert w['estimated_net_amount'] is None and not w['unit_verified']
+
+
+def test_no_trade_requires_explicit_same_counter_observations(tmp_path):
+    s=stream(tmp_path)
+    for second in range(121):
+        m=message(second,'aggregates');m['data']['total']=message(0,'aggregates')['data']['total']
+        s.process(m,START+timedelta(seconds=second))
+    proof=s.no_trade('2330.TW',START+timedelta(seconds=120))
+    assert proof and proof[-1]['start']=='2026-10-16T09:01:00+08:00'
+    assert proof[-1]['end']=='2026-10-16T09:02:00+08:00'
+    s._drop_generation+=1
+    assert s.no_trade('2330.TW',START+timedelta(seconds=120))==[]
+
+
+def test_queue_capacity_and_immediate_drop_visibility(tmp_path):
+    s=StockFlowStream(tmp_path,capacity=1);s.desired=frozenset(['2330.TW'])
+    s.enqueue(message(0));s.enqueue(message(1))
+    assert s.queue.qsize()==1 and s.counters['dropped']==1
+    s.process(message(0),START)
+    assert s.view(START)['items'][0]['windows']['1']['status']=='gap'
+
+
+def test_busy_books_archive_every_second_and_expire(tmp_path):
+    s=stream(tmp_path)
+    for tenth in range(31):
+        second=tenth/10
+        s.process(message(second,'books',bids=[{'price':9.9,'size':2}],asks=[{'price':10,'size':1}]),START+timedelta(seconds=second))
+    assert len(s.pending)==4
+    assert s.view(START+timedelta(seconds=14))['items'][0]['books']['imbalance'] is None
+
+
+def test_same_timestamp_executions_are_not_lost_at_window_boundary(tmp_path):
+    s=stream(tmp_path)
+    s.process(message(0),START)
+    for second in range(1,61):
+        s.process(message(second,volume=100+second*2-1,serial=second*2),START+timedelta(seconds=second))
+        s.process(message(second,volume=100+second*2,serial=second*2+1),START+timedelta(seconds=second))
+    assert s.view(START+timedelta(seconds=60))['items'][0]['windows']['1']['status']=='available'

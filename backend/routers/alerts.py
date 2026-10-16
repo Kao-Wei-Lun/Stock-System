@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 from datetime import date
 from datetime import datetime
 from portfolio_budget import StockRiskProfile, TZ, read_profile, save_profile, allocate_stock_budget
-from providers import opportunity_service, capital_flow_service
+from providers import opportunity_service, capital_flow_service, stock_flow_stream
 
 from database import DEFAULT_OWNER_ID, db
 from schemas import (
@@ -23,6 +23,11 @@ async def get_capital_flow(report_date: date | None = None, cutoff: datetime | N
     if cutoff and report_date and cutoff.astimezone(TZ).date()!=report_date:
         raise HTTPException(400,'截止時間與報告日期不符')
     return capital_flow_service.snapshot(str(report_date) if report_date else None,cutoff)
+
+
+@router.get('/capital-flow/stream')
+async def get_stock_flow_stream():
+    return stock_flow_stream.view()
 
 
 @router.get('/opportunities/risk-profile')

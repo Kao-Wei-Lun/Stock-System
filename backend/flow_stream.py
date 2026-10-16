@@ -1,0 +1,268 @@
+"""Bounded stock-only stream consumer with separate immutable trade evidence."""
+import asyncio
+from collections import Counter, deque
+from datetime import datetime, timedelta, time
+import gzip
+import json
+from pathlib import Path
+from queue import Queue, Empty, Full
+from time import monotonic
+from uuid import uuid4
+from capital_flow import finite, NOTICE, instrument
+from fubon_quote_provider import fubon_timestamp_to_iso
+from stock_bar_time import instant
+from opportunity_queue import save_json
+
+VERSION='stock-flow-stream-v1'
+
+
+def unit_evidence(raw):
+    total=raw.get('total') or {}
+    amount,volume,average=total.get('tradeValue'),total.get('tradeVolume'),raw.get('avgPrice')
+    if not all(finite(v,.000001) for v in (amount,volume,average)):return None
+    ratio=float(amount)/float(volume)/float(average)
+    factor=min((1,1000),key=lambda v:abs(v-ratio))
+    if abs(ratio/factor-1)>.005:return None
+    return {'factor':factor,'volume_unit':'share' if factor==1 else 'lot_1000',
+            'method':'cumulative_amount_volume_average_reconciliation','relative_error':abs(ratio/factor-1),
+            'trade_value':amount,'trade_volume':volume,'average_price':average}
+
+
+def trade_side(raw):
+    if raw.get('isTrial') or not raw.get('isContinuous') or raw.get('isOpen') or raw.get('isClose'):return 'unknown'
+    bid,ask,price=raw.get('bid'),raw.get('ask'),raw.get('price')
+    if not all(finite(v,.000001) for v in (bid,ask,price)) or float(bid)>=float(ask):return 'unknown'
+    if float(price)>=float(ask):return 'buy_estimate'
+    if float(price)<=float(bid):return 'sell_estimate'
+    return 'unknown'
+
+
+class StockFlowStream:
+    def __init__(self, folder, pool=None, manager=None, capacity=10000):
+        self.folder=Path(folder);self.pool=pool;self.manager=manager
+        self.queue=Queue(maxsize=capacity);self.desired=frozenset();self.states={};self.counters=Counter()
+        self.run_id=uuid4().hex;self.pending=[];self.latest={};self._health={}
+        self._held={};self._last_unit_attempt={};self._drop_generation=0;self._last_flush=0;self._last_publish=0
+        self._candidate_tickers=[]
+
+    def set_candidates(self, items):
+        self._candidate_tickers=list(dict.fromkeys(r['ticker'] for r in items if r.get('ticker','').endswith(('.TW','.TWO')) and instrument(r)=='stock'))[:20]
+
+    async def maintain(self):
+        now=instant(datetime.now().astimezone())
+        from tw_trading_calendar import calendar
+        if calendar.session(now.date())['status']!='open' or not time(9)<=now.time().replace(tzinfo=None)<=time(13,35):
+            self.desired=frozenset()
+        else:
+            tick=monotonic()
+            for ticker in self._candidate_tickers:self._held[ticker]=tick
+            self._held={t:v for t,v in self._held.items() if tick-v<600}
+            selected=(self._candidate_tickers+[t for t in self._held if t not in self._candidate_tickers])[:30]
+            self.desired=frozenset(selected)
+        if self.pool:
+            await self.pool.set_source_tickers('stock-capital-flow',self.desired,wait_for_assignments=False)
+            self._health['subscriptions']=self.pool.get_source_assignment_status('stock-capital-flow')
+        self.states={t:s for t,s in self.states.items() if t in self.desired}
+        # Normal aggregates self-calibrate. Speed has no average/amount fields;
+        # at most two read-only quote requests per maintenance cycle establish units.
+        if self.manager:
+            missing=[t for t in sorted(self.desired) if t in self.states and not self.states[t].get('unit') and monotonic()-self._last_unit_attempt.get(t,-9999)>600][:2]
+            for ticker in missing:
+                self._last_unit_attempt[ticker]=monotonic()
+                try:
+                    raw=await asyncio.wait_for(self.manager.fetch_stock_quote(ticker.split('.')[0]),5)
+                    proof=unit_evidence(raw or {})
+                    if proof and (raw or {}).get('symbol')==ticker.split('.')[0]:
+                        state=self.states.get(ticker)
+                        if state:
+                            proof['available_at']=now.isoformat();state['unit']=proof
+                except Exception as exc:self._health['unit_error']=type(exc).__name__
+        self._health['as_of']=now.isoformat()
+        return 0
+
+    def enqueue(self, message):
+        if message.get('market_type')!='stock' or message.get('event')!='data':return
+        raw=message.get('data') or {};market=raw.get('market')
+        ticker=str(raw.get('symbol',''))+('.TW' if market=='TSE' or raw.get('exchange')=='TWSE' else '.TWO')
+        if ticker not in self.desired or message.get('channel') not in ('aggregates','trades','books'):return
+        try:self.queue.put_nowait((message,datetime.now().astimezone().isoformat(),self._drop_generation))
+        except Full:
+            self.counters['dropped']+=1;self._drop_generation+=1
+
+    def process(self, message, received_at, generation=0):
+        raw=message.get('data') or {};market=raw.get('market') or ('TSE' if raw.get('exchange')=='TWSE' else 'OTC')
+        ticker=str(raw.get('symbol',''))+('.TW' if market=='TSE' else '.TWO')
+        received=instant(received_at)
+        stamp_text=fubon_timestamp_to_iso(raw.get('lastUpdated') or raw.get('time'))
+        if not stamp_text:self.counters['invalid_time']+=1;return
+        stamp=instant(stamp_text)
+        if stamp.date()!=received.date() or stamp>received+timedelta(seconds=1) or not time(9)<=stamp.time().replace(tzinfo=None)<=time(13,30):
+            self.counters['invalid_time']+=1;return
+        session=f"{self.run_id}:{message.get('account_id')}:{message.get('stream_session','unknown')}:{stamp.date()}:{generation}"
+        state=self.states.get(ticker)
+        if not state or state['session']!=session:
+            state={'session':session,'ticker':ticker,'market':market,'started_at':received.isoformat(),
+                   'aggregates':deque(maxlen=2000),'trades':deque(maxlen=20000),'seen':{},'seen_order':deque(),
+                   'unit':None,'books':None,'no_trade':deque(maxlen=300),'last':{},'gaps':0,'generation':generation,'zero_anchor':None}
+            self.states[ticker]=state
+        channel=message['channel'];last=state['last'].get(channel)
+        if last and stamp<instant(last):self.counters['out_of_order']+=1;return
+        state['last'][channel]=stamp.isoformat();state['received_at']=received.isoformat()
+        if raw.get('isTrial'):
+            self.counters['trial_excluded']+=1;return
+        event={'version':VERSION,'source':'fubon_neo','market':market,'ticker':ticker,'channel':channel,
+               'event_time':stamp.isoformat(),'received_at':received.isoformat(),'segment':session,
+               'is_trial':False,'scope':'regular_lot_excludes_block','amount_currency':'TWD',
+               'volume_unit':(state.get('unit') or {}).get('volume_unit','source_unit_unverified')}
+        if channel=='aggregates':
+            total=raw.get('total') or {}
+            if not all(finite(total.get(k)) for k in ('tradeVolume','tradeValue')):return
+            proof=unit_evidence(raw)
+            if proof:state['unit']={**proof,'available_at':received.isoformat()}
+            event['volume_unit']=(state.get('unit') or {}).get('volume_unit','source_unit_unverified')
+            event.update(volume=total['tradeVolume'],amount=total['tradeValue'],at_bid=total.get('tradeVolumeAtBid'),
+                         at_ask=total.get('tradeVolumeAtAsk'),average_price=raw.get('avgPrice'),price=raw.get('closePrice'))
+            history=state['aggregates']
+            if history and (event['volume']<history[-1]['volume'] or event['amount']<history[-1]['amount']):
+                history.clear();state['no_trade'].clear();state['zero_anchor']=None;state['gaps']+=1
+            if history and event['volume']==history[-1]['volume'] and event['amount']==history[-1]['amount']:
+                # Two explicit cumulative observations can prove the intervening
+                # no-trade interval; a heartbeat alone cannot prove zero volume.
+                state['zero_anchor']=state['zero_anchor'] or history[-1]['event_time']
+                start=instant(state['zero_anchor']);whole=start.replace(second=0,microsecond=0)+timedelta(minutes=1)
+                if stamp>=whole+timedelta(minutes=1):
+                    state['no_trade'].append({'start':whole.isoformat(),'end':stamp.replace(second=0,microsecond=0).isoformat(),
+                        'status':'verified_no_trade','continuous':True,'source':'fubon_aggregate_cumulative',
+                        'volume_start':event['volume'],'volume_end':event['volume'],'observed_at':received.isoformat()})
+            else:state['zero_anchor']=None
+            # Cumulative observations can be sampled; trades cannot be coalesced.
+            if history and (stamp-instant(history[-1]['event_time'])).total_seconds()<1:return
+            history.append(event);self.pending.append(event)
+        elif channel=='trades':
+            if raw.get('serial') is None or not finite(raw.get('price'),.000001) or not finite(raw.get('size'),.000001) or not finite(raw.get('volume')):
+                state['gaps']+=1;self.counters['invalid_trade']+=1;return
+            key=(str(stamp.date()),str(raw['serial']))
+            signature=(raw['price'],raw['size'],raw['volume'],raw.get('bid'),raw.get('ask'))
+            if key in state['seen']:
+                if state['seen'][key]!=signature:state['trades'].clear();state['gaps']+=1;self.counters['duplicate_conflict']+=1
+                else:self.counters['duplicates']+=1
+                return
+            state['seen'][key]=signature;state['seen_order'].append(key)
+            if len(state['seen_order'])>20000:state['seen'].pop(state['seen_order'].popleft(),None)
+            event.update(serial=raw['serial'],price=raw['price'],size=raw['size'],volume=raw['volume'],bid=raw.get('bid'),ask=raw.get('ask'),
+                         is_continuous=bool(raw.get('isContinuous')),side=trade_side(raw))
+            history=state['trades']
+            if history and event['volume']<history[-1]['volume']:history.clear();state['gaps']+=1
+            if len(history)==history.maxlen:state['gaps']+=1
+            history.append(event);self.pending.append(event)
+        elif channel=='books':
+            if not raw.get('isContinuous'):return
+            bids,asks=raw.get('bids') or [],raw.get('asks') or []
+            if not bids or not asks or not all(finite(r.get('size')) and finite(r.get('price'),.000001) for r in bids+asks):return
+            if bids[0]['price']>=asks[0]['price']:return
+            buy=sum(float(r['size']) for r in bids[:5]);sell=sum(float(r['size']) for r in asks[:5])
+            event.update(bids=bids[:5],asks=asks[:5],imbalance=(buy-sell)/(buy+sell) if buy+sell>0 else None,
+                         spread=float(asks[0]['price'])-float(bids[0]['price']))
+            state['books']=event
+            archived=state.get('book_archived_at')
+            if not archived or (stamp-instant(archived)).total_seconds()>=1:
+                self.pending.append(event);state['book_archived_at']=stamp.isoformat()
+        self.counters['processed']+=1
+
+    def no_trade(self, ticker, now):
+        state=self.states.get(ticker,{})
+        if state.get('generation')!=self._drop_generation:return []
+        return [r for r in state.get('no_trade',[]) if instant(r['observed_at'])<=instant(now)]
+
+    def view(self, now=None):
+        now=instant(now or datetime.now().astimezone());rows=[]
+        for ticker in sorted(self.desired):
+            state=self.states.get(ticker)
+            if not state:
+                rows.append({'ticker':ticker,'status':'awaiting_subscription','windows':{}});continue
+            windows={}
+            for minutes in (1,5):
+                aggregates=list(state['aggregates']);trades=list(state['trades']);history=aggregates or trades
+                target=now-timedelta(minutes=minutes)
+                eligible=[r for r in history if instant(r['event_time'])<=target]
+                base=eligible[-1] if eligible else None;end=history[-1] if history else None
+                result={'status':'warming_up','reason':'尚無完整且新鮮的區間資料'}
+                if base and end and (target-instant(base['event_time'])).total_seconds()<=5 and 0<=(now-instant(end['event_time'])).total_seconds()<=10:
+                    delta=float(end['volume'])-float(base['volume'])
+                    if delta>=0:
+                        result={'status':'available','start':base['event_time'],'end':end['event_time'],'volume':delta,
+                                'volume_unit':(state.get('unit') or {}).get('volume_unit','source_unit_unverified')}
+                        if aggregates:
+                            if all(finite(r.get(k)) for r in (base,end) for k in ('at_bid','at_ask')):
+                                bid=float(end['at_bid'])-float(base['at_bid']);ask=float(end['at_ask'])-float(base['at_ask']);unknown=delta-bid-ask
+                                if min(bid,ask,unknown)>=0:
+                                    result.update(method='provider_cumulative_volume',at_bid=bid,at_ask=ask,unclassified_volume=unknown,
+                                        at_ask_pct=ask/delta*100 if delta>0 else None,classified_pct=(ask+bid)/delta*100 if delta>0 else None,
+                                        amount=float(end['amount'])-float(base['amount']))
+                                else:result={'status':'inconsistent','reason':'內外盤與總量不一致'}
+                            else:result={'status':'unavailable','reason':'來源未提供完整內外盤量'}
+                        else:
+                            # Serial identity, not timestamp alone: several executions
+                            # may have the same microsecond at the window boundary.
+                            batch=trades[trades.index(base)+1:]
+                            observed=sum(float(r['size']) for r in batch)
+                            if abs(observed-delta)>1e-6:
+                                result={'status':'gap','reason':'逐筆單量與累計量未對上','observed_volume':observed,'expected_volume':delta}
+                            else:
+                                factor=(state.get('unit') or {}).get('factor')
+                                amounts={side:sum(float(r['price'])*float(r['size'])*factor for r in batch if r['side']==side) if factor else None for side in ('buy_estimate','sell_estimate','unknown')}
+                                result.update(method='quote_rule_estimate',amounts=amounts,unit_verified=bool(factor),
+                                    estimated_net_amount=amounts['buy_estimate']-amounts['sell_estimate'] if factor else None,
+                                    classified_pct=sum(float(r['size']) for r in batch if r['side']!='unknown')/observed*100 if observed>0 else None)
+                if state['generation']!=self._drop_generation or self._health.get('archive_error'):
+                    result={'status':'gap','reason':'串流或封存遺失，等待重新建立完整區間'}
+                windows[str(minutes)]=result
+            books=state['books']
+            if books and (now-instant(books['event_time'])).total_seconds()>10:books={**books,'stale':True,'imbalance':None}
+            rows.append({'ticker':ticker,'status':'observing','segment':state['session'],'started_at':state['started_at'],
+                         'received_at':state.get('received_at'),'windows':windows,'books':books,'unit_evidence':state['unit'],
+                         'gap_count':state['gaps'],'source_mode':'Normal' if state['aggregates'] else 'Speed',
+                         'price':history[-1].get('price') if history and (now-instant(history[-1]['event_time'])).total_seconds()<=10 else None,
+                         'average_price':state['aggregates'][-1].get('average_price') if state['aggregates'] and state['unit'] and (now-instant(state['aggregates'][-1]['event_time'])).total_seconds()<=10 else None})
+        return {'version':VERSION,'as_of':now.isoformat(),'items':rows,'counters':dict(self.counters),
+                'queue_depth':self.queue.qsize(),'health':self._health,'notice':NOTICE}
+
+    def _archive(self, batch):
+        grouped={}
+        for row in batch:grouped.setdefault(row['event_time'][:13].replace(':',''),[]).append(row)
+        for key,rows in grouped.items():
+            path=self.folder/'flow_stream_events'/key[:10]/(key+'.jsonl.gz');path.parent.mkdir(parents=True,exist_ok=True)
+            with gzip.open(path,'at',encoding='utf-8') as f:
+                for row in rows:f.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n')
+
+    async def run(self):
+        if self.pool:self.pool.register_message_handler(self.enqueue)
+        try:
+            while True:
+                batch=[]
+                for _ in range(1000):
+                    try:batch.append(self.queue.get_nowait())
+                    except Empty:break
+                for message,received,generation in batch:
+                    try:self.process(message,received,generation)
+                    except (ValueError,TypeError,KeyError):self.counters['invalid_message']+=1
+                if self.pending and (monotonic()-self._last_flush>=1 or len(self.pending)>=5000):
+                    pending=self.pending;self.pending=[]
+                    try:
+                        await asyncio.to_thread(self._archive,pending)
+                        self._health['archive_error']=None;self._health['archive_success_at']=datetime.now().astimezone().isoformat()
+                    except Exception as exc:
+                        self._health['archive_error']=type(exc).__name__;self.counters['archive_lost']+=len(pending);self._drop_generation+=1
+                    self._last_flush=monotonic()
+                if monotonic()-self._last_publish>=2:
+                    self.latest=self.view()
+                    await asyncio.to_thread(save_json,self.folder/'flow_stream'/'latest.json',self.latest)
+                    self._last_publish=monotonic()
+                await asyncio.sleep(.02 if batch else .2)
+        finally:
+            if self.pool:self.pool.unregister_message_handler(self.enqueue)
+            while not self.queue.empty():
+                try:
+                    message,received,generation=self.queue.get_nowait();self.process(message,received,generation)
+                except (Empty,ValueError,TypeError,KeyError):self.counters['shutdown_invalid']+=1
+            if self.pending:await asyncio.to_thread(self._archive,self.pending)

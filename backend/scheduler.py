@@ -96,6 +96,7 @@ class SchedulerDependencies:
     refresh_company_evidence: Any = None
     repair_report_data: Any = None
     sync_security_status: Any = None
+    stock_flow_stream: Any = None
 
 
 def next_security_status_sync(now):
@@ -838,7 +839,7 @@ async def fubon_ws_listener_loop(
     if not fubon_manager:
         return
 
-    queue: asyncio.Queue = asyncio.Queue()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=10000)
     loop = asyncio.get_running_loop()
     metrics = performance_metrics or realtime_performance_metrics
 
@@ -848,7 +849,10 @@ async def fubon_ws_listener_loop(
         received_at = time.perf_counter()
 
         def _enqueue() -> None:
-            queue.put_nowait((received_at, message))
+            try:queue.put_nowait((received_at, message))
+            except asyncio.QueueFull:
+                if hasattr(metrics,'record_ingress_drop'):metrics.record_ingress_drop()
+                return
             metrics.record_ingress(message.get("channel"), queue.qsize())
 
         try:
@@ -1279,6 +1283,11 @@ class BackgroundScheduler:
         else:
             self._log.info("Paper trading margin auto sync skipped (PAPER_MARGIN_AUTO_SYNC_ENABLED=false).")
 
+        if self._deps.stock_flow_stream is not None:
+            self._create_task('stock-flow-stream',self._deps.stock_flow_stream.run())
+            self._create_task('stock-flow-maintenance',alert_evaluator_loop(
+                self._job_callback('stock-flow-maintenance',self._deps.stock_flow_stream.maintain),
+                poll_interval_seconds=60,startup_delay_seconds=35,logger=self._log))
         if self._deps.fubon_manager:
             self._create_task(
                 "fubon-ws-listener",

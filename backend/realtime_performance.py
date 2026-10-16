@@ -49,6 +49,9 @@ class RealtimePerformanceMetrics:
             self._counters["broadcast"] += 1
             self._broadcast_latency_ms.append(max(0.0, float(duration_ms)))
 
+    def record_ingress_drop(self) -> None:
+        with self._lock:self._counters['ingress_dropped'] += 1
+
     def record_persistence_flush(self, queue_age_ms: float, *, coalesced: int = 0, dropped: int = 0) -> None:
         with self._lock:
             self._counters["persistence_flush"] += 1

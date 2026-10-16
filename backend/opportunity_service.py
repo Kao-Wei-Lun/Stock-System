@@ -28,6 +28,7 @@ class OpportunityService:
         self._health = {}
         self._eligibility_cache = None
         self.capital_flow = capital_flow
+        self.flow_stream = None
 
     def _open(self, now):
         return calendar.session(now.date())['status'] == 'open' and time(9) <= now.time().replace(tzinfo=None) <= time(13, 35)
@@ -46,6 +47,9 @@ class OpportunityService:
             started = monotonic()
             self._breadth = await self.collect_market_breadth(now)
             admit(self.log_dir, self._discovery, now)
+            if self.flow_stream:
+                selected,_=self._select(now)
+                self.flow_stream.set_candidates(selected)
             self._health['market'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3), 'status': self._breadth['status']}
             return 0
 
@@ -216,7 +220,8 @@ class OpportunityService:
                     # Include expected sessions even when both daily and minute
                     # sources miss an entire trading day. Holidays add no age.
                     dates = calendar.sessions_after(plan['signal_date'], now.date())
-                    item = evaluate_intraday_plan(plan, minute, now, dates)
+                    no_trade=self.flow_stream.no_trade(ticker,now) if self.flow_stream else ()
+                    item = evaluate_intraday_plan(plan, minute, now, dates,no_trade=no_trade)
                     repair_path=self.log_dir/'minute_backfill'/str(now.date())/(ticker+'.json')
                     if repair_path.exists():
                         item['repair']=json.loads(repair_path.read_text(encoding='utf-8'))
