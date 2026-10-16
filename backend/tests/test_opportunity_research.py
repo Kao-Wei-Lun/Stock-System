@@ -32,3 +32,15 @@ def test_opening_retest_requires_later_retest_and_no_pre_admission_break():
     assert opening_retest(rows,'2026-10-15T09:16:00+08:00',now)['status']=='watch_only'
     rows.pop(10)
     assert opening_retest(rows,'2026-10-15T09:15:00+08:00',now)['status']=='unavailable'
+
+
+def test_research_observation_is_immutable_and_deduplicated(tmp_path):
+    from opportunity_research import save_observation_events
+    item={'ticker':'2330.TW','created_at':'2026-10-15T09:15:00+08:00','opening_retest':{
+        'status':'confirmed_observation','bar_time':'2026-10-15T09:20:00+08:00',
+        'available_at':'2026-10-15T09:21:00+08:00','close':101,'opening_high':100,'invalidation_price':98}}
+    first=save_observation_events(tmp_path,[item],'2026-10-15T09:21:00+08:00')
+    item['opening_retest']['close']=999
+    again=save_observation_events(tmp_path,[item],'2026-10-15T09:22:00+08:00')
+    assert first==again and again['signals'][0]['close']==101
+    assert (tmp_path/'research_signals/signals_2026-10-15.json').exists()

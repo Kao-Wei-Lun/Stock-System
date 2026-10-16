@@ -49,7 +49,7 @@
       <p>{{ snapshot.market_discovery.notice }}</p>
       <p>多日特徵可用 {{ snapshot.market_discovery.feature_coverage ?? '未提供' }} 檔；盤中抗跌基準為有效樣本中位數，非加權指數。</p>
       <p>有效來源樣本 {{ snapshot.market_discovery.valid_sample_count }} 檔；時間 {{ formatTime(snapshot.market_discovery.as_of) }}。歷史對照 {{ snapshot.market_discovery.historical_sample_dates?.length || 0 }} 天。</p>
-      <p v-for="row in snapshot.market_discovery.items || []" :key="row.ticker">{{ row.ticker }} {{ row.name }} · {{ row.sector }}<br>{{ row.price }} · {{ row.change_pct }}% · 來源成交量 {{ row.volume }}<br>僅觀察；前五次入選 {{ row.previous_seen_dates?.length || 0 }} 次</p>
+      <p v-for="row in snapshot.market_discovery.items || []" :key="row.ticker">{{ row.ticker }} {{ row.name }} · {{ row.sector }}<br>{{ row.price }} · {{ row.change_pct }}% · 來源成交量 {{ row.volume }}<br>{{ row.research_labels?.map(researchName).join('、') || '快照觀察' }}<br>僅觀察；前五次入選 {{ row.previous_seen_dates?.length || 0 }} 次</p>
     </details>
     <article v-for="item in snapshot.items || []" :key="item.plan_id">
       <div class="head"><strong>{{ item.ticker }}</strong><span>{{ item.status_label || item.execution_status }}</span></div>

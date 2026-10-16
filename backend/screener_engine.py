@@ -1013,6 +1013,7 @@ class ScreenerEngine:
                 row = {**row, **dated_rows[-1]}
                 row['avg_volume'] = mean(float(r['volume']) for r in dated_rows[-21:-1])
                 row['quote_change_pct'] = (float(dated_rows[-1]['close'])/float(dated_rows[-2]['close'])-1)*100
+                row['quote_timestamp'] = report_date+'T13:30:00+08:00'
                 row['week_52_high'] = max(float(r['high']) for r in dated_rows)
                 row['week_52_low'] = min(float(r['low']) for r in dated_rows)
                 # Undated valuation metadata must not masquerade as historical fundamentals.

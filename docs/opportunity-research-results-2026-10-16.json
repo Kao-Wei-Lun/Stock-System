@@ -1,0 +1,36 @@
+{
+  "version": "stock-opportunity-research-v1",
+  "as_of": "2026-10-16",
+  "rules": {
+    "relative_5d_min_pp": 0,
+    "relative_20d_min_pp": 0,
+    "sector_up_min_pct": 60,
+    "sector_min_stocks": 5,
+    "opening_minutes": 15,
+    "retest_tolerance_pct": 0.2,
+    "resilience_min_pp": 2,
+    "research_only": true
+  },
+  "completed_forward_days": 0,
+  "observed_retest_events": 0,
+  "gate": {
+    "minimum_forward_days": 20,
+    "minimum_completed_independent_events": 50,
+    "passed": false
+  },
+  "conclusion": "研究資料尚不足以驗證成本後效果，維持僅觀察；未調參或宣稱勝率提升。",
+  "net_expectancy": null,
+  "drawdown": null,
+  "slippage_sensitivity": null,
+  "evidence": [],
+  "legacy_discovery": [
+    {
+      "date": "2026-10-15",
+      "count": 50,
+      "as_of": "2026-10-15T13:34:11.708410+08:00",
+      "usable_for_first_seen_backtest": false,
+      "reason": "舊收盤候選缺乏首次入選時刻，不假設盤中已知"
+    }
+  ],
+  "notice": "觀察觸發不是成交。達到最低樣本門檻仍須完整分段與集中度驗證，不能自動啟用策略。"
+}

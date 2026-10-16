@@ -56,3 +56,16 @@ def test_report_chip_enrichment_accepts_explicit_null_accumulation_profile(monke
         assert row['accumulation_profile']['chip']['latest_date']=='2026-10-15'
         assert row['accumulation_profile']['chip']['institutional_5d_sum'] is None
     finally:evidence.RUN.reset(token)
+
+
+def test_prior_context_is_archived_when_a_report_is_regenerated(monkeypatch,tmp_path):
+    from scripts import ai_daily_report_tw as report
+    monkeypatch.setattr(report,'_report_log_dir',lambda:tmp_path)
+    monkeypatch.setattr(report,'_http_json',lambda *a,**k:{})
+    monkeypatch.setattr(report,'_market_news_records',lambda *a,**k:[])
+    monkeypatch.setenv('DAILY_REPORT_AI_ANALYSIS_ENABLED','false')
+    report.build_report(base_url='http://example.invalid',report_date='2026-10-15')
+    path=tmp_path/'codex_report_context_2026-10-15.json';old=path.read_bytes()
+    report.build_report(base_url='http://example.invalid',report_date='2026-10-15')
+    assert path.read_bytes()!=old
+    assert any(p.read_bytes()==old for p in (tmp_path/'report_revisions/2026-10-15').glob('*.json'))

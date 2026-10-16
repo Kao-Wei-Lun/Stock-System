@@ -3,6 +3,9 @@ from collections import defaultdict
 from datetime import datetime, time, timedelta
 import math
 from statistics import mean, median
+import hashlib
+import json
+from pathlib import Path
 from stock_bar_time import instant, normalized
 
 VERSION = 'stock-opportunity-research-v1'
@@ -74,8 +77,30 @@ def opening_retest(rows, created_at, now):
             if float(row['low']) <= low: return {**base, 'status':'invalidated', 'reason':'跌破開盤區間低點'}
             if broken and float(row['low']) <= high*1.002 and float(row['close']) >= high:
                 return {**base, 'status':'confirmed_observation', 'break_time':broken, 'bar_time':stamp.isoformat(),
+                        'close':float(row['close']),
                         'available_at':(stamp+timedelta(minutes=1)).isoformat(), 'reason':'建立後先突破、後回測守住；非成交'}
             if float(row['close']) > high and broken is None: broken = stamp.isoformat()
         return base
     except (ValueError, TypeError, KeyError):
         return {**base, 'reason':'分鐘資料無效或衝突'}
+
+
+def save_observation_events(folder, items, now):
+    """Append immutable first observations for independent later price validation."""
+    now=instant(now);path=Path(folder)/'research_signals'/f'signals_{now.date()}.json'
+    payload=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'schema_version':2,'report_date':str(now.date()),'signals':[]}
+    known={r['event_id']:r for r in payload['signals']}
+    for item in items:
+        result=item.get('opening_retest') or {}
+        if result.get('status')!='confirmed_observation' or not item.get('created_at'):continue
+        key=hashlib.sha256(f"{VERSION}:{item['ticker']}:{item['created_at']}:{result['bar_time']}".encode()).hexdigest()[:24]
+        known.setdefault(key,{'event_id':key,'setup_id':key,'ticker':item['ticker'],'sector':item.get('sector'),
+            'instrument_type':'個股','signal_date':str(now.date()),'signal_status':'watch_only',
+            'strategy_id':'opening_range_retest','strategy_version':VERSION,'close':result['close'],
+            'created_at':item['created_at'],'available_at':result['available_at'],'observed_at':now.isoformat(),
+            'breakout_price':result['opening_high'],'signal_low':result['invalidation_price'],
+            'performance_basis':'signal_close_observation_not_executable_return','research_only':True})
+    payload['signals']=list(known.values())
+    path.parent.mkdir(parents=True,exist_ok=True);temp=path.with_suffix('.tmp')
+    temp.write_text(json.dumps(payload,ensure_ascii=False,allow_nan=False),encoding='utf-8');temp.replace(path)
+    return payload

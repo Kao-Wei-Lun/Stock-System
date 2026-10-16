@@ -1133,7 +1133,7 @@ def _news_event_digest(
             }
         )
 
-    return ("；".join(fragments) if fragments else "暫無重大新聞/事件", records)
+    return ("；".join(fragments) if fragments else "尚未取得可核實新聞／事件，不代表沒有重大事件", records)
 
 
 def _enrich_news_for_candidates(
@@ -1174,7 +1174,7 @@ def _enrich_ai_candidate_news(base_url: str, candidates: list[dict], *, report_d
             continue
         seen.add(ticker)
         existing_digest = str(item.get("news_event_digest") or "").strip()
-        if existing_digest and existing_digest != "暫無重大新聞/事件":
+        if existing_digest and existing_digest not in ("暫無重大新聞/事件", "尚未取得可核實新聞／事件，不代表沒有重大事件"):
             continue
         digest, records = _news_event_digest(
             base_url,
@@ -2950,7 +2950,7 @@ def _candidate_table_lines(title: str, candidates: list[dict]) -> list[str]:
                     _table_cell(_candidate_reason(it), width=76),
                     _table_cell(k_summary + "；" + _k_text(it), width=92),
                     _table_cell(_chip_text(it), width=70),
-                    _table_cell(it.get("news_event_digest") or "暫無重大新聞/事件", width=80),
+                    _table_cell(it.get("news_event_digest") or "尚未取得可核實新聞／事件", width=80),
                     _table_cell(_k_trade_plan(it), width=54),
                 ]
             )
