@@ -45,6 +45,7 @@ class StockFlowStream:
         self._held={};self._last_unit_attempt={};self._drop_generation=0;self._last_flush=0;self._last_publish=0
         self._candidate_tickers=[]
         self._audit_date=None
+        self._handler=self.enqueue
 
     def set_candidates(self, items):
         self._candidate_tickers=list(dict.fromkeys(r['ticker'] for r in items if r.get('ticker','').endswith(('.TW','.TWO')) and instrument(r)=='stock'))[:20]
@@ -56,11 +57,12 @@ class StockFlowStream:
             self.desired=frozenset()
         else:
             tick=monotonic()
-            for ticker in self._candidate_tickers:self._held[ticker]=tick
             self._held={t:v for t,v in self._held.items() if tick-v<600}
-            selected=(self._candidate_tickers+[t for t in self._held if t not in self._candidate_tickers])[:30]
+            selected=(list(self._held)+[t for t in self._candidate_tickers if t not in self._held])[:30]
+            for ticker in selected:self._held.setdefault(ticker,tick)
             self.desired=frozenset(selected)
         if self.pool:
+            await self.pool.set_source_tickers('stock-capital-flow-normal',sorted(self.desired)[:4],wait_for_assignments=False)
             await self.pool.set_source_tickers('stock-capital-flow',self.desired,wait_for_assignments=False)
             self._health['subscriptions']=self.pool.get_source_assignment_status('stock-capital-flow')
         self.states={t:s for t,s in self.states.items() if t in self.desired}
@@ -184,6 +186,7 @@ class StockFlowStream:
 
     def view(self, now=None):
         now=instant(now or datetime.now().astimezone());rows=[]
+        if self.pool:self._health['subscriptions']=self.pool.get_source_assignment_status('stock-capital-flow')
         for ticker in sorted(self.desired):
             state=self.states.get(ticker)
             if not state:
@@ -229,7 +232,7 @@ class StockFlowStream:
             if books and (now-instant(books['event_time'])).total_seconds()>10:books={**books,'stale':True,'imbalance':None}
             rows.append({'ticker':ticker,'status':'observing','segment':state['session'],'started_at':state['started_at'],
                          'received_at':state.get('received_at'),'windows':windows,'books':books,'unit_evidence':state['unit'],
-                         'gap_count':state['gaps'],'source_mode':'Normal' if state['aggregates'] else 'Speed',
+                         'gap_count':state['gaps'],'source_mode':'Normal' if state['aggregates'] else 'Speed' if state['trades'] else '尚無成交資料',
                          'price':history[-1].get('price') if history and (now-instant(history[-1]['event_time'])).total_seconds()<=10 else None,
                          'average_price':state['aggregates'][-1].get('average_price') if state['aggregates'] and state['unit'] and (now-instant(state['aggregates'][-1]['event_time'])).total_seconds()<=10 else None})
         return {'version':VERSION,'as_of':now.isoformat(),'items':rows,'counters':dict(self.counters),
@@ -244,7 +247,7 @@ class StockFlowStream:
                 for row in rows:f.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n')
 
     async def run(self):
-        if self.pool:self.pool.register_message_handler(self.enqueue)
+        if self.pool:self.pool.register_message_handler(self._handler)
         try:
             while True:
                 batch=[]
@@ -268,7 +271,7 @@ class StockFlowStream:
                     self._last_publish=monotonic()
                 await asyncio.sleep(.02 if batch else .2)
         finally:
-            if self.pool:self.pool.unregister_message_handler(self.enqueue)
+            if self.pool:self.pool.unregister_message_handler(self._handler)
             while not self.queue.empty():
                 try:
                     message,received,generation=self.queue.get_nowait();self.process(message,received,generation)

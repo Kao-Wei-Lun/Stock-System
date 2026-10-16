@@ -76,16 +76,18 @@ class DataQualityService:
         }
         scheduler_failed = int(scheduler_summary.get("failed_count") or 0)
         scheduler_stopped = int(scheduler_summary.get("unexpected_stopped_count") or 0)
+        scheduler_business_failed = int(scheduler_summary.get('business_failed_count') or 0)
         scheduler_ok = bool(
             scheduler_summary.get("running")
             and scheduler_summary.get("active_count", 0) > 0
             and scheduler_failed == 0
             and scheduler_stopped == 0
+            and scheduler_business_failed == 0
         )
         components["scheduler"] = _component(
             "healthy" if scheduler_ok else ("error" if scheduler_failed else "warning"),
             "背景排程運作中" if scheduler_ok else (
-                "背景排程有任務異常停止" if scheduler_failed else "背景排程未完整運作"
+                "背景排程有任務異常停止" if scheduler_failed else "背景工作持續失敗，請查看最後成功與錯誤" if scheduler_business_failed else "背景排程未完整運作"
             ),
             **scheduler_summary,
         )

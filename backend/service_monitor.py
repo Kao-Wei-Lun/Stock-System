@@ -50,7 +50,8 @@ def summarize(ready, scheduler, state=None, restart=None):
     provider = components.get('provider_warmup') or {}
     active, total = count(scheduler.get('active_count')), count(scheduler.get('task_count'))
     failed = count(scheduler.get('failed_count')) + count(scheduler.get('unexpected_stopped_count'))
-    scheduler_ok = bool(scheduler.get('running') and total > 0 and active == total and not failed)
+    business_failed=count(scheduler.get('business_failed_count'))
+    scheduler_ok = bool(scheduler.get('running') and total > 0 and active == total and not failed and not business_failed)
     api_ok = ready.get('ready') is True
     # An alive process, old health file, or HTTP 200 alone is not service health.
     if not api_ok or database.get('connected') is not True or frontend.get('available') is not True:
@@ -65,6 +66,7 @@ def summarize(ready, scheduler, state=None, restart=None):
         'frontend_available':frontend.get('available') is True,
         'provider_state':provider.get('state','unknown'),
         'scheduler_ok':scheduler_ok, 'active_tasks':active, 'total_tasks':total, 'failed_tasks':failed,
+        'business_failed_jobs':business_failed,
         'recorded_backend_pid':count(state.get('process_pid')) or None,
         'started_at':state.get('started_at'), 'crash_restarts':count(state.get('restart_count')),
         'last_restart_at':restart.get('completed_at'),
@@ -90,7 +92,7 @@ def status_line(snapshot):
             f"API：{'就緒' if snapshot['api_ready'] else '未就緒'} | "
             f"資料庫：{'正常' if snapshot['database_connected'] else '無法確認'} | "
             f"前端：{'可用' if snapshot['frontend_available'] else '無法確認'} | "
-            f"排程：{snapshot['active_tasks']}/{snapshot['total_tasks']} 異常 {snapshot['failed_tasks']}")
+            f"排程：{snapshot['active_tasks']}/{snapshot['total_tasks']} 異常 {snapshot['failed_tasks']} 工作失敗 {snapshot.get('business_failed_jobs',0)}")
 
 
 def main(argv=None):

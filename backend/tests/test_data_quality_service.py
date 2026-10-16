@@ -220,3 +220,13 @@ async def test_scheduler_failure_changes_component_to_error():
     )
     snapshot = await service.build_snapshot(now=REFERENCE)
     assert snapshot["components"]["scheduler"]["status"] == "error"
+
+
+@pytest.mark.anyio
+async def test_alive_scheduler_with_failed_business_work_is_not_healthy():
+    class Scheduler(HealthyScheduler):
+        def health_summary(self):return {**super().health_summary(),"business_failed_count":1}
+    service=DataQualityService(db=HealthyDatabase(),scheduler=Scheduler(),fubon_pool=HealthyFubonPool(),
+        ws_manager=HealthyWebsocketManager(),futopt_recorder=HealthyFuturesRecorder(),backup_status_provider=healthy_backup_status)
+    result=await service.build_snapshot(now=REFERENCE)
+    assert result["components"]["scheduler"]["status"]=="warning"

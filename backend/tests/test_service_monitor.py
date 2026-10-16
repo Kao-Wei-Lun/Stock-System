@@ -28,7 +28,7 @@ def test_stale_process_record_cannot_hide_outage_and_next_sample_recovers(tmp_pa
 
 
 @pytest.mark.parametrize('patch',[{'active_count':17},{'failed_count':1},{'unexpected_stopped_count':1},
-                                   {'running':False},{'active_count':0,'task_count':0}])
+                                   {'business_failed_count':1},{'running':False},{'active_count':0,'task_count':0}])
 def test_incomplete_or_failed_scheduler_is_visible(patch):
     snapshot=monitor.summarize(ready(),{**scheduler(),**patch})
     assert snapshot['status']=='warning' and not snapshot['scheduler_ok']

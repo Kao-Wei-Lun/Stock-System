@@ -88,6 +88,7 @@
             </template>
           </dl>
 
+          <details v-if="key === 'scheduler' && component.jobs"><summary>工作結果與資料時效</summary><p v-for="(job,name) in component.jobs" :key="name">{{ name }}：最後嘗試 {{ formatTime(job.last_attempt_at) }}；最後成功 {{ formatTime(job.last_success_at) }}；連續失敗 {{ job.consecutive_failures || 0 }} 次；{{ job.last_error || '無錯誤' }}<br>耗時 {{ job.last_duration_seconds ?? '未知' }} 秒</p></details>
           <div v-if="key === 'stock_report_data'" class="detail-list">
             <span>以本機保留的普通股名冊核對，非全市場商品統計；每 120 秒更新。</span>
             <span v-if="component.status_sources_available === false">尚無官方交易狀態同步紀錄</span>
@@ -207,6 +208,7 @@ function componentMetrics(key, item) {
     scheduler: [
       { label: "執行中任務", value: `${item.active_count || 0} / ${item.task_count || 0}` },
       { label: "異常停止", value: `${item.failed_count || 0}` },
+      { label: "業務工作失敗", value: `${item.business_failed_count || 0}` },
       { label: "排程啟動", value: yesNo(item.running) },
     ],
     backups: [

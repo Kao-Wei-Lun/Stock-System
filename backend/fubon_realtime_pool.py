@@ -1393,7 +1393,10 @@ class FubonRealtimeSubscriptionPool:
         }
         # Any active source beyond the passive watchlist should prefer Normal mode,
         # because downstream consumers may require candle/aggregate channels.
-        if active_sources - {WATCHLIST_SOURCE}:
+        # The flow collector supports complete Speed trades. Only its small
+        # explicit Normal cohort requires aggregates; existing active consumers
+        # retain their original Normal preference.
+        if active_sources - {WATCHLIST_SOURCE,'stock-capital-flow'}:
             return ("Normal", "Speed")
         if WATCHLIST_SOURCE in active_sources:
             return ("Speed", "Normal")
@@ -1476,6 +1479,13 @@ class FubonRealtimeSubscriptionPool:
         return sorted(
             candidates,
             key=lambda item: (
+                # A small flow verification cohort explicitly needs Normal
+                # aggregates. A healthy logged-in but unopened socket can be
+                # started by _subscribe_target_on_manager; do not forever prefer
+                # an already-open Speed connection in this specific cohort.
+                0 if ticker in self._source_tickers.get('stock-capital-flow-normal',set())
+                     and item[1].ws_mode=='Normal'
+                     and str(self._manager_channel_status(item[1],'stock').get('state') or 'disconnected') in ('connected','disconnected') else 1,
                 0
                 if str(
                     self._manager_channel_status(

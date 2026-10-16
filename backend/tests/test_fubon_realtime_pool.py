@@ -894,3 +894,15 @@ async def test_realtime_pool_primes_stock_quote_after_assignment():
     assert stored_quotes
     assert stored_quotes[0]["ticker"] == "2330.TW"
     assert stored_quotes[0]["quote_type"] == "realtime"
+
+
+@pytest.mark.anyio
+async def test_flow_normal_cohort_can_open_idle_socket_without_changing_speed_cohort():
+    normal=FakeManager(1,ws_mode="Normal");speed=FakeManager(2,ws_mode="Speed")
+    normal.get_reconnect_status=lambda:{"stock":{"state":"disconnected"}}
+    speed.get_reconnect_status=lambda:{"stock":{"state":"connected"}}
+    pool=FubonRealtimeSubscriptionPool(normal);pool._managers={1:normal,2:speed}
+    await pool.set_source_tickers("stock-capital-flow-normal",["2330.TW"])
+    await pool.set_source_tickers("stock-capital-flow",["2330.TW","1102.TW"])
+    assert ("stock","2330","aggregates") in [r[:3] for r in normal.subscribed]
+    assert ("stock","1102","trades") in [r[:3] for r in speed.subscribed]
