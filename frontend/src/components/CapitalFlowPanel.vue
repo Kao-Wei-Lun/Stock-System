@@ -11,10 +11,18 @@
     <p v-if="!interval.cross_market_aligned">兩市場時間尚未對齊，暫停跨市場產業比較。</p>
     <p v-for="(r,m) in interval.market_windows || {}" :key="m">{{ m==='TSE'?'上市':'上櫃' }}實際區間 {{ time(r.start) }} → {{ time(r.end) }}（{{ r.actual_seconds ?? '未知' }} 秒）</p>
     <p>本商品分區未分類成交額 {{ money(unknownAmount) }}；分類生效日期尚未驗證。</p>
+    <details open><summary>異常活躍榜（至少五個可比歷史日）</summary>
+      <p v-if="!abnormal.length">目前沒有符合歷史基準、成交額與流動性門檻的異常標的。</p>
+      <p v-for="r in abnormal" :key="r.ticker">{{ r.ticker }} {{ r.name }} · {{ number(r.same_time_history.ratio) }} 倍 · 超額成交額 {{ money(r.same_time_history.excess_amount) }} · 同市場占比相對 {{ number(r.same_time_history.relative_market_ratio) }} 倍</p>
+    </details>
+    <details><summary>今日已確認的連續異常觀察（不代表目前仍有效）</summary>
+      <p v-if="!market.abnormal_activity?.length">尚無三次不同來源快照連續符合的觀察。</p>
+      <p v-for="r in market.abnormal_activity || []" :key="r.event_id">{{ r.ticker }} {{ r.name }} · 首見 {{ time(r.first_seen_at) }}／三次確認 {{ time(r.confirmed_at) }} · {{ r.label }}；僅列觀察名單。</p>
+    </details>
     <div class="table-scroll"><table v-if="sectors.length"><thead><tr><th>產業</th><th>區間成交額</th><th>占比／變化</th><th>上漲成員</th><th>最大單股／前三大</th></tr></thead>
-      <tbody><tr v-for="s in sectors" :key="s.instrument_type+s.sector"><td>{{ s.sector }}</td><td>{{ money(s.amount) }}</td><td>{{ pct(s.share_pct) }}／{{ number(s.share_change_pp) }} 百分點</td><td>{{ s.rising_members }}／{{ s.members }}</td><td>{{ pct(s.top1_pct) }}／{{ pct(s.top3_pct) }}</td></tr></tbody></table></div>
+      <tbody><tr v-for="s in sectors" :key="s.instrument_type+s.sector"><td>{{ s.sector }}</td><td>{{ money(s.amount) }}</td><td>{{ pct(s.share_pct) }}／{{ number(s.share_change_pp) }} 百分點<br>可比交集 {{ number(s.matched_share_change_pp) }} 百分點（涵蓋 {{ pct(s.matched_coverage_pct) }}）</td><td>{{ s.rising_members }}／{{ s.members }}</td><td>{{ pct(s.top1_pct) }}／{{ pct(s.top3_pct) }}</td></tr></tbody></table></div>
     <details><summary>成交額領先標的與同時段歷史基準</summary><p v-for="r in leaders" :key="r.ticker">{{ r.ticker }} {{ r.name }} · {{ money(r.amount) }} · 同時段 {{ r.same_time_history?.sample_count ?? 0 }} 天；{{ r.same_time_history?.status === 'available' ? number(r.same_time_history.ratio)+' 倍' : '至少 5 天可比樣本才提供倍數' }}</p></details>
-    <details @toggle="toggleStream"><summary>重點股票串流買賣力道（展開後每 3 秒刷新）</summary>
+    <details aria-label="串流買賣力道" @toggle="toggleStream"><summary>重點股票串流買賣力道（展開後每 3 秒刷新）</summary>
       <p v-if="errors.stream" class="warning">{{ errors.stream }}</p>
       <p>來源狀態：{{ stream.health?.subscriptions?.ready ? '訂閱已就緒' : '等待或部分訂閱' }} · 排隊 {{ stream.queue_depth ?? 0 }} · 已知遺失 {{ stream.counters?.dropped ?? 0 }} · 封存遺失 {{ stream.counters?.archive_lost ?? 0 }}</p>
       <p v-if="!stream.items?.length">尚無可用串流名單，等待交易時段採樣。</p>
@@ -35,11 +43,13 @@
 </template>
 <script setup>
 import {computed,onMounted,onUnmounted,ref} from 'vue';
+import {activityView} from '../utils/flowPresentation';
 const market=ref({}),stream=ref({}),errors=ref({}),window=ref('5'),kind=ref('stock'),clock=ref(Date.now());
 const interval=computed(()=>market.value.windows?.[window.value] || {});
 const matches=r=>kind.value==='other' ? !['stock','etf'].includes(r.instrument_type) : r.instrument_type===kind.value;
 const sectors=computed(()=>(interval.value.sectors || []).filter(matches).slice(0,15));
 const leaders=computed(()=>(interval.value.items || []).filter(matches).slice(0,10));
+const abnormal=computed(()=>(interval.value.items || []).filter(r=>matches(r) && r.amount>=1000000 && activityView(r,market.value.stale || marketOld.value).known && r.same_time_history.ratio>=2).sort((a,b)=>b.same_time_history.ratio-a.same_time_history.ratio).slice(0,10));
 const unknownAmount=computed(()=>interval.value.items ? interval.value.items.filter(r=>matches(r) && r.sector==='未分類').reduce((sum,r)=>sum+Number(r.amount || 0),0) : null);
 const marketOld=computed(()=>!market.value.as_of || clock.value-Date.parse(market.value.as_of)>180000);
 const streamOld=computed(()=>!stream.value.as_of || clock.value-Date.parse(stream.value.as_of)>10000);

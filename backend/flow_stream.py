@@ -227,6 +227,8 @@ class StockFlowStream:
                                     classified_pct=sum(float(r['size']) for r in batch if r['side']!='unknown')/observed*100 if observed>0 else None)
                 if state['generation']!=self._drop_generation or self._health.get('archive_error'):
                     result={'status':'gap','reason':'串流或封存遺失，等待重新建立完整區間'}
+                from flow_activity import side_pressure
+                result['pressure']=side_pressure(result,now)
                 windows[str(minutes)]=result
             books=state['books']
             if books and (now-instant(books['event_time'])).total_seconds()>10:books={**books,'stale':True,'imbalance':None}

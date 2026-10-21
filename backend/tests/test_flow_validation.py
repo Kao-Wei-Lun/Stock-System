@@ -1,4 +1,5 @@
 from flow_validation import audit
+from flow_research import VERSION
 from opportunity_queue import save_json
 
 
@@ -7,10 +8,16 @@ def control(at,ticker='2330.TW',combined=True):
             'result':{'baseline':True,'combined':combined,'heat_available':True}}
 
 
+def test_legacy_research_does_not_count_toward_new_baseline_version(tmp_path):
+    at='2026-10-01T10:00:00+08:00'
+    save_json(tmp_path/'flow_research/2026-10-01/1000.json',{'version':'stock-flow-observation-v1','as_of':at,'items':[control(at)]})
+    assert audit(tmp_path,'2026-10-02T15:00:00+08:00')['coverage']['observations']==0
+
+
 def test_maturity_prices_costs_and_independent_setup(tmp_path):
     for minute in (0,1):
         at=f'2026-10-01T10:0{minute}:00+08:00'
-        save_json(tmp_path/'flow_research/2026-10-01'/f'100{minute}.json',{'version':'stock-flow-observation-v1','as_of':at,
+        save_json(tmp_path/'flow_research/2026-10-01'/f'100{minute}.json',{'version':VERSION,'as_of':at,
                   'items':[control(at),control(at,'2345.TW',False)]})
     prices={'rows':[{'ticker':'2330.TW','date':'2026-10-02','close':101,'price_basis':'unadjusted','source':'fixture',
                     'available_at':'2026-10-02T14:00:00+08:00','evidence_ref':'fixture-hash','corporate_actions_checked':True,
@@ -27,10 +34,10 @@ def test_maturity_prices_costs_and_independent_setup(tmp_path):
 
 def test_unknown_adjustment_future_prices_and_future_source_do_not_validate(tmp_path):
     at='2026-10-01T10:00:00+08:00';row=control(at)
-    save_json(tmp_path/'flow_research/2026-10-01/1000.json',{'version':'stock-flow-observation-v1','as_of':at,'items':[row]})
+    save_json(tmp_path/'flow_research/2026-10-01/1000.json',{'version':VERSION,'as_of':at,'items':[row]})
     r=audit(tmp_path,'2026-10-02T15:00:00+08:00',{'rows':[{'ticker':'2330.TW','date':'2026-10-02','close':200,'source':'legacy'}]})
     assert r['cohorts']['heat_retest']['horizons']['1']['count']==0
     assert r['price_errors']['unverified_basis_or_corporate_actions']==1
     row['source_cutoffs']={'TSE':'2026-10-01T10:01:00+08:00'}
-    save_json(tmp_path/'flow_research/2026-10-01/1000.json',{'version':'stock-flow-observation-v1','as_of':at,'items':[row]})
+    save_json(tmp_path/'flow_research/2026-10-01/1000.json',{'version':VERSION,'as_of':at,'items':[row]})
     assert audit(tmp_path,'2026-10-02T15:00:00+08:00')['coverage']['observations']==0

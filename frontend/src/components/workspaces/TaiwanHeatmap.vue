@@ -1,12 +1,14 @@
 <template>
   <div class="tw-heatmap-container" style="position: relative;">
     <div class="flow-controls">
-      <label>顯示 <select v-model="displayMode" aria-label="顯示模式"><option value="activity">異常活躍度</option><option value="size">成交規模</option></select></label>
+      <label>顯示 <select v-model="displayMode" aria-label="顯示模式"><option value="activity">異常活躍度</option><option value="size">成交規模</option><option value="pressure">買賣力道</option><option value="rotation">產業輪動</option></select></label>
       <label>成交額區間 <select v-model="windowMinutes" aria-label="成交額區間"><option v-if="displayMode==='size'" value="day">當日累積</option><option value="1">近 1 分鐘</option><option value="5">近 5 分鐘</option><option value="15">近 15 分鐘</option></select></label>
       <label v-if="displayMode!=='size'">最低區間成交額 <select v-model.number="minimumAmount" aria-label="最低成交額"><option :value="1000000">100 萬</option><option :value="5000000">500 萬</option><option :value="10000000">1,000 萬</option></select></label>
       <span>{{ cutoff || '尚無快照' }} · 成交額不是淨流入</span>
     </div>
     <p class="flow-legend" v-if="displayMode==='activity'">面積＝活躍倍數（最多 8 倍）；藍色＜2 倍、紫色≥2 倍、亮紫≥4 倍；灰色＝未知或基準不足。至少 5 天、歷史區間中位數至少 20 萬。可比較 {{ comparableCount }}／{{ visibleData.length }} 檔。</p>
+    <p class="flow-legend" v-else-if="displayMode==='pressure'">面積＝成交額；紅色＝買方主動偏高，綠色＝賣方主動偏高，灰色＝未知。僅部分股票有側別，15 分鐘未提供；量與估計額分開標示，非淨流入。{{ streamError }}</p>
+    <p class="flow-legend" v-else-if="displayMode==='rotation'">面積＝成交額；紫色＝產業占比增加，藍色＝減少，灰色＝未知。與前一區間同商品可比交集比較；家數與金額涵蓋皆須≥90%。</p>
     <p class="flow-legend" v-else>面積＝成交額；紅色＝上漲，綠色＝下跌，灰色＝平盤或未提供。僅供觀察，不保證獲利。</p>
     <div v-if="loading" class="heatmap-loading">載入中...</div>
     <div v-else-if="error" class="heatmap-error">{{ error }}</div>
@@ -31,7 +33,7 @@ import { TreemapChart } from "echarts/charts";
 import { TooltipComponent } from "echarts/components";
 import VChart, { THEME_KEY } from "vue-echarts";
 import { secureFetch } from "../../utils/lanAccess";
-import { activityView, exclusionText, freshAt } from '../../utils/flowPresentation';
+import { activityView, exclusionText, freshAt, pressureView } from '../../utils/flowPresentation';
 
 use([CanvasRenderer, TreemapChart, TooltipComponent]);
 
@@ -55,6 +57,9 @@ const windowMinutes = ref('5');
 const displayMode = ref('activity');
 const minimumAmount = ref(1000000);
 const sourceAsOf = ref(null), sourceStale = ref(false), clock = ref(Date.now());
+const sectorData=ref([]), stream=ref({}), streamError=ref('');
+const streamItems=computed(()=>Object.fromEntries((stream.value.items || []).map(r=>[r.ticker,r])));
+let streamController, streamTimer;
 const stale = computed(()=>sourceStale.value || !freshAt(sourceAsOf.value,clock.value,180));
 const visibleData = computed(()=>marketData.value.filter(r=>displayMode.value==='size' || r.trade_value>=minimumAmount.value));
 const comparableCount = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known).length);
@@ -130,6 +135,9 @@ const chartOption = computed(() => {
     const sector = item.sector || "未分類";
     const tradeValue = Number(item.trade_value || 0);
     const activity = activityView(item,stale.value);
+    const pressure = pressureView(streamItems.value[item.ticker],windowMinutes.value,stream.value.as_of,clock.value);
+    const rotation=sectorData.value.find(s=>s.sector===item.source_sector && s.instrument_type===kind(item)) || {};
+    const rotationChange=stale.value ? null : rotation.matched_share_change_pp;
     const sizeValue = displayMode.value==='activity' ? activity.size : tradeValue > 0 ? tradeValue : 1;
     const change = item.change_pct == null ? null : Number(item.change_pct);
     const symbolName = item.name || item.ticker || "未命名";
@@ -154,8 +162,10 @@ const chartOption = computed(() => {
       tradeValue,
       history: item.same_time_history || {},
       activityLabel: activity.label,
+      pressure, rotation,
+      modeLabel: displayMode.value==='pressure' ? pressure.label : displayMode.value==='rotation' ? rotationChange==null ? '輪動未知' : `${rotationChange.toFixed(2)} 百分點` : activity.label,
       itemStyle: {
-        color: displayMode.value==='activity' ? activity.color : getColor(change),
+        color: displayMode.value==='activity' ? activity.color : displayMode.value==='pressure' ? pressure.color : displayMode.value==='rotation' ? rotationChange==null ? '#454b59' : rotationChange>0 ? '#8059c2' : rotationChange<0 ? '#3979a8' : '#59677d' : getColor(change),
       },
     });
   });
@@ -209,6 +219,9 @@ const chartOption = computed(() => {
               <div>歷史分位：${data.history.percentile == null ? '未提供' : escapeHtml(data.history.percentile.toFixed(1))+'%'}</div>
               <div>同市場成交占比相對倍數：${data.history.relative_market_ratio == null ? '未提供' : escapeHtml(data.history.relative_market_ratio.toFixed(2))}</div>
               <div>${escapeHtml(exclusionText(data.history.excluded_days))}</div>
+              <div>買賣力道：${escapeHtml(data.pressure.label)}；${escapeHtml(data.pressure.basis || '沒有有效側別')}</div>
+              <div>產業占比變化：${data.rotation.matched_share_change_pp==null ? '未知' : escapeHtml(data.rotation.matched_share_change_pp.toFixed(2))+' 百分點'}；交集涵蓋 ${data.rotation.matched_coverage_pct==null ? '未知' : escapeHtml(data.rotation.matched_coverage_pct.toFixed(1))+'%'}</div>
+              <div>產業上漲 ${escapeHtml(data.rotation.rising_members ?? '未知')}/${escapeHtml(data.rotation.members ?? '未知')}；最大單股 ${data.rotation.top1_pct==null ? '未知' : escapeHtml(data.rotation.top1_pct.toFixed(1))+'%'}</div>
             </div>
           </div>
         `.trim();
@@ -265,7 +278,7 @@ const chartOption = computed(() => {
           {
             label: {
               show: true,
-              formatter: ({ data }) => `${data.symbolName}\n${displayMode.value==='activity' ? data.activityLabel : formatChange(data.changePct)}`,
+              formatter: ({ data }) => `${data.symbolName}\n${displayMode.value==='size' ? formatChange(data.changePct) : data.modeLabel}`,
               color: "#ffffff",
               fontSize: 11,
               fontWeight: 500,
@@ -303,6 +316,7 @@ async function fetchHeatmapData() {
       data=part.items.map(row=>({...row,trade_value:row.amount,change_pct:row.price_change_pct}));
       if(signal.aborted)return;
       sourceAsOf.value=result.as_of;sourceStale.value=!!result.stale;clock.value=Date.now();
+      sectorData.value=part.sectors || [];
       cutoff.value=`${result.as_of} ${result.stale ? '資料過期' : part.status==='available' ? '' : '部分可用'}`;
     } else {
     const [tseRes, otcRes] = await Promise.all([
@@ -324,6 +338,7 @@ async function fetchHeatmapData() {
     }
 
     // Filter out inactive stocks
+    data=data.map(item=>({...item,source_sector:item.sector || '未分類'}));
     data = data.filter(item => item.trade_value > 0);
 
     // Filter by mode
@@ -363,13 +378,25 @@ function handleChartClick(params) {
   }
 }
 
+async function loadStream() {
+  if(streamController || document.hidden || displayMode.value!=='pressure')return;
+  const c=new AbortController();streamController=c;const timeout=setTimeout(()=>c.abort(),8000);
+  try {
+    const response=await secureFetch('/api/capital-flow/stream',{signal:c.signal});
+    if(!response.ok)throw Error('stream');
+    const value=await response.json();if(!c.signal.aborted){stream.value=value;streamError.value='';}
+  }catch{if(!c.signal.aborted)streamError.value='串流更新失敗；舊資料逾時顯示未知。';}
+  finally{clearTimeout(timeout);if(streamController===c)streamController=null;}
+}
+
 onMounted(() => {
   fetchHeatmapData();
   refreshTimer=setInterval(()=>{clock.value=Date.now();if(!document.hidden && !loading.value)fetchHeatmapData();},60000);
+  streamTimer=setInterval(()=>{clock.value=Date.now();loadStream();},3000);
 });
-watch(displayMode,()=>{if(displayMode.value!=='size' && windowMinutes.value==='day')windowMinutes.value='5';});
+watch(displayMode,()=>{if(displayMode.value!=='size' && windowMinutes.value==='day')windowMinutes.value='5';loadStream();});
 watch([()=>props.mode,windowMinutes],fetchHeatmapData);
-onUnmounted(()=>{clearInterval(refreshTimer);controller?.abort();});
+onUnmounted(()=>{clearInterval(refreshTimer);clearInterval(streamTimer);controller?.abort();streamController?.abort();});
 </script>
 
 <style scoped>

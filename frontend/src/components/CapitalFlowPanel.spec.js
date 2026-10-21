@@ -7,7 +7,7 @@ test('separates instruments and never converts unknown units into money',async()
   const w=mount(CapitalFlowPanel);await flushPromises();
   expect(w.text()).toContain('有效 2／混合商品樣本 3');
   expect(w.text()).toContain('電子');expect(w.text()).not.toContain('ETF專區');
-  const details=w.findAll('details')[1];details.element.open=true;await details.trigger('toggle');await flushPromises();
+  const details=w.get('[aria-label="串流買賣力道"]');details.element.open=true;await details.trigger('toggle');await flushPromises();
   expect(w.text()).toContain('單位未驗證，不換算成交金額');
   expect(w.text()).toContain('估計買方主動 未提供');w.unmount();
 });

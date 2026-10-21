@@ -75,6 +75,18 @@ describe("TaiwanHeatmap", () => {
     expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children[0].activityLabel).toBe('歷史快照');
     wrapper.unmount();
   });
+  it('shows rotation only for valid matched coverage and pressure only for supported stocks',async()=>{
+    const stamp=new Date().toISOString();
+    globalThis.fetch.mockImplementation(url=>jsonResponse(url.endsWith('/stream') ? {as_of:stamp,items:[{ticker:'8299.TWO',windows:{'5':{pressure:{status:'available',label:'買方主動偏高',basis:'來源內外盤量',imbalance_pct:50,end:stamp}}}}]} : {as_of:stamp,windows:{'5':{items:rows,sectors:[{sector:'半導體',instrument_type:'stock',matched_share_change_pp:2,matched_coverage_pct:95}]}}}));
+    const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    await wrapper.get('[aria-label="顯示模式"]').setValue('rotation');
+    let children=wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children;
+    expect(children[0].modeLabel).toBe('2.00 百分點');
+    await wrapper.get('[aria-label="顯示模式"]').setValue('pressure');await flushPromises();
+    children=wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children;
+    expect(children[0].modeLabel).toBe('買賣力道未知');
+    expect(children[1].modeLabel).toContain('買方主動偏高');wrapper.unmount();
+  });
   it('retains ticker selection and separates ETF from REIT',async()=>{
     mockMarket();const wrapper=mount(TaiwanHeatmap,{props:{mode:'indices'}});await flushPromises();
     const chart=wrapper.findComponent({name:'VChart'});const groups=chart.props('option').series[0].data;

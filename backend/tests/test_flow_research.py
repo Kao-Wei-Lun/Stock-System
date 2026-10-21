@@ -10,8 +10,8 @@ def test_research_requires_persistence_archives_controls_and_deduplicates(tmp_pa
           'opening_retest':{'status':'confirmed_observation'},'execution_status':'triggered'}
     for minute in range(4):
         now=start+timedelta(minutes=minute)
-        flow={'as_of':now.isoformat(),'windows':{'5':{'items':[{'ticker':'2330.TW','instrument_type':'stock','price':100,
-              'same_time_history':{'status':'available','sample_count':5,'ratio':2}}]}}}
+        flow={'as_of':now.isoformat(),'windows':{'5':{'items':[{'ticker':'2330.TW','instrument_type':'stock','price':100,'amount':2000000,
+              'same_time_history':{'status':'available','sample_count':5,'ratio':2,'median_amount':1000000}}]}}}
         result=observe(tmp_path,[item,{'ticker':'2345.TW','plan_id':'b','quality':'gap'}],flow,{},now)
         assert result['items'][0]['result']['combined']==(minute>=2)
         observe(tmp_path,[item],flow,{},now)

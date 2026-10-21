@@ -74,15 +74,31 @@ def sector_summary(items, previous=()):
         (r['sector'],r['instrument_type'])==(prior[r['ticker']]['sector'],prior[r['ticker']]['instrument_type']) for r in items)
     prior_totals=defaultdict(float)
     for row in previous:prior_totals[row['instrument_type']]+=row['amount']
+    matched={r['ticker'] for r in items if r['ticker'] in prior and all(
+        r.get(k)==prior[r['ticker']].get(k) for k in ('sector','instrument_type','market'))}
     output=[]
     for (kind,sector),rows in groups.items():
         amount=sum(r['amount'] for r in rows);total=totals[kind];share=amount/total*100 if total>0 else None
         prev_amount=sum(prior[r['ticker']]['amount'] for r in rows) if comparable else None
         prev_share=prev_amount/prior_totals[kind]*100 if comparable and prior_totals[kind]>0 else None
         ranked=sorted(rows,key=lambda r:r['amount'],reverse=True)
+        current_kind=[r for r in items if r['instrument_type']==kind]
+        previous_kind=[r for r in previous if r['instrument_type']==kind]
+        common=[r for r in current_kind if r['ticker'] in matched]
+        common_now=sum(r['amount'] for r in common)
+        common_before=sum(prior[r['ticker']]['amount'] for r in common)
+        coverage=min(len(common)/max(len(current_kind),1),len(common)/max(len(previous_kind),1),
+            common_now/total if total else 0,common_before/prior_totals[kind] if prior_totals[kind] else 0)
+        # Additional matched-universe statistic; preserve legacy full-universe
+        # shares. A tiny intersection must never masquerade as sector rotation.
+        comparable_share=sum(r['amount'] for r in rows if r['ticker'] in matched)/common_now*100 if common_now>0 else None
+        comparable_prior=sum(prior[r['ticker']]['amount'] for r in rows if r['ticker'] in matched)/common_before*100 if common_before>0 else None
         output.append({'instrument_type':kind,'sector':sector,'amount':amount,'members':len(rows),'share_pct':share,
             'share_change_pp':share-prev_share if share is not None and prev_share is not None else None,
             'comparison_status':'same_members' if comparable else 'unavailable_members_or_history',
+            'matched_share_change_pp':comparable_share-comparable_prior if coverage>=.9 and comparable_share is not None and comparable_prior is not None else None,
+            'matched_coverage_pct':coverage*100,'matched_members':sum(r['ticker'] in matched for r in rows),
+            'matched_comparison_status':'available' if coverage>=.9 and min(common_now,common_before)>0 else 'insufficient_coverage',
             'top1_pct':ranked[0]['amount']/amount*100 if amount>0 else None,
             'top3_pct':sum(r['amount'] for r in ranked[:3])/amount*100 if amount>0 else None,
             'rising_members':sum((r.get('price_change_pct') or 0)>0 for r in rows),
@@ -199,5 +215,10 @@ class CapitalFlowService:
             value=json.loads(path.read_text(encoding='utf-8'))
             if instant(value['as_of'])<=limit:
                 value['stale']=(now-instant(value['as_of'])).total_seconds()>180
+                events=self.folder/'flow_activity'/f'signals_{day}.json'
+                value['abnormal_activity']=[]
+                if events.exists():
+                    value['abnormal_activity']=[r for r in json.loads(events.read_text(encoding='utf-8')).get('signals',[])
+                        if instant(r['confirmed_at'])<=limit][-30:]
                 return value
         return {'status':'unavailable','date':day,'windows':{},'notice':NOTICE,'reason':'尚無截止前封存資料'}

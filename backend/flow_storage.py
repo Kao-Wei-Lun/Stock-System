@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import time
 
-ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research')
+ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research','flow_activity')
 _cache={}
 
 

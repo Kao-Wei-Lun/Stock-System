@@ -15,3 +15,10 @@ export function activityView(row, stale = false) {
     color:ratio>=4?'#a65bef':ratio>=2?'#6e58c7':ratio>=1?'#3979a8':'#294257'};
 }
 export const exclusionText = values => Object.entries(values || {}).map(([k,v])=>`${({missing_archive:'缺少封存',gap_or_unavailable:'區間缺口',source_time_mismatch:'來源時刻不符',duration_mismatch:'區間長度不符',classification_changed:'分類變更',missing_ticker:'缺少標的',invalid_amount:'成交額無效',invalid_archive:'封存無效',invalid_date:'日期不符'})[k] || k} ${v} 天`).join('、') || '無排除紀錄';
+export function pressureView(item, window, asOf, now) {
+  const p=item?.windows?.[window]?.pressure;
+  if(!freshAt(asOf,now,10) || !p || p.status!=='available' || !freshAt(p.end,now,10) || !finiteNumber(p.imbalance_pct))
+    return {label:p?.status==='available' ? '買賣力道已過期' : p?.label || '買賣力道未知',color:'#454b59',known:false};
+  return {known:true,label:`${p.label} ${p.imbalance_pct.toFixed(1)}%`,basis:p.basis,
+    color:p.imbalance_pct>=20?'#b44d61':p.imbalance_pct<=-20?'#218879':'#59677d'};
+}
