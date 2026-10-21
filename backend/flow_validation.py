@@ -21,10 +21,25 @@ def distribution(values, costs):
                               'positive_proportion':sum(v>cost/100 for v in values)/len(values) if values else None} for cost in costs]}
 
 
-def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=None):
+def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=None, experiment='flow_research'):
     cutoff=instant(cutoff);folder=Path(folder);rows=[];evidence=[]
+    if experiment not in ('flow_research','flow_activity'):raise ValueError('未知研究群組')
+    version,rules=VERSION,RULES
+    if experiment=='flow_activity':
+        from flow_activity import VERSION as activity_version, RULES as activity_rules
+        version,rules=activity_version,activity_rules
+        for path in sorted((folder/'flow_activity').glob('signals_????-??-??.json')):
+            value=json.loads(path.read_text(encoding='utf-8'))
+            accepted=[]
+            for r in value.get('signals',[]):
+                if r.get('version')!=version or instant(r['confirmed_at'])>cutoff or not r.get('source_end') or instant(r['source_end'])>instant(r['confirmed_at']):continue
+                accepted.append({**r,'setup_id':r['event_id'],'observed_at':r['confirmed_at'],
+                    'quality':'current','result':{'combined':True,'heat_available':True}})
+            rows.extend(accepted)
+            evidence.append({'path':str(path.relative_to(folder)),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'count':len(accepted)})
     if any(not finite(v) for v in costs):raise ValueError('成本情境須為非負有限基點')
     for path in sorted((folder/'flow_research').glob('????-??-??/*.json')):
+        if experiment!='flow_research':break
         value=json.loads(path.read_text(encoding='utf-8'))
         if value.get('version')!=VERSION or instant(value['as_of'])>cutoff:continue
         accepted=[r for r in value.get('items',[]) if instant(r['observed_at'])<=cutoff and
@@ -44,11 +59,13 @@ def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=Non
             if key in prices:prices[key]=None;price_errors['duplicate_price']+=1
             else:prices[key]=row
         except (KeyError,TypeError,ValueError):price_errors['invalid_price_record']+=1
-    cohorts={name:{} for name in ('baseline','heat_retest','buying_divergence')};last={};by_minute=defaultdict(list)
+    cohort_fields=[('baseline','baseline'),('heat_retest','combined'),('buying_divergence','divergence')] if experiment=='flow_research' else [('abnormal_activity','combined')]
+    target='heat_retest' if experiment=='flow_research' else 'abnormal_activity'
+    cohorts={name:{} for name,_ in cohort_fields};last={};by_minute=defaultdict(list)
     for row in rows:
         key=(row['ticker'],str(row['setup_id']));last[key]=row
         by_minute[row['observed_at'][:16]].append(row)
-        for name,field in [('baseline','baseline'),('heat_retest','combined'),('buying_divergence','divergence')]:
+        for name,field in cohort_fields:
             if row['result'].get(field):cohorts[name].setdefault(key,row)
     completed_days={r['observed_at'][:10] for r in rows if r['observed_at'][:10]<str(cutoff.date())}
     def outcomes(row):
@@ -80,18 +97,18 @@ def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=Non
     # Same-clock candidates are saved regardless of whether heat passes. Never
     # substitute another day's winners as the comparison universe.
     matched={}
-    for event in cohorts['heat_retest'].values():
+    for event in cohorts.get('heat_retest',{}).values():
         for row in by_minute[event['observed_at'][:16]]:
             if row['result'].get('baseline'):
                 matched.setdefault((row['ticker'],str(row['setup_id'])),row)
     lead=[(instant(cohorts['baseline'][key]['observed_at'])-instant(row['observed_at'])).total_seconds()/60
-          for key,row in cohorts['heat_retest'].items() if key in cohorts['baseline']]
+          for key,row in cohorts.get('heat_retest',{}).items() if key in cohorts['baseline']]
     holdout={name:summarize(r for r in group.values() if holdout_from and r['observed_at'][:10]>=holdout_from) for name,group in cohorts.items()}
-    mature=summary['heat_retest']['horizons']['10']['count']
+    mature=summary[target]['horizons']['10']['count']
     gate={'minimum_forward_days':20,'completed_forward_days':len(completed_days),'minimum_mature_events':50,'mature_heat_events_10d':mature,
-          'holdout_from':holdout_from,'holdout_events_10d':holdout['heat_retest']['horizons']['10']['count'],
+          'holdout_from':holdout_from,'holdout_events_10d':holdout[target]['horizons']['10']['count'],'target_cohort':target,
           'sample_ready':len(completed_days)>=20 and mature>=50,'strategy_promoted':False}
-    return {'version':VERSION,'cutoff':cutoff.isoformat(),'rules':RULES,'cohorts':summary,'same_clock_baseline':summarize(matched.values()),
+    return {'version':version,'experiment':experiment,'cutoff':cutoff.isoformat(),'rules':rules,'cohorts':summary,'same_clock_baseline':summarize(matched.values()),
             'holdout':holdout,'lead_minutes_vs_baseline_median':median(lead) if lead else None,'gate':gate,
             'coverage':{'observations':len(rows),'quality_counts':dict(Counter(r.get('quality') for r in rows)),
                         'heat_baseline_available':sum(bool(r['result'].get('heat_available')) for r in rows)},

@@ -139,8 +139,24 @@ def lines(context):
         rows.append(f"- {r['sector']}：成交額 {r['amount']:,.0f} 元，占普通股樣本 {number(r.get('share_pct'))}%；較前一可比區間 {number(r.get('share_change_pp'))} 個百分點；最大單股占比 {number(r.get('top1_pct'))}%。")
     for r in activity.get('leaders',[])[:15]:
         change=r.get('observed_price_change_pct')
-        text=f'採樣首見後價格變化 {change:+.2f}%' if isinstance(change,(int,float)) else '後續價格比較未提供'
+        text=f"採樣首見後價格變化 {change:+.2f}%（價格截止 {r.get('latest_price_at') or '舊版未提供'}）" if isinstance(change,(int,float)) else '後續價格比較未提供'
         rows.append(f"- {r['ticker']} {r.get('name') or ''}：首次列入成交額前十名 {r['first_seen_at']}；{r['status']}；{text}。")
+    session=activity.get('session_summary') or {}
+    rows += ['', '### 全天股票熱度與異常事件', '']
+    if session.get('status')=='available':
+        rows.append(f"- 連續可觀測 {session['observed_minutes']:.2f}／截至分析時刻應有 {session['expected_minutes']:.2f} 分鐘；時間涵蓋 {session['coverage_pct']:.1f}%。不是個股資料完整率。")
+        for row in session.get('sectors',[])[:10]:
+            if row.get('instrument_type')!='stock':continue
+            top=row.get('maximum_top1_pct');top_text=f'{top:.1f}%' if isinstance(top,(int,float)) else '未提供'
+            rows.append(f"- {row['sector']}：觀測期間時間加權成交占比 {row['weighted_share_pct']:.2f}%；有效 {row['observed_minutes']:.2f} 分鐘；觀測到的最大單股集中度最高 {top_text}。")
+        rows.append(f"- {session['notice']}")
+    else:rows.append('- 全天連續採樣不足，保留最後可用區間，不能推算全天輪動。')
+    abnormal=activity.get('abnormal_activity') or {}
+    for row in abnormal.get('events',[])[:30]:
+        change=row.get('observed_price_change_pct');change_text=f'{change:+.2f}%' if isinstance(change,(int,float)) else '未提供'
+        rows.append(f"- {row['ticker']} {row.get('name') or ''}：首次異常 {row['first_seen_at']}，三次確認 {row['confirmed_at']}；{row['label']}。確認後價格變化 {change_text}，價格截止 {row.get('latest_price_at') or '未提供'}；觀測熱度 {row['observed_hot_minutes']:.2f} 分鐘、最長連續 {row['longest_continuous_minutes']:.2f} 分鐘；後續缺採樣 {row['missing_followup_samples']} 次。僅列觀察。")
+    if not abnormal.get('events'):rows.append('- 尚無符合五日歷史、流動性及三次連續條件的已封存異常事件；不代表沒有交易機會。')
+    if len(abnormal.get('events',[]))>30:rows.append(f"- 本節列出前 30 件；完整 {len(abnormal['events'])} 件保留於結構化報告資料。")
     rows += [f"- {activity.get('reason') or activity.get('scope_note','沒有截止前封存，不能推斷當時成交熱度。')}",
              f"- {activity.get('classification_note','分類生效日期未驗證。')}",
              '- 成交額不是淨流入，盤中估計無法辨識法人身份；盤後法人資料另列。僅供觀察，不保證獲利。','']

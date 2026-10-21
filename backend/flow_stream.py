@@ -87,6 +87,9 @@ class StockFlowStream:
             prices=json.loads(price_path.read_text(encoding='utf-8')) if price_path.exists() else None
             result=await asyncio.to_thread(audit,self.folder,now,prices,(10,30,50),'2026-11-16')
             await asyncio.to_thread(save_json,self.folder/'flow_research'/f'audit_{now.date()}.json',result)
+            activity_result=await asyncio.to_thread(audit,self.folder,now,prices,(10,30,50),'2026-11-16','flow_activity')
+            await asyncio.to_thread(save_json,self.folder/'flow_activity'/f'audit_{now.date()}.json',activity_result)
+            self._health['activity_research_gate']=activity_result['gate']
             self._health['research_gate']=result['gate'];self._audit_date=str(now.date())
         return 0
 

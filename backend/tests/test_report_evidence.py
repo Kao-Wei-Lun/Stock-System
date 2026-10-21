@@ -80,3 +80,14 @@ def test_stock_activity_report_preserves_unknown_share_and_scope():
     assert '未提供 個百分點' in text and 'ETF測試' not in text
     assert '不能據此判定走弱' in text and '成交額不是淨流入' in text
     assert not any(word in text for word in ('期貨','模擬','Bot'))
+
+
+def test_report_distinguishes_session_sampling_from_turnover_and_retains_event_cutoffs():
+    ctx={'capital_activity':{'session_summary':{'status':'available','observed_minutes':100,'expected_minutes':270,'coverage_pct':100/270*100,
+        'notice':'缺口不補值，不加總重疊五分鐘成交額。','sectors':[{'sector':'電子','instrument_type':'stock','weighted_share_pct':35,'observed_minutes':100,'maximum_top1_pct':80}]},
+        'abnormal_activity':{'events':[{'ticker':'2330.TW','first_seen_at':'10:00','confirmed_at':'10:02','label':'異常活躍，方向未確認',
+            'observed_price_change_pct':2,'latest_price_at':'13:30','observed_hot_minutes':15,'longest_continuous_minutes':8,'missing_followup_samples':3}]}}}
+    text='\n'.join(e.lines(ctx))
+    assert '時間加權成交占比 35.00%' in text and '不加總重疊' in text
+    assert '價格截止 13:30' in text and '後續缺採樣 3 次' in text
+    assert not any(word in text for word in ('期貨','模擬','Bot'))

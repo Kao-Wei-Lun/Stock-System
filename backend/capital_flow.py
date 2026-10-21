@@ -108,7 +108,7 @@ def sector_summary(items, previous=()):
 
 class CapitalFlowService:
     def __init__(self, folder):
-        self.folder=Path(folder);self.latest={};self._frames={};self._day=None
+        self.folder=Path(folder);self.latest={};self._frames={};self._day=None;self._tracked=None
         from flow_baseline import SourceTimeBaselines
         self._baseline_service = SourceTimeBaselines(self.folder)
 
@@ -116,7 +116,7 @@ class CapitalFlowService:
         from flow_storage import check_storage
         check_storage(self.folder)
         now=instant(now);day=str(now.date());members={r['ticker']:r for r in universe or []}
-        if self._day!=day:self._frames={};self._day=day
+        if self._day!=day:self._frames={};self._day=day;self._tracked=None
         errors=[]
         for market,payload in snapshots.items():
             try:
@@ -176,6 +176,21 @@ class CapitalFlowService:
             review['windows'][window]={k:data[k] for k in ('status','valid','expected','cross_market_aligned')}
             review['windows'][window]['sectors']=[r for r in data['sectors'] if r['instrument_type']=='stock']
             review['windows'][window]['leaders']=[{k:r.get(k) for k in ('ticker','name','price','price_change_pct','amount','same_time_history','classification_source','classification_effective_date')} for r in data['items'] if r['instrument_type']=='stock'][:10]
+        if self._tracked is None:
+            self._tracked=set()
+            for path in sorted((self.folder/'flow_daily'/day).glob('*.json')):
+                old=json.loads(path.read_text(encoding='utf-8'))
+                if instant(old['as_of'])>now:continue
+                self._tracked.update(r['ticker'] for r in old.get('windows',{}).get('5',{}).get('leaders',[]))
+                self._tracked.update(old.get('tracked_prices',{}))
+        self._tracked.update(r['ticker'] for r in review['windows']['5']['leaders'])
+        activity_path=self.folder/'flow_activity'/f'signals_{day}.json'
+        if activity_path.exists():
+            self._tracked.update(r['ticker'] for r in json.loads(activity_path.read_text(encoding='utf-8')).get('signals',[]) if instant(r['confirmed_at'])<=now)
+        # Keep following valid quotes after leaving the turnover top ten.
+        review['tracked_prices']={t:{'price':r['price'],'source_at':frames[-1]['event_time']}
+            for frames in healthy.values() for t,r in frames[-1]['rows'].items()
+            if t in self._tracked and r['instrument_type']=='stock' and not r.get('is_trial') and finite(r.get('price'),.000001)}
         save_json(self.folder/'flow_daily'/day/f'{now:%H%M}.json',review)
         return result
 
@@ -186,17 +201,24 @@ class CapitalFlowService:
             if instant(row['as_of'])<=limit and all(instant(t)<=limit for t in row.get('source_cutoffs',{}).values()):frames.append(row)
         if not frames:return {'status':'unavailable','date':day,'notice':NOTICE,'reason':'沒有截止前的股票成交額封存，不推測資金撤退。'}
         usable=[f for f in frames if f['windows'].get('5',{}).get('sectors')]
-        first={};last=usable[-1] if usable else frames[-1];latest=last['windows'].get('5',{})
+        first={};prices={};last=usable[-1] if usable else frames[-1];latest=last['windows'].get('5',{})
         for frame in frames:
             for row in frame['windows'].get('5',{}).get('leaders',[]):
                 first.setdefault(row['ticker'],{'ticker':row['ticker'],'name':row.get('name'),'first_seen_at':frame['as_of'],'first_price':row.get('price')})
+                if finite(row.get('price'),.000001):prices[row['ticker']]={'price':row['price'],'source_at':frame.get('source_cutoffs',{}).get('OTC' if row['ticker'].endswith('.TWO') else 'TSE',frame['as_of'])}
+            for ticker,price in frame.get('tracked_prices',{}).items():
+                if price.get('source_at') and instant(price['source_at'])<=limit and finite(price.get('price'),.000001):prices[ticker]=price
         latest_leaders={r['ticker']:r for r in latest.get('leaders',[])}
         for ticker,row in first.items():
             end=latest_leaders.get(ticker)
             row['latest_leader']=end is not None
-            row['observed_price_change_pct']=(end['price']/row['first_price']-1)*100 if end and finite(end.get('price'),.000001) and finite(row['first_price'],.000001) else None
+            price=prices.get(ticker,{})
+            row['latest_price_at']=price.get('source_at');row['latest_price']=price.get('price')
+            row['observed_price_change_pct']=(price['price']/row['first_price']-1)*100 if finite(price.get('price'),.000001) and finite(row['first_price'],.000001) else None
             row['status']='仍在末次前十名' if end else '末次未在前十名，不能據此判定走弱'
+        from flow_daily_review import session_summary,activity_summary
         return {'status':latest.get('status','unavailable'),'date':day,'as_of':last['as_of'],'source_cutoffs':last['source_cutoffs'],
+                'session_summary':session_summary(frames,day,limit),'abnormal_activity':activity_summary(self.folder,day,limit,prices),
                 'latest_collection_at':frames[-1]['as_of'],'latest_collection_status':frames[-1]['windows'].get('5',{}).get('status'),
                 'closing_status':'close_observed' if len(last['source_cutoffs'])==2 and all(instant(t).time().replace(tzinfo=None)>=time(13,30) for t in last['source_cutoffs'].values()) else 'not_yet_verified',
                 'sample_count':len(frames),'valid':latest.get('valid'),'expected':latest.get('expected'),
