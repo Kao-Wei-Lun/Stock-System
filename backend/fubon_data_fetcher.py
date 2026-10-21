@@ -142,14 +142,19 @@ def _is_fubon_not_found_error(exc: Exception) -> bool:
 
 
 def _is_fubon_rate_limit_error(exc: Exception) -> bool:
-    message = str(exc)
-    return "Rate limit exceeded" in message or "Status: 429" in message or "statusCode\":429" in message
+    from fubon_history_pool import is_rate_limited
+    return is_rate_limited(exc)
 
 
 class HybridDataFetcher:
     def __init__(self, yahoo_fetcher: DataFetcher, fubon_manager):
         self._yahoo = yahoo_fetcher
         self._fubon_manager = fubon_manager
+        self._history_provider = fubon_manager
+
+    def configure_history_provider(self, provider):
+        """Route history only; realtime quotes and intraday candles stay primary."""
+        self._history_provider = provider
 
     async def fetch_and_store(
         self,
@@ -225,15 +230,15 @@ class HybridDataFetcher:
 
     async def backfill_stock_minutes(self, ticker, start, end):
         from stock_minute_history import backfill_minutes
-        return await backfill_minutes(self._fubon_manager, db, normalize_ticker(ticker), start, end)
+        return await backfill_minutes(self._history_provider, db, normalize_ticker(ticker), start, end)
 
     def _should_use_fubon_stock_history(self, ticker: str, interval: str) -> bool:
-        if not self._fubon_manager.connected:
-            return False
         if not is_taiwan_stock_ticker(ticker):
             return False
         normalized_interval = str(interval or "1d").strip().lower()
-        return normalized_interval in FUBON_INTRADAY_INTERVALS or normalized_interval in FUBON_HISTORY_INTERVALS
+        if normalized_interval in FUBON_INTRADAY_INTERVALS:
+            return self._fubon_manager.connected
+        return normalized_interval in FUBON_HISTORY_INTERVALS and self._history_provider.connected
 
     async def _fetch_and_store_fubon_stock(
         self,
@@ -320,7 +325,7 @@ class HybridDataFetcher:
         attempt = 0
         while True:
             try:
-                return await self._fubon_manager.fetch_stock_historical_candles(
+                return await self._history_provider.fetch_stock_historical_candles(
                     symbol,
                     from_date=from_date,
                     to_date=to_date,

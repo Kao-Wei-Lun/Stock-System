@@ -197,6 +197,9 @@ def test_get_fubon_accounts_status_merges_runtime_state(client, monkeypatch):
     assert payload["accounts"][0]["realtime_connected"] is True
     assert payload["realtime_diagnostics"]["TMFE6"]["last_channel"] == "books"
     assert payload["warmup"]["state"] == "ready"
+    assert payload["history_downloads"]["mode"] == "round_robin_shared_budget"
+    assert payload["history_downloads"]["quota_multiplier"] == 1
+    assert "api_key" not in payload["history_downloads"]
 
 
 def test_fubon_status_endpoint_redacts_nested_runtime_credentials(client, monkeypatch):

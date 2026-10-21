@@ -12,6 +12,7 @@ from fubon_data_fetcher import HybridDataFetcher
 from fubon_futopt_provider import FubonFutoptProvider
 from fubon_market_snapshot_provider import FubonMarketSnapshotProvider
 from fubon_realtime_pool import FubonRealtimeSubscriptionPool
+from fubon_history_pool import FubonHistoryPool
 from fubon_symbols import (
     is_exact_futopt_contract,
     is_futopt_base_alias,
@@ -58,6 +59,11 @@ fubon_realtime_pool = FubonRealtimeSubscriptionPool(
     fubon_manager,
     resolve_futopt_contract=_resolve_realtime_futopt_contract,
 )
+fubon_history_pool = FubonHistoryPool(
+    fubon_realtime_pool.get_stock_history_managers,
+    fubon_realtime_pool.stock_candle_budget,
+)
+fetcher.configure_history_provider(fubon_history_pool)
 from flow_stream import StockFlowStream
 stock_flow_stream = StockFlowStream(Path(__file__).resolve().parents[1]/'log', fubon_realtime_pool, fubon_manager)
 opportunity_service.flow_stream = stock_flow_stream

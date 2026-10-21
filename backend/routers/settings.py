@@ -68,7 +68,7 @@ async def create_fubon_account(body: FubonAccountCreate):
 
 @router.get("/fubon-accounts/status")
 async def get_fubon_accounts_status():
-    from providers import fubon_realtime_pool
+    from providers import fubon_realtime_pool, fubon_history_pool
 
     repo = FubonAccountRepository(db)
     accounts = await repo.list_statuses()
@@ -96,6 +96,7 @@ async def get_fubon_accounts_status():
         "accounts": accounts,
         "realtime_diagnostics": diagnostics,
         "warmup": warmup,
+        "history_downloads": fubon_history_pool.status(),
     })
 
 

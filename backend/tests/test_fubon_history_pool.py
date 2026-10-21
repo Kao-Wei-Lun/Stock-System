@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -148,3 +149,70 @@ async def test_auth_retry_and_intraday_share_actual_request_budget(clock, monkey
     await manager.fetch_stock_historical_candles("2330")
     await manager.fetch_stock_intraday_candles("2330")
     assert starts == pytest.approx([100, 101.1, 102.2])
+
+
+@pytest.mark.anyio
+async def test_daily_sync_uses_secondary_when_primary_disconnected_and_writes_once(clock, monkeypatch):
+    import fubon_data_fetcher
+    from fubon_data_fetcher import HybridDataFetcher
+    primary, secondary = Manager(clock), Manager(clock)
+    primary.connected = False
+    row = {"date": "2026-10-20", "open": 100, "high": 105, "low": 99, "close": 102, "volume": 123}
+    async def history(symbol, **kwargs):
+        return {"symbol": symbol, "data": [row, row]}
+    secondary.fetch_stock_historical_candles = history
+    pool = FubonHistoryPool(lambda: {1: primary, 2: secondary}, StockCandleBudget())
+    yahoo = SimpleNamespace(fetch_and_store=AsyncMock())
+    fetcher = HybridDataFetcher(yahoo, primary)
+    fetcher.configure_history_provider(pool)
+    database = SimpleNamespace(upsert_ohlcv_batch=AsyncMock(return_value=1), log_sync=AsyncMock())
+    monkeypatch.setattr(fubon_data_fetcher, "db", database)
+    assert await fetcher.fetch_and_store("2330.TW", period="5d", raise_on_error=True) == 1
+    database.upsert_ohlcv_batch.assert_awaited_once()
+    assert len(database.upsert_ohlcv_batch.call_args.args[1]) == 1
+    assert database.upsert_ohlcv_batch.call_args.args[2] == "1d"
+    yahoo.fetch_and_store.assert_not_awaited()
+    assert not fetcher._should_use_fubon_stock_history("2330.TW", "1m")
+
+
+@pytest.mark.anyio
+async def test_fetcher_retries_429_with_shared_cooldown(clock, monkeypatch):
+    import fubon_data_fetcher
+    from fubon_data_fetcher import HybridDataFetcher
+    error = RuntimeError("throttled")
+    error.status_code = 429
+    managers = {1: Manager(clock, error), 2: Manager(clock)}
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    fetcher = HybridDataFetcher(None, managers[1])
+    fetcher.configure_history_provider(pool)
+    monkeypatch.setattr(fubon_data_fetcher, "FUBON_RATE_LIMIT_RETRY_DELAYS_SECONDS", [5])
+    result = await fetcher._fetch_fubon_historical_candle_chunk(
+        "2330", from_date="2026-10-19", to_date="2026-10-20", timeframe="D", adjusted=True, sort="asc")
+    assert result["data"] == []
+    assert managers[2].starts == [160]
+
+
+@pytest.mark.anyio
+async def test_missing_payload_fails_over_but_empty_data_is_valid(clock):
+    first, second = Manager(clock), Manager(clock)
+    first.fetch_stock_historical_candles = AsyncMock(return_value=None)
+    pool = FubonHistoryPool(lambda: {1: first, 2: second}, StockCandleBudget())
+    assert (await pool.fetch_stock_historical_candles("2330"))["data"] == []
+    assert len(second.starts) == 1
+
+
+def test_disabled_members_are_excluded_before_reload_finishes(clock):
+    from fubon_realtime_pool import FubonRealtimeSubscriptionPool
+    first, second = Manager(clock), Manager(clock)
+    pool = FubonRealtimeSubscriptionPool(first)
+    pool._managers = {1: first, 2: second}
+    pool._history_enabled_ids = {2}
+    assert pool.get_stock_history_managers() == {2: second}
+
+
+def test_production_wiring_keeps_all_daily_consumers_on_same_pool():
+    import providers
+    assert providers.fetcher._history_provider is providers.fubon_history_pool
+    assert providers.report_data_repair.fetcher is providers.fetcher
+    assert providers.fubon_manager.stock_candle_budget is providers.fubon_realtime_pool.stock_candle_budget
+    assert providers.fubon_history_pool.budget is providers.fubon_manager.stock_candle_budget

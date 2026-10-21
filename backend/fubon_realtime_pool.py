@@ -18,6 +18,7 @@ from fubon_symbols import (
     tw_ticker_to_fubon,
 )
 from fubon_provider import FubonSDKManager, classify_fubon_error
+from fubon_history_pool import StockCandleBudget
 
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,9 @@ class FubonRealtimeSubscriptionPool:
         utcnow: Optional[Callable[[], datetime]] = None,
     ):
         self._primary_manager = primary_manager
+        self.stock_candle_budget = getattr(primary_manager, "stock_candle_budget", None) or StockCandleBudget()
+        primary_manager.stock_candle_budget = self.stock_candle_budget
+        self._history_enabled_ids: set[int] | None = None
         self._resolve_futopt_contract = resolve_futopt_contract
         self._store_quote = store_quote
         self._notification_ttl_seconds = notification_ttl_seconds
@@ -99,6 +103,14 @@ class FubonRealtimeSubscriptionPool:
     @property
     def active_account_ids(self) -> tuple[int, ...]:
         return tuple(sorted(self._managers.keys()))
+
+    def get_stock_history_managers(self) -> dict[int, FubonSDKManager]:
+        """Existing sessions only; never log in merely to serve a history read."""
+        return {
+            key: manager for key, manager in self._managers.items()
+            if manager.connected
+            and (self._history_enabled_ids is None or key in self._history_enabled_ids)
+        }
 
     def register_message_handler(self, handler: Callable[[dict], None]) -> None:
         if handler in self._message_handlers:
@@ -277,6 +289,8 @@ class FubonRealtimeSubscriptionPool:
         accounts = await repo.list_enabled_accounts_with_secrets()
         accounts_by_id = {int(account["id"]): account for account in accounts if account.get("id") is not None}
         desired_ids = set(accounts_by_id.keys())
+        # Exclude disabled/deleted accounts before warmup awaits another login.
+        self._history_enabled_ids = desired_ids
 
         primary_account = next((account for account in accounts if account.get("is_active")), None)
         if primary_account is None and accounts:
@@ -285,6 +299,7 @@ class FubonRealtimeSubscriptionPool:
 
         if primary_account and primary_id is not None:
             self._managers[primary_id] = self._primary_manager
+            self._primary_manager.stock_candle_budget = self.stock_candle_budget
             self._attach_bridge_handler(primary_id, self._primary_manager)
             try:
                 initialized = await self._primary_manager._init_with_account(primary_account, repo)
@@ -325,6 +340,7 @@ class FubonRealtimeSubscriptionPool:
                 manager = FubonSDKManager()
                 self._managers[account_id] = manager
                 self._attach_bridge_handler(account_id, manager)
+            manager.stock_candle_budget = self.stock_candle_budget
             try:
                 initialized = await manager._init_with_account(account, repo)
                 if initialized:
