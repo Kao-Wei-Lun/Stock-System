@@ -175,6 +175,11 @@ class OpportunityService:
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors
+        if self.capital_flow is not None:
+            from market_coverage import build_coverage, save_coverage
+            coverage=build_coverage(self.capital_flow.latest,result,
+                                    self.flow_stream.view(as_of) if self.flow_stream else {},as_of)
+            await asyncio.to_thread(save_coverage,self.log_dir,coverage)
         from market_discovery import discover, save_discovery
         as_of=now or datetime.now(TZ)
         self._discovery = save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of,features=self._features(as_of)))

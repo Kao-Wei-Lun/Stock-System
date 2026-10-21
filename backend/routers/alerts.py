@@ -17,6 +17,12 @@ from schemas import (
 router = APIRouter(prefix="/api", tags=["alerts"])
 
 
+@router.get('/market-coverage')
+async def get_market_coverage():
+    from market_coverage import read_coverage
+    return await asyncio.to_thread(read_coverage,opportunity_service.log_dir)
+
+
 @router.get('/capital-flow')
 async def get_capital_flow(report_date: date | None = None, cutoff: datetime | None = None):
     if cutoff and cutoff.tzinfo is None:

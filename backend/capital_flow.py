@@ -1,5 +1,5 @@
 """Dated turnover observations. Turnover is activity, never net capital inflow."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, time
 from pathlib import Path
 import json
@@ -40,28 +40,42 @@ def frame_time(payload):
 def window_delta(frames, minutes):
     if not frames:return {'status':'unavailable','items':[],'reason':'尚無行情快照'}
     end=frames[-1];stamp=instant(end['event_time']);target=stamp-timedelta(minutes=minutes)
+    expected_types=Counter(r['instrument_type'] for r in end['rows'].values())
+    def diagnostics(items, reasons):
+        # This denominator is the ending source snapshot, not the exchange roster.
+        counts=Counter(r['instrument_type'] for r in items)
+        return {'reason_counts':dict(reasons), 'coverage_by_type':{
+            kind:{'expected':count,'valid':counts[kind],'unavailable':count-counts[kind]}
+            for kind,count in sorted(expected_types.items())}}
+    def unavailable(status, code, message):
+        return {'status':status,'items':[],'reason':message,'expected':len(end['rows']),
+                'valid':0, **diagnostics([], {code:len(end['rows'])})}
     candidates=[f for f in frames[:-1] if abs((instant(f['event_time'])-target).total_seconds())<=30]
-    if not candidates:return {'status':'warming_up','items':[],'reason':'尚無完整區間起點'}
+    if not candidates:return unavailable('warming_up','missing_start','尚無完整區間起點')
     start=min(candidates,key=lambda f:abs((instant(f['event_time'])-target).total_seconds()))
     chain=[f for f in frames if start['event_time']<=f['event_time']<=end['event_time']]
     if any((instant(b['event_time'])-instant(a['event_time'])).total_seconds()>95 for a,b in zip(chain,chain[1:])):
-        return {'status':'gap','items':[],'reason':'快照間隔缺漏，暫停區間比較'}
+        return unavailable('gap','snapshot_gap','快照間隔缺漏，暫停區間比較')
     members=set(chain[0]['rows'])
     for f in chain:members &= set(f['rows'])
-    items=[];rejected=0
+    items=[];rejected=0;reasons=Counter()
+    if len(end['rows'])>len(members):reasons['missing_member']=len(end['rows'])-len(members)
     for ticker in sorted(members):
         series=[f['rows'][ticker] for f in chain];a,b=series[0],series[-1]
         values=[r.get('trade_value') for r in series]
-        if (not all(finite(v) for v in values) or any(float(y)<float(x) for x,y in zip(values,values[1:]))
-                or any(r.get('is_trial') for r in series)
-                or len({(r['instrument_type'],r['sector']) for r in series})!=1):
-            rejected+=1;continue
+        # Count the first rejection once per ticker so reasons reconcile to the denominator.
+        reason=('invalid_amount' if not all(finite(v) for v in values) else
+                'amount_decreased' if any(float(y)<float(x) for x,y in zip(values,values[1:])) else
+                'trial' if any(r.get('is_trial') for r in series) else
+                'classification_changed' if len({(r['instrument_type'],r['sector']) for r in series})!=1 else None)
+        if reason:
+            reasons[reason]+=1;rejected+=1;continue
         items.append({**b,'ticker':ticker,'amount':float(values[-1])-float(values[0]),
                       'price_change_pct':(float(b['price'])/float(a['price'])-1)*100 if finite(a.get('price'),.000001) and finite(b.get('price'),.000001) else None})
     return {'status':'available' if items and not rejected and len(members)==len(end['rows']) else 'partial',
             'start':start['event_time'],'end':end['event_time'], 'actual_seconds':(stamp-instant(start['event_time'])).total_seconds(),
             'expected':len(end['rows']), 'valid':len(items),'rejected':rejected,
-            'items':items,'reason':'同日同口徑累計成交額差分；缺漏與修正不補零'}
+            'items':items,'reason':'同日同口徑累計成交額差分；缺漏與修正不補零',**diagnostics(items,reasons)}
 
 
 def sector_summary(items, previous=()):

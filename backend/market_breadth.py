@@ -137,6 +137,7 @@ def build_market_breadth(universe, snapshots, now):
         status = ('unavailable' if not stats['valid_count'] else
                   'partial' if stats['unavailable'] or unknown else 'available')
         markets.append({'market': market, 'status': status, 'reason': REASONS.get(base_reason, ''),
+                        'received_count':sum(bool(quotes.get(ticker)) for ticker in members),
                         'snapshot_date': payload.get('date'), 'snapshot_time': payload.get('time'),
                         'universe_dates': sorted(dates), 'unregistered_stock_count': len(unknown),
                         **stats, 'sectors': [{'sector': s, **_stats(v)} for s, v in sorted(sectors.items())]})
