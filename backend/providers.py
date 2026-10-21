@@ -64,6 +64,10 @@ fubon_history_pool = FubonHistoryPool(
     fubon_realtime_pool.stock_candle_budget,
 )
 fetcher.configure_history_provider(fubon_history_pool)
+from history_quota_monitor import HistoryQuotaMonitor
+history_quota_monitor = HistoryQuotaMonitor(
+    fubon_history_pool, Path(__file__).resolve().parents[1] / "log" / "history_quota",
+)
 from flow_stream import StockFlowStream
 stock_flow_stream = StockFlowStream(Path(__file__).resolve().parents[1]/'log', fubon_realtime_pool, fubon_manager)
 opportunity_service.flow_stream = stock_flow_stream

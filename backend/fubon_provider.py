@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -9,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
 from security_sanitizer import redact_sensitive_text, secret_values_from_account
-from fubon_history_pool import StockCandleBudget
+from fubon_history_pool import StockCandleBudget, HISTORY_PROBE_PHASE
 
 
 log = logging.getLogger(__name__)
@@ -166,6 +167,7 @@ class FubonSDKManager:
     def __init__(self):
         self._sdk = None
         self._active_account_id: Optional[int] = None
+        self.history_key_fingerprint = None
         self._ws_mode = "Speed"
         self._ws_stock = None
         self._ws_futopt = None
@@ -297,6 +299,7 @@ class FubonSDKManager:
             self._best_effort_shutdown(target)
         self._sdk = sdk
         self._active_account_id = account_id
+        self.history_key_fingerprint = hashlib.sha256(str(account["api_key"]).encode()).hexdigest() if account.get("api_key") else None
         self._ws_mode = str(account.get("ws_mode") or "Speed")
         self._ws_stock = ws_stock
         self._ws_futopt = ws_futopt
@@ -528,6 +531,14 @@ class FubonSDKManager:
         rest_client = getattr(marketdata, "rest_client", None)
         return getattr(rest_client, "futopt", None)
 
+    async def _get_bound_marketdata_account(self, repo):
+        # A secondary session must recover its own key, not silently become the
+        # primary session and invalidate per-key capacity evidence/subscriptions.
+        if self._active_account_id is None:
+            return await repo.get_active_account()
+        account = await repo.get_account_with_secrets(self._active_account_id)
+        return account if account and account.get("is_enabled", True) else None
+
     async def ensure_marketdata_ready(self, *, require_futopt: bool = False) -> bool:
         if self._shutting_down:
             return False
@@ -542,7 +553,7 @@ class FubonSDKManager:
             from repositories.fubon_accounts import FubonAccountRepository
 
             repo = FubonAccountRepository(_db)
-            account = await repo.get_active_account()
+            account = await self._get_bound_marketdata_account(repo)
             if not account:
                 self.connected = False
                 log.info("No active Fubon account configured; marketdata reinitialization skipped")
@@ -609,7 +620,7 @@ class FubonSDKManager:
             from repositories.fubon_accounts import FubonAccountRepository
 
             repo = FubonAccountRepository(_db)
-            account = await repo.get_active_account()
+            account = await self._get_bound_marketdata_account(repo)
             if not account:
                 log.warning("Fubon marketdata authentication failed and no active account is configured")
                 return False
@@ -638,7 +649,11 @@ class FubonSDKManager:
     ) -> Optional[dict]:
         last_auth_error: Exception | None = None
         for attempt in range(2):
-            await self.ensure_marketdata_ready(require_futopt=require_futopt)
+            if candle_budget is not None and HISTORY_PROBE_PHASE.get() is not None:
+                if not self._has_marketdata_ready(require_futopt=require_futopt):
+                    raise RuntimeError("Fubon probe session unavailable")
+            else:
+                await self.ensure_marketdata_ready(require_futopt=require_futopt)
             client = client_getter()
             if not client:
                 return None
@@ -653,9 +668,11 @@ class FubonSDKManager:
                     return await asyncio.to_thread(lambda: request(current_client))
 
                 if candle_budget is not None:
-                    return await candle_budget.run(dispatch)
+                    return await candle_budget.run(dispatch, account_id=self.active_account_id, operation=operation)
                 return await dispatch()
             except Exception as exc:
+                if candle_budget is not None and HISTORY_PROBE_PHASE.get() is not None:
+                    raise  # A capacity probe stops on auth failures; no extra login.
                 if not _is_marketdata_auth_error(exc):
                     raise
 

@@ -39,6 +39,37 @@ class FubonReconnectRequest(BaseModel):
     market_type: Optional[str] = Field(default=None, pattern="^(stock|futopt)$")
 
 
+@router.get("/history-quota")
+async def get_history_quota_status():
+    from providers import history_quota_monitor
+    return history_quota_monitor.status()
+
+
+@router.post("/history-quota/experiment")
+async def start_history_quota_experiment():
+    from providers import history_quota_monitor
+    try:
+        return history_quota_monitor.start()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/history-quota/promote")
+async def promote_history_quota():
+    from providers import history_quota_monitor
+    try:
+        return history_quota_monitor.promote()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/history-quota/stop")
+async def stop_history_quota_experiment():
+    from providers import history_quota_monitor
+    await history_quota_monitor.shutdown()
+    return history_quota_monitor.status()
+
+
 def _account_model_payload(body: BaseModel, *, exclude_none: bool = False) -> dict:
     payload = body.model_dump(exclude_none=exclude_none)
     for key in ("password", "cert_password", "api_key"):

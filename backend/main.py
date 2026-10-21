@@ -651,6 +651,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from providers import history_quota_monitor
+        await history_quota_monitor.shutdown()
         await operational_metrics_service.shutdown()
         await background_scheduler.shutdown()
         await quote_persistence_buffer.shutdown()

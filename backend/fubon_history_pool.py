@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
+from contextvars import ContextVar
+
+HISTORY_PROBE_PHASE = ContextVar("history_probe_phase", default=None)
 
 
 def is_rate_limited(error: Exception) -> bool:
@@ -22,27 +25,83 @@ class StockCandleBudget:
         self._next_at = 0.0
         self._cooldown_until = 0.0
         self.rate_limit_count = 0
+        self._account_next = {}
+        self._last_at = 0.0
+        self._factor = 1
+        self._lease_until = 0.0
+        self._lease_accounts = frozenset()
+        self.observer = None
+        self.acceleration_guard = None
+
+    @property
+    def factor(self):
+        if self._factor > 1 and (time.monotonic() >= self._lease_until
+                               or (self.acceleration_guard and not self.acceleration_guard())):
+            self.reset()
+        return self._factor
+
+    def reset(self):
+        self._factor = 1
+        self._lease_until = 0.0
+        self._lease_accounts = frozenset()
+        self._next_at = max(self._next_at, self._last_at + 1.1)
+
+    def accelerate(self, account_ids, *, seconds):
+        accounts = frozenset(account_ids)
+        if len(accounts) < 2 or self.cooldown_seconds > 0 or not 0 < seconds <= 86400:
+            raise ValueError("History acceleration requires multiple ready accounts and no cooldown")
+        self._lease_accounts = accounts
+        self._lease_until = time.monotonic() + seconds
+        self._factor = 2  # Only this bounded tier is supported by the experiment.
 
     @property
     def cooldown_seconds(self):
         return max(0.0, self._cooldown_until - time.monotonic())
 
-    async def run(self, request):
+    async def run(self, request, *, account_id=None, operation="stock candles"):
         async with self._lock:
-            delay = max(self._next_at, self._cooldown_until) - time.monotonic()
-            if delay > 0:
+            if self.factor > 1 and account_id not in self._lease_accounts:
+                self.reset()
+            while True:
+                factor = self.factor  # Expired leases restore the conservative gap.
+                delay = max(self._next_at, self._cooldown_until,
+                            self._account_next.get(account_id, 0)) - time.monotonic()
+                if delay <= 0:
+                    break
                 await asyncio.sleep(delay)
             # Reserve failed calls too. Cancellation while waiting issues no request.
-            self._next_at = time.monotonic() + 1.1
+            started = time.monotonic()
+            self._last_at = started
+            self._next_at = started + 1.1 / factor
+            self._account_next[account_id] = started + 1.1
+            outcome = "success"
             try:
-                return await request()
+                result = await request()
+                if result is None:
+                    outcome = "unavailable"
+                    self.reset()
+                return result
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                self.reset()
+                raise
             except Exception as exc:
+                outcome = "error"
+                self.reset()
                 if is_rate_limited(exc):
                     # Official guidance: wait a minute after 429. Do not evade a
                     # potentially shared quota by switching credentials immediately.
                     self._cooldown_until = time.monotonic() + 60.0
                     self.rate_limit_count += 1
+                    outcome = "rate_limited"
                 raise
+            finally:
+                if self.observer is not None:
+                    # Observers receive no SDK error text, credentials or quotes.
+                    self.observer({"account_id": account_id, "operation": operation,
+                                   "started": started, "elapsed_seconds": round(time.monotonic()-started, 4),
+                                   "outcome": outcome, "factor": factor,
+                                   "phase": HISTORY_PROBE_PHASE.get()})
 
 
 class FubonHistoryPool:
@@ -73,10 +132,11 @@ class FubonHistoryPool:
     def status(self):
         managers = self._connected()
         return {
-            "mode": "round_robin_shared_budget",
+            "mode": "round_robin_shared_budget" if self.budget.factor == 1 else "round_robin_observed_2x",
             "connected_account_count": len(managers),
-            "minimum_interval_seconds": 1.1,
-            "quota_multiplier": 1,
+            "minimum_interval_seconds": 1.1 / self.budget.factor,
+            "per_account_minimum_interval_seconds": 1.1,
+            "quota_multiplier": self.budget.factor,
             "cooldown_seconds": round(self.budget.cooldown_seconds, 1),
             "rate_limit_count": self.budget.rate_limit_count,
             "accounts": [
@@ -113,6 +173,8 @@ class FubonHistoryPool:
                         raise RuntimeError("Fubon history response temporarily unavailable")
                 except Exception as exc:
                     self._counts[key]["failures"] += 1
+                    if HISTORY_PROBE_PHASE.get() is not None:
+                        raise  # Experiments must not hide failures with failover.
                     if is_rate_limited(exc):
                         raise  # shared limiter has already imposed the global wait
                     category = classify_fubon_error(exc)
