@@ -132,6 +132,11 @@ class HistoryQuotaMonitor:
         return sorted({r["date"] for r in self.results if signature and r.get("signature") == signature
                        and r.get("status") == "load_passed" and r["completed_at"] > self.last_failure})
 
+    def _observed_limit(self, signature):
+        return any(r.get("signature") == signature and r.get("rate_limit_observed",
+                   r.get("status") == "stopped" and r.get("rate_limit_count", 0) > 0)
+                   for r in self.results)
+
     def status(self):
         signature = self._signature()
         if self.approved_signature and signature != self.approved_signature:
@@ -149,7 +154,9 @@ class HistoryQuotaMonitor:
                               "requests_last_60s": sum(e.get("account_id") == key for e in recent)}
                              for key in self.pool._connected()],
                 "latest": self.results[-1] if self.results else None,
-                "quota_independence": "unconfirmed", "automatic_maximum_factor": 2}
+                "quota_independence": "not_supported_by_test" if self._observed_limit(signature) else "unconfirmed",
+                "aggregate_limit_observed": self._observed_limit(signature),
+                "automatic_maximum_factor": 2}
 
     def start(self):
         now = datetime.now(TZ)
@@ -159,6 +166,8 @@ class HistoryQuotaMonitor:
             raise ValueError("experiment_requires_weekday_after_close")
         if not self._signature() or self.budget.cooldown_seconds or self.storage_error:
             raise ValueError("accounts_cooldown_or_telemetry_not_ready")
+        if self._observed_limit(self._signature()):
+            raise ValueError("shared_limit_already_observed_for_current_keys")
         if self.last_failure and (now - datetime.fromisoformat(self.last_failure)).total_seconds() < 86400:
             raise ValueError("failure_observation_requires_24_hours")
         if any(r.get("date") == now.date().isoformat() for r in self.results):
@@ -174,6 +183,7 @@ class HistoryQuotaMonitor:
         result = {"date": now.date().isoformat(), "started_at": now.isoformat(),
                   "signature": signature, "account_count": len(accounts), "status": "inconclusive"}
         before = self.last_failure
+        initial_rate_limits = self.budget.rate_limit_count
         accelerated_start = None
         collected = []
         try:
@@ -225,6 +235,7 @@ class HistoryQuotaMonitor:
                     elapsed=time.monotonic()-accelerated_start, accounts=accounts)
             # Include sanitized per-request evidence for aborted trials as well.
             result["rate_limit_count"] = self.budget.rate_limit_count
+            result["rate_limit_observed"] = self.budget.rate_limit_count > initial_rate_limits
             self.results.append(result)
             self.results = self.results[-30:]
             try:
@@ -234,7 +245,7 @@ class HistoryQuotaMonitor:
 
     def promote(self):
         signature = self._signature()
-        if self.status()["running"] or self.storage_error or len(self._passing_days(signature)) < 3:
+        if self.status()["running"] or self.storage_error or self._observed_limit(signature) or len(self._passing_days(signature)) < 3:
             raise ValueError("three_distinct_passing_dates_required")
         # A renewable daily observation lease, never permanent inferred entitlement.
         self._leased_signature = signature

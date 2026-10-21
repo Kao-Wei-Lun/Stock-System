@@ -146,6 +146,18 @@ def test_duplicate_key_registrations_are_not_independent(tmp_path, clock):
     with pytest.raises(ValueError): monitor.start()
 
 
+def test_observed_limit_blocks_repeated_pressure_on_same_keys(tmp_path, clock):
+    monitor, managers = setup_monitor(tmp_path)
+    signature = monitor._signature()
+    monitor.results = [{"signature": signature, "status":"stopped", "rate_limit_count":1}]
+    assert monitor.status()["quota_independence"] == "not_supported_by_test"
+    with pytest.raises(ValueError, match="shared_limit_already_observed"):
+        monitor.start()
+    with pytest.raises(ValueError): monitor.promote()
+    managers[1].history_key_fingerprint = "changed-key"
+    assert not monitor.status()["aggregate_limit_observed"]
+
+
 @pytest.mark.anyio
 async def test_shutdown_cancels_trial_and_restores_budget(tmp_path, clock):
     monitor, managers = setup_monitor(tmp_path)
