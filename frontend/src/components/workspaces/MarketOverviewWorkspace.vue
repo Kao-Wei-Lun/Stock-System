@@ -115,6 +115,8 @@
       </div>
     </div>
 
+    <MarketCoveragePanel />
+
     <div ref="heatmapSectionRef" class="overview-grid widgets-grid">
       <div class="overview-card widget-card" :class="{ 'is-fullscreen': fullscreenWidget === 'usHeatmap' }">
         <div class="overview-card-head">
@@ -295,6 +297,7 @@ import { defineAsyncComponent, ref } from "vue";
 
 import EventCenter from "../EventCenter.vue";
 import MacroDashboard from "../MacroDashboard.vue";
+import MarketCoveragePanel from "../MarketCoveragePanel.vue";
 import ScreenerWorkspace from "../ScreenerWorkspace.vue";
 import TradingViewWidgetEmbed from "../TradingViewWidgetEmbed.vue";
 import WatchlistPanel from "../WatchlistPanel.vue";
