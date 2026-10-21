@@ -39,151 +39,58 @@ describe("TaiwanHeatmap", () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps unclassified stocks in stocks and shows interval data independently', async () => {
-    globalThis.fetch.mockImplementation((url)=>jsonResponse(url.includes('capital-flow') ? {
-      as_of:'2026-10-16T10:00:00+08:00',windows:{'5':{status:'partial',items:[{ticker:'1234.TW',name:'未分類股票',instrument_type:'stock',sector:'未分類',amount:300,price:10,price_change_pct:4}]}}
-    } : {data:[{ticker:'1234.TW',name:'未分類股票',sector:'未分類',trade_value:100,price:10}]}));
-    const wrapper=mount(TaiwanHeatmap,{props:{mode:'stocks'}});
-    await flushPromises();
-    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].name).toBe('未分類');
-    await wrapper.get('select').setValue('5');await flushPromises();
-    expect(wrapper.text()).toContain('部分可用');
-    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].value).toBe(300);
-    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children[0].changePct).toBe(4);
+  const rows = [
+    {ticker:'2330.TW',name:'大型股',sector:'半導體',instrument_type:'stock',amount:1200000000,price:812,price_change_pct:4.12,
+     same_time_history:{status:'available',sample_count:5,median_amount:1500000000,ratio:.8,excess_amount:-300000000}},
+    {ticker:'8299.TWO',name:'異常股',sector:'半導體',instrument_type:'stock',amount:20000000,price:580,price_change_pct:-2.34,
+     same_time_history:{status:'available',sample_count:8,median_amount:5000000,ratio:4,excess_amount:15000000}},
+    {ticker:'1234.TW',name:'未分類股票',sector:'未分類',instrument_type:'stock',amount:5000000,price:10,
+     same_time_history:{status:'insufficient_evidence',sample_count:2,ratio:null}},
+    {ticker:'0050.TW',name:'ETF',sector:'未分類',instrument_type:'etf',amount:50000000,price:182},
+    {ticker:'01001T.TW',name:'不動產',sector:'未分類',instrument_type:'reit',amount:5000000,price:10},
+  ];
+  function mockMarket(extra={}) {
+    globalThis.fetch.mockImplementation(()=>jsonResponse({as_of:new Date().toISOString(),windows:{'5':{status:'partial',items:rows}},...extra}));
+  }
+  it('defaults to relative activity and highlights an unusual smaller stock', async()=>{
+    mockMarket();const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    const option=wrapper.findComponent({name:'VChart'}).props('option');
+    const group=option.series[0].data.find(r=>r.name==='半導體');
+    expect(group.children[0].value).toBe(.8);
+    expect(group.children[1].value).toBe(4);
+    expect(group.children[1].itemStyle.color).toBe('#a65bef');
+    expect(wrapper.get('.activity-ranking').text()).toContain('異常股');
+    expect(wrapper.get('.activity-ranking').text()).not.toContain('大型股');
+    expect(option.tooltip.formatter({data:group.children[1]})).toContain('超額成交額');
+    expect(option.series[0].data.find(r=>r.name==='未分類').children[0].activityLabel).toContain('2/5');
+    await wrapper.get('[aria-label="顯示模式"]').setValue('size');
+    const size=wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children;
+    expect(size[0].value).toBe(1200000000);
+    expect(size.map(r=>r.itemStyle.color)).toEqual(['#f23645','#22ab94']);
     wrapper.unmount();
   });
-
-  it("renders a TradingView-style stock heatmap palette and tooltip", async () => {
-    globalThis.fetch
-      .mockImplementationOnce(() =>
-        jsonResponse({
-          data: [
-            {
-              ticker: "2330",
-              name: "台積電",
-              sector: "半導體",
-              trade_value: 1200000000,
-              change_pct: 4.12,
-              price: 812,
-            },
-          ],
-        }),
-      )
-      .mockImplementationOnce(() =>
-        jsonResponse({
-          data: [
-            {
-              ticker: "8299",
-              name: "群聯",
-              sector: "半導體",
-              trade_value: 410000000,
-              change_pct: -2.34,
-              price: 580,
-            },
-            {
-              ticker: "0050",
-              name: "元大台灣50",
-              sector: "未分類",
-              trade_value: 50000000,
-              change_pct: 1.5,
-              price: 182.4,
-            },
-          ],
-        }),
-      );
-
-    const wrapper = mount(TaiwanHeatmap, {
-      props: {
-        mode: "stocks",
-      },
-    });
-
-    await flushPromises();
-
-    const chart = wrapper.findComponent({ name: "VChart" });
-    const option = chart.props("option");
-    const [sectorNode] = option.series[0].data;
-
-    expect(option.series[0].data).toHaveLength(1);
-    expect(sectorNode.name).toBe("半導體");
-    expect(sectorNode.children.map((item) => item.itemStyle.color)).toEqual(["#f23645", "#22ab94"]);
-    expect(option.series[0].levels[1].upperLabel.fontSize).toBe(12);
-    expect(option.series[0].levels[1].itemStyle.gapWidth).toBe(2);
-
-    const tooltipHtml = option.tooltip.formatter({ data: sectorNode.children[0] });
-    expect(tooltipHtml).toContain("台積電");
-    expect(tooltipHtml).toContain("成交值");
-    expect(tooltipHtml).toContain("#f23645");
-    expect(wrapper.find(".heatmap-loading").exists()).toBe(false);
+  it('shows unknown data distinctly and suppresses stale rankings',async()=>{
+    mockMarket({stale:true});const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    expect(wrapper.get('.activity-ranking').text()).toContain('目前沒有');
+    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children[0].activityLabel).toBe('歷史快照');
+    wrapper.unmount();
   });
-
-  it("uses manual sector drill-down and emits ticker selection from leaf nodes", async () => {
-    globalThis.fetch
-      .mockImplementationOnce(() =>
-        jsonResponse({
-          data: [
-            {
-              ticker: "2330",
-              name: "台積電",
-              sector: "半導體",
-              trade_value: 1200000000,
-              change_pct: 4.12,
-              price: 812,
-            },
-          ],
-        }),
-      )
-      .mockImplementationOnce(() =>
-        jsonResponse({
-          data: [
-            {
-              ticker: "0050",
-              name: "元大台灣50",
-              sector: "未分類",
-              trade_value: 900000000,
-              change_pct: 0.52,
-              price: 182.4,
-            },
-          ],
-        }),
-      );
-
-    const wrapper = mount(TaiwanHeatmap, {
-      props: {
-        mode: "indices",
-      },
-    });
-
-    await flushPromises();
-
-    const chart = wrapper.findComponent({ name: "VChart" });
-    const option = chart.props("option");
-    const [indexSector] = option.series[0].data;
-
-    expect(option.series[0].roam).toBe(true);
-    expect(option.series[0].nodeClick).toBe(false);
-    expect(option.series[0].breadcrumb.show).toBe(false);
-    expect(option.series[0].levels[1].upperLabel.formatter({ name: "大盤指數與 ETF" })).toBe("大盤指數與 ETF");
-    expect(indexSector.name).toBe("大盤指數與 ETF");
-    expect(indexSector.children).toHaveLength(1);
-
-    chart.vm.$emit("click", {
-      data: indexSector,
-      name: "大盤指數與 ETF",
-      treePathInfo: [{}, {}],
-    });
-    await flushPromises();
-
-    expect(wrapper.find(".heatmap-back-btn").exists()).toBe(true);
-
-    chart.vm.$emit("click", { data: indexSector.children[0] });
-    await flushPromises();
-
-    expect(wrapper.emitted("select-ticker")[0]).toEqual([
-      {
-        ticker: "0050",
-        name: "元大台灣50",
-      },
-    ]);
+  it('retains ticker selection and separates ETF from REIT',async()=>{
+    mockMarket();const wrapper=mount(TaiwanHeatmap,{props:{mode:'indices'}});await flushPromises();
+    const chart=wrapper.findComponent({name:'VChart'});const groups=chart.props('option').series[0].data;
+    expect(groups.map(r=>r.name)).toEqual(['ETF','REIT']);
+    chart.vm.$emit('click',{data:groups[0],name:'ETF',treePathInfo:[{},{}]});await flushPromises();
+    expect(wrapper.find('.heatmap-back-btn').exists()).toBe(true);
+    chart.vm.$emit('click',{data:groups[0].children[0]});await flushPromises();
+    expect(wrapper.emitted('select-ticker')[0][0].ticker).toBe('0050.TW');wrapper.unmount();
+  });
+  it('keeps daily turnover mode and resets its interval on returning to activity',async()=>{
+    mockMarket();const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    await wrapper.get('[aria-label="顯示模式"]').setValue('size');
+    globalThis.fetch.mockImplementation(()=>jsonResponse({date:'2026-10-21',time:'100000',data:[{...rows[0],trade_value:100,change_pct:4}]}));
+    await wrapper.get('[aria-label="成交額區間"]').setValue('day');await flushPromises();
+    expect(wrapper.findComponent({name:'VChart'}).props('option').series[0].data[0].children[0].value).toBe(100);
+    mockMarket();await wrapper.get('[aria-label="顯示模式"]').setValue('activity');await flushPromises();
+    expect(wrapper.get('[aria-label="成交額區間"]').element.value).toBe('5');wrapper.unmount();
   });
 });

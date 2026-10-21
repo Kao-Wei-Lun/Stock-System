@@ -1,6 +1,13 @@
 <template>
   <div class="tw-heatmap-container" style="position: relative;">
-    <div class="flow-controls"><label>成交額區間 <select v-model="windowMinutes" aria-label="成交額區間"><option value="day">當日累積</option><option value="1">近 1 分鐘</option><option value="5">近 5 分鐘</option><option value="15">近 15 分鐘</option></select></label><span>{{ cutoff || '尚無快照' }} · 成交額不是淨流入</span></div>
+    <div class="flow-controls">
+      <label>顯示 <select v-model="displayMode" aria-label="顯示模式"><option value="activity">異常活躍度</option><option value="size">成交規模</option></select></label>
+      <label>成交額區間 <select v-model="windowMinutes" aria-label="成交額區間"><option v-if="displayMode==='size'" value="day">當日累積</option><option value="1">近 1 分鐘</option><option value="5">近 5 分鐘</option><option value="15">近 15 分鐘</option></select></label>
+      <label v-if="displayMode!=='size'">最低區間成交額 <select v-model.number="minimumAmount" aria-label="最低成交額"><option :value="1000000">100 萬</option><option :value="5000000">500 萬</option><option :value="10000000">1,000 萬</option></select></label>
+      <span>{{ cutoff || '尚無快照' }} · 成交額不是淨流入</span>
+    </div>
+    <p class="flow-legend" v-if="displayMode==='activity'">面積＝活躍倍數（最多 8 倍）；藍色＜2 倍、紫色≥2 倍、亮紫≥4 倍；灰色＝未知或基準不足。至少 5 天、歷史區間中位數至少 20 萬。可比較 {{ comparableCount }}／{{ visibleData.length }} 檔。</p>
+    <p class="flow-legend" v-else>面積＝成交額；紅色＝上漲，綠色＝下跌，灰色＝平盤或未提供。僅供觀察，不保證獲利。</p>
     <div v-if="loading" class="heatmap-loading">載入中...</div>
     <div v-else-if="error" class="heatmap-error">{{ error }}</div>
     <template v-else>
@@ -8,6 +15,10 @@
         <span class="icon">&larr;</span> 返回全部產業
       </div>
       <v-chart ref="chartRef" class="echarts-heatmap" :option="chartOption" autoresize @click="handleChartClick" />
+      <details v-if="displayMode==='activity'" class="activity-ranking" open><summary>異常活躍榜（至少 2 倍，依倍數排序）</summary>
+        <p v-if="!activityLeaders.length">目前沒有符合流動性與歷史樣本門檻的異常標的。</p>
+        <button v-for="r in activityLeaders" :key="r.ticker" @click="emit('select-ticker',{ticker:r.ticker,name:r.name})">{{ r.name }} {{ r.ticker }} · {{ activityView(r).label }} · 超額成交額 {{ formatNumber(r.same_time_history.excess_amount) }} · 區間 {{ formatChange(r.change_pct) }}</button>
+      </details>
     </template>
   </div>
 </template>
@@ -20,6 +31,7 @@ import { TreemapChart } from "echarts/charts";
 import { TooltipComponent } from "echarts/components";
 import VChart, { THEME_KEY } from "vue-echarts";
 import { secureFetch } from "../../utils/lanAccess";
+import { activityView, exclusionText, freshAt } from '../../utils/flowPresentation';
 
 use([CanvasRenderer, TreemapChart, TooltipComponent]);
 
@@ -39,7 +51,14 @@ const error = ref(null);
 const marketData = ref([]);
 const chartRef = ref(null);
 const activeSector = ref(null);
-const windowMinutes = ref('day');
+const windowMinutes = ref('5');
+const displayMode = ref('activity');
+const minimumAmount = ref(1000000);
+const sourceAsOf = ref(null), sourceStale = ref(false), clock = ref(Date.now());
+const stale = computed(()=>sourceStale.value || !freshAt(sourceAsOf.value,clock.value,180));
+const visibleData = computed(()=>marketData.value.filter(r=>displayMode.value==='size' || r.trade_value>=minimumAmount.value));
+const comparableCount = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known).length);
+const activityLeaders = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known && r.same_time_history.ratio>=2).sort((a,b)=>b.same_time_history.ratio-a.same_time_history.ratio || b.trade_value-a.trade_value).slice(0,10));
 const cutoff = ref('');
 let refreshTimer, controller;
 function kind(item) {
@@ -107,10 +126,11 @@ function getColor(changePct) {
 const chartOption = computed(() => {
   const sectorGroups = {};
 
-  marketData.value.forEach((item) => {
+  visibleData.value.forEach((item) => {
     const sector = item.sector || "未分類";
     const tradeValue = Number(item.trade_value || 0);
-    const sizeValue = tradeValue > 0 ? tradeValue : 1;
+    const activity = activityView(item,stale.value);
+    const sizeValue = displayMode.value==='activity' ? activity.size : tradeValue > 0 ? tradeValue : 1;
     const change = item.change_pct == null ? null : Number(item.change_pct);
     const symbolName = item.name || item.ticker || "未命名";
 
@@ -132,8 +152,10 @@ const chartOption = computed(() => {
       changePct: change,
       price: item.price,
       tradeValue,
+      history: item.same_time_history || {},
+      activityLabel: activity.label,
       itemStyle: {
-        color: getColor(change),
+        color: displayMode.value==='activity' ? activity.color : getColor(change),
       },
     });
   });
@@ -181,6 +203,12 @@ const chartOption = computed(() => {
                 <span>成交值</span>
                 <strong style="color: #f5f7fa;">${escapeHtml(formatNumber(data.tradeValue))}</strong>
               </div>
+              <div>同時段：${escapeHtml(data.activityLabel)}（${escapeHtml(data.history.sample_count ?? 0)} 天）</div>
+              <div>歷史中位數：${data.history.median_amount == null ? '未提供' : escapeHtml(formatNumber(data.history.median_amount))}</div>
+              <div>超額成交額：${data.history.excess_amount == null ? '未提供' : escapeHtml(formatNumber(data.history.excess_amount))}，不是淨流入</div>
+              <div>歷史分位：${data.history.percentile == null ? '未提供' : escapeHtml(data.history.percentile.toFixed(1))+'%'}</div>
+              <div>同市場成交占比相對倍數：${data.history.relative_market_ratio == null ? '未提供' : escapeHtml(data.history.relative_market_ratio.toFixed(2))}</div>
+              <div>${escapeHtml(exclusionText(data.history.excluded_days))}</div>
             </div>
           </div>
         `.trim();
@@ -237,7 +265,7 @@ const chartOption = computed(() => {
           {
             label: {
               show: true,
-              formatter: ({ data }) => `${data.symbolName}\n${formatChange(data.changePct)}`,
+              formatter: ({ data }) => `${data.symbolName}\n${displayMode.value==='activity' ? data.activityLabel : formatChange(data.changePct)}`,
               color: "#ffffff",
               fontSize: 11,
               fontWeight: 500,
@@ -274,6 +302,7 @@ async function fetchHeatmapData() {
       if(!part?.items?.length) throw Error('區間樣本尚未齊全');
       data=part.items.map(row=>({...row,trade_value:row.amount,change_pct:row.price_change_pct}));
       if(signal.aborted)return;
+      sourceAsOf.value=result.as_of;sourceStale.value=!!result.stale;clock.value=Date.now();
       cutoff.value=`${result.as_of} ${result.stale ? '資料過期' : part.status==='available' ? '' : '部分可用'}`;
     } else {
     const [tseRes, otcRes] = await Promise.all([
@@ -304,7 +333,7 @@ async function fetchHeatmapData() {
       data = data.filter(item => ['index','etf','etn','fund','reit'].includes(kind(item)));
       // Since they are all "未分類", we can assign them to a single visual block or no block at all.
       // To prevent a single giant "未分類" border, we rename it to "大盤指數與 ETF"
-      data.forEach(item => item.sector = "大盤指數與 ETF");
+      data.forEach(item => item.sector = ({etf:'ETF',etn:'ETN',fund:'基金',reit:'REIT',index:'指數'})[kind(item)] || '其他商品');
     }
 
     // Sort by trade value descending to ensure biggest boxes are top
@@ -312,7 +341,7 @@ async function fetchHeatmapData() {
 
     if(!signal.aborted) marketData.value = data;
   } catch (err) {
-    if(controller===requestController && err.name!=='AbortError') error.value = "成交額資料尚未齊全或來源不可用；不能判斷資金動向。";
+    if(controller===requestController) error.value = "成交額資料尚未齊全或來源不可用；不能判斷資金動向。";
   } finally {
     clearTimeout(timeout);
     if(controller===requestController) loading.value = false;
@@ -336,19 +365,20 @@ function handleChartClick(params) {
 
 onMounted(() => {
   fetchHeatmapData();
-  refreshTimer=setInterval(()=>{if(!document.hidden && !loading.value)fetchHeatmapData();},60000);
+  refreshTimer=setInterval(()=>{clock.value=Date.now();if(!document.hidden && !loading.value)fetchHeatmapData();},60000);
 });
+watch(displayMode,()=>{if(displayMode.value!=='size' && windowMinutes.value==='day')windowMinutes.value='5';});
 watch([()=>props.mode,windowMinutes],fetchHeatmapData);
 onUnmounted(()=>{clearInterval(refreshTimer);controller?.abort();});
 </script>
 
 <style scoped>
 .tw-heatmap-container {
-  padding-top: 34px;
   width: 100%;
   height: 100%;
   min-height: 260px;
   display: flex;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
   overflow: hidden;
@@ -358,8 +388,11 @@ onUnmounted(()=>{clearInterval(refreshTimer);controller?.abort();});
     radial-gradient(circle at top, rgba(123, 231, 255, 0.08), transparent 38%),
     #131722;
 }
-.flow-controls { position:absolute; top:0; left:0; right:0; display:flex; gap:10px; align-items:center; font-size:11px; color:#cbd5e1; flex-wrap:wrap; }
+.flow-controls { display:flex; gap:10px; padding:8px; align-items:center; font-size:11px; color:#cbd5e1; flex-wrap:wrap; flex-shrink:0; }
 .flow-controls select { background:#182334; color:#e2e8f0; }
+.flow-legend {font-size:11px;color:#cbd5e1;margin:4px 8px;flex-shrink:0}
+.activity-ranking {width:100%;max-height:110px;overflow:auto;flex-shrink:0;font-size:12px;padding:6px}
+.activity-ranking button {background:#202b3d;color:#e2e8f0;border:0;padding:6px;margin:3px;cursor:pointer}
 
 .heatmap-loading,
 .heatmap-error {
@@ -379,13 +412,13 @@ onUnmounted(()=>{clearInterval(refreshTimer);controller?.abort();});
 
 .echarts-heatmap {
   width: 100%;
-  height: 100%;
-  min-height: inherit;
+  flex: 1;
+  min-height: 180px;
 }
 
 .heatmap-back-btn {
   position: absolute;
-  top: 14px;
+  top: 90px;
   left: 14px;
   z-index: 10;
   display: flex;
