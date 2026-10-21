@@ -136,7 +136,7 @@
         </div>
       </div>
 
-      <div class="overview-card widget-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twEchartsHeatmap' }">
+      <div class="overview-card widget-card local-heatmap-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twEchartsHeatmap' }">
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Local Data</div>
@@ -151,7 +151,7 @@
         </div>
       </div>
 
-      <div class="overview-card widget-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twIndicesHeatmap' }">
+      <div class="overview-card widget-card local-heatmap-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twIndicesHeatmap' }">
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Local Data</div>
@@ -598,6 +598,11 @@ defineEmits([
   min-height: 480px;
 }
 
+.local-heatmap-card { display:flex; flex-direction:column; }
+.local-heatmap-card .widget-shell { display:flex; flex-direction:column; flex:1; min-height:0; }
+.local-heatmap-card.is-fullscreen .widget-shell { overflow-y:auto; }
+.local-heatmap-card.is-fullscreen :deep(.tw-heatmap-container) { flex-shrink:0; }
+
 .widget-card.is-fullscreen {
   position: fixed;
   inset: 18px;
@@ -785,7 +790,7 @@ defineEmits([
     grid-template-columns: 1fr;
   }
 
-  .widgets-grid > .widget-card:nth-child(3) {
+  .widgets-grid > .widget-card:nth-child(5) {
     grid-column: span 1;
   }
 
