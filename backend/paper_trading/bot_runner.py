@@ -154,6 +154,8 @@ class PaperTradingBot:
         self._checkpoint_path = None
         self._checkpoint_restored = False
         self._checkpoint_error = None
+        self._checkpoint_rollover_pending = False
+        self._checkpoint_rollover = None
         self._resume_needs_check = False
         self._resume_first_tick_minutes = {}
 
@@ -165,6 +167,8 @@ class PaperTradingBot:
         """
         if self.status == BotStatus.RUNNING:
             return True
+        if self._checkpoint_rollover_pending:
+            raise ValueError('新契約資料不足，尚未完成換月預熱')
 
         self.status = BotStatus.RUNNING
         self.started_at = datetime.now()
@@ -193,8 +197,9 @@ class PaperTradingBot:
 
     def warm_up(self, tx_bars: list[dict], tmf_bars: list[dict]) -> int:
         """Prime strategy indicators from historical bars without creating orders or fills."""
-        if self._checkpoint_restored:
+        if self._checkpoint_restored and not self._checkpoint_rollover_pending:
             return self._warmup_bar_count
+        rollover = self._checkpoint_rollover_pending
         tx_bar_map: dict[str, Bar] = {}
         for raw_bar in tx_bars or []:
             tx_bar = self._parse_candle(raw_bar, self.tx_symbol)
@@ -210,6 +215,9 @@ class PaperTradingBot:
             if tmf_bar is not None:
                 parsed_tmf_bars.append(tmf_bar)
         parsed_tmf_bars.sort(key=lambda item: item.time)
+        if rollover and not any(bar.time.strftime('%Y-%m-%d %H:%M') in tx_bar_map
+                                and determine_session(bar.time) is not None for bar in parsed_tmf_bars):
+            raise ValueError('新契約缺少可對齊的方向／交易 K 線，停止換月預熱')
 
         warmed = 0
         last_tmf_bar: Optional[Bar] = None
@@ -218,7 +226,15 @@ class PaperTradingBot:
             if session is None:
                 continue
 
-            self._ensure_trading_context(tmf_bar, session)
+            if rollover:
+                # Historical warmup must never reset restored daily P&L, loss
+                # limits, equity or cooldown. Live candles handle the risk day.
+                session_key = trading_session_key(tmf_bar.time, session)
+                if session_key != self._current_session_key:
+                    self._current_session_key = session_key
+                    self.strategy.reset_session()
+            else:
+                self._ensure_trading_context(tmf_bar, session)
 
             tx_bar = tx_bar_map.get(tmf_bar.time.strftime("%Y-%m-%d %H:%M"))
             if tx_bar is not None:
@@ -238,6 +254,8 @@ class PaperTradingBot:
             self._last_processed_minute[last_tmf_bar.symbol or self.tmf_symbol] = (
                 last_tmf_bar.time.strftime("%Y-%m-%d %H:%M")
             )
+        if rollover and warmed:
+            self._checkpoint_rollover_pending = False
         return warmed
 
     def stop(self, realtime_pool=None) -> None:
@@ -360,7 +378,9 @@ class PaperTradingBot:
 
         return {
             "bot_id": self.bot_id,
-            "checkpoint": {"enabled": self._checkpoint_path is not None, "restored": self._checkpoint_restored, "error": self._checkpoint_error},
+            "checkpoint": {"enabled": self._checkpoint_path is not None, "restored": self._checkpoint_restored,
+                           "error": self._checkpoint_error, "rollover": self._checkpoint_rollover,
+                           "rollover_pending": self._checkpoint_rollover_pending},
             "status": self.status.value,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "stopped_at": self.stopped_at.isoformat() if self.stopped_at else None,

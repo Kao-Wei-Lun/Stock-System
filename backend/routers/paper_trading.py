@@ -91,11 +91,12 @@ async def _load_realtime_warmup_bars(
     resolved_symbol: str,
     interval: str = "1m",
     lookback_bars: int = REALTIME_WARMUP_LOOKBACK_BARS,
+    allow_alias_fallback: bool = True,
 ) -> list[dict]:
     now = datetime.now(APP_TZ)
     start_date = (now - timedelta(days=1)).date().isoformat()
     end_bound = intraday_end_bound(now.date().isoformat())
-    candidate_symbols = list(dict.fromkeys([resolved_symbol, requested_symbol]))
+    candidate_symbols = list(dict.fromkeys([resolved_symbol, requested_symbol])) if allow_alias_fallback else [resolved_symbol]
 
     async def _read_rows() -> list[dict]:
         for symbol in candidate_symbols:
@@ -422,15 +423,21 @@ async def _start_paper_trading_bot_by_id(
     try:
         enable_checkpoint(bot_instance)
     except Exception as exc:
-        raise HTTPException(409, '模擬帳戶續接失敗；請檢查備份及設定，未重設帳戶。') from exc
+        log.warning('Paper bot %s checkpoint restore rejected: %s', bot_id, exc)
+        detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
+        raise HTTPException(409, f'模擬帳戶續接失敗：{detail}；未重設帳戶。') from exc
+    rollover_required = bot_instance._checkpoint_rollover_pending
+    warmup_options = {'allow_alias_fallback': False} if rollover_required else {}
     try:
         tx_warmup_bars = await _load_realtime_warmup_bars(
             requested_symbol=requested_direction_symbol,
             resolved_symbol=resolved_direction_symbol,
+            **warmup_options,
         )
         tmf_warmup_bars = await _load_realtime_warmup_bars(
             requested_symbol=requested_product_symbol,
             resolved_symbol=resolved_product_symbol,
+            **warmup_options,
         )
         warmed = bot_instance.warm_up(tx_warmup_bars, tmf_warmup_bars)
         log.info(
@@ -441,6 +448,9 @@ async def _start_paper_trading_bot_by_id(
             resolved_product_symbol,
         )
     except Exception as exc:
+        if rollover_required:
+            log.warning('Paper bot %s rollover warmup failed: %s', bot_id, exc)
+            raise HTTPException(409, '新契約預熱失敗，原模擬帳戶與續接檔已保留，請待新契約資料就緒後重試。') from exc
         log.warning("Paper trading bot %s warmup skipped: %s", bot_id, exc)
 
     # API 呼叫維持既有行為；lifespan 自動啟動則明確注入同一個 pool，

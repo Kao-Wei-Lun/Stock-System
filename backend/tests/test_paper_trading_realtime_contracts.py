@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import main
+import pytest
 
 
 class FakeDb:
@@ -128,6 +129,66 @@ async def fake_resolve_contract(symbol, *, session="REGULAR"):
 
 async def fake_ensure_account_margin_current(_db, _provider, account, **_kwargs):
     return account
+
+
+@pytest.mark.anyio
+async def test_rollover_warmup_does_not_fall_back_to_old_alias_rows(monkeypatch):
+    from unittest.mock import AsyncMock
+    database = FakeDb()
+    database.ohlcv = {'TMF': [{'date': '2026-10-21T13:00:00+08:00', 'close': 20000}]}
+    monkeypatch.setattr(main.paper_trading, 'db', database)
+    sync = AsyncMock()
+    monkeypatch.setattr(main.paper_trading, 'sync_futopt_intraday_ohlc', sync)
+    rows = await main.paper_trading._load_realtime_warmup_bars(
+        requested_symbol='TMF', resolved_symbol='TMFK6', allow_alias_fallback=False)
+    assert rows == []
+    assert sync.call_args.args[2] == 'TMFK6'
+
+
+@pytest.mark.parametrize('has_new_history', [True, False])
+def test_route_restores_flat_old_contract_and_preserves_account(client, monkeypatch, tmp_path, has_new_history):
+    from unittest.mock import AsyncMock
+    from paper_trading.bot_runner import PaperTradingBot
+    from paper_trading.checkpoint import enable, save, encode
+    from paper_trading.risk_engine import RiskConfig
+    from paper_trading.strategy_engine import StrategyConfig
+    from paper_trading.cost_model import CostModel
+    import paper_trading.checkpoint as checkpoint
+    monkeypatch.setattr(checkpoint, 'DEFAULT_DIR', tmp_path)
+    old = PaperTradingBot(bot_id=42, tx_symbol='TXFD6', tmf_symbol='TMFD6',
+        tx_requested_symbol='TXF', tmf_requested_symbol='TMF',
+        risk_config=RiskConfig.from_dict({}), strategy_config=StrategyConfig.from_dict({}),
+        cost_model=CostModel.for_new_run({}))
+    enable(old); old.account.cash = 99900; old.account.daily_realized_pnl = -100; save(old)
+    financial = encode([old.account, old.broker, old.risk])
+    original = (tmp_path / '42.json').read_bytes()
+    fake_pool = FakeRealtimePool()
+    main.paper_trading._active_bots.clear()
+    fake_db = FakeDb()
+    if not has_new_history:
+        fake_db.ohlcv = {}
+    monkeypatch.setattr(main.paper_trading, 'db', fake_db)
+    monkeypatch.setattr(main.paper_trading, 'sync_futopt_intraday_ohlc', AsyncMock())
+    monkeypatch.setattr(main, 'fubon_realtime_pool', fake_pool)
+    monkeypatch.setattr(main.paper_trading.fubon_futopt_provider, 'resolve_contract', fake_resolve_contract)
+    monkeypatch.setattr(main.paper_trading, 'ensure_account_margin_current', fake_ensure_account_margin_current)
+    try:
+        response = client.post('/api/paper-trading/bots/42/start')
+        if not has_new_history:
+            assert response.status_code == 409
+            assert '新契約預熱失敗' in response.json()['detail']
+            assert (tmp_path / '42.json').read_bytes() == original
+            assert fake_pool.tracked == [] and 42 not in main.paper_trading._active_bots
+            return
+        assert response.status_code == 200, response.text
+        state = response.json()['bot']
+        assert state['checkpoint']['rollover']['from']['tmf'] == 'TMFD6'
+        restored = main.paper_trading._active_bots[42]
+        assert encode([restored.account, restored.broker, restored.risk]) == financial
+        assert state['warmup_bar_count'] == 2
+        assert fake_pool.tracked == [('TXFE6', 'paper_bot_42'), ('TMFE6', 'paper_bot_42')]
+    finally:
+        main.paper_trading._active_bots.clear()
 
 
 def _candle(symbol: str) -> dict:

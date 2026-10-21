@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -71,13 +72,70 @@ def fingerprint(bot):
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
 
+def _contracts(bot):
+    return {'tx': bot.tx_symbol, 'tmf': bot.tmf_symbol}
+
+
+def _previous_contracts(data, state):
+    if data['version'] == 2:
+        return data['contracts']
+    # Legacy files did not store contracts separately. Infer only an unambiguous
+    # pair, then prove it against the original fingerprint (including all config).
+    result = {}
+    for role, field in [('tx', '_last_processed_tx_minute'), ('tmf', '_last_processed_minute')]:
+        symbols = list(state[field])
+        if len(symbols) != 1:
+            raise ValueError('舊版續接檔無法確認原契約，需人工核對')
+        result[role] = symbols[0]
+    return result
+
+
+def _validate_rollover(bot, previous, stored_fingerprint):
+    from fubon_symbols import normalize_futopt_symbol_query
+    old = SimpleNamespace(risk_config=bot.risk_config, strategy_config=bot.strategy_config,
+        cost_model=bot.cost_model, product=bot.product,
+        tx_symbol=previous['tx'], tmf_symbol=previous['tmf'])
+    if fingerprint(old) != stored_fingerprint:
+        raise ValueError('模擬續接設定不符，不能僅以換月處理；原紀錄已保留')
+    for role, requested in [('tx', bot.tx_requested_symbol), ('tmf', bot.tmf_requested_symbol)]:
+        before = re.fullmatch(r'([A-Z]+)([A-L])(\d)', previous[role])
+        after = re.fullmatch(r'([A-Z]+)([A-L])(\d)', _contracts(bot)[role])
+        if not before or not after or before[1] != after[1]:
+            raise ValueError('換月商品不一致或契約格式不明，停止啟動')
+        if normalize_futopt_symbol_query(requested) != after[1]:
+            raise ValueError('僅近月商品別名可自動換月，固定契約需人工核對')
+        # One-digit exchange years wrap at the decade boundary. Limit migration
+        # to a forward interval of at most one year; reject backward/ambiguous moves.
+        delta = ((int(after[3]) - int(before[3])) % 10) * 12 + ord(after[2]) - ord(before[2])
+        if not 0 <= delta <= 12:
+            raise ValueError('契約月份未向前或間隔過長，停止自動換月')
+
+
+def _backup_rollover(path, raw):
+    backup = path.with_name(f'{path.stem}.rollover-{hashlib.sha256(raw).hexdigest()[:16]}.json')
+    if backup.exists():
+        if backup.read_bytes() != raw:
+            raise ValueError('換月備份不一致，停止啟動')
+    else:
+        with backup.open('xb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return backup.name
+
+
 def canonical(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False).encode('utf-8')
 
 
 def save(bot):
     path=bot._checkpoint_path
     if path is None:return
-    data={'version':1,'fingerprint':bot._checkpoint_fingerprint,'state':encode({k:getattr(bot,k) for k in FIELDS})}
+    # Never commit a new-contract checkpoint until its strategy is warmed up.
+    if bot._checkpoint_rollover_pending:
+        raise ValueError('新契約尚未完成預熱，保留原續接檔')
+    data={'version':2,'fingerprint':bot._checkpoint_fingerprint,
+          'contracts':_contracts(bot),'rollover':bot._checkpoint_rollover,
+          'state':encode({k:getattr(bot,k) for k in FIELDS})}
     raw=canonical(data)
     envelope=canonical({'sha256':hashlib.sha256(raw).hexdigest(),'data':data})
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -91,11 +149,31 @@ def enable(bot, folder=None):
     path=Path(folder or DEFAULT_DIR)/f'{int(bot.bot_id)}.json'
     expected=fingerprint(bot)
     if path.exists():
-        envelope=json.loads(path.read_text(encoding='utf-8'));data=envelope['data']
-        if data['version'] != 1 or data['fingerprint'] != expected or envelope['sha256'] != hashlib.sha256(canonical(data)).hexdigest():
-            raise ValueError('模擬續接檔損毀或設定／契約不符；保留原檔，停止啟動')
+        raw = path.read_bytes()
+        envelope=json.loads(raw);data=envelope['data']
+        if data['version'] not in (1, 2) or envelope['sha256'] != hashlib.sha256(canonical(data)).hexdigest():
+            raise ValueError('模擬續接檔損毀或版本不支援；保留原檔，停止啟動')
         state=decode(data['state'])
         if set(state)!=set(FIELDS):raise ValueError('模擬續接欄位不完整')
+        rollover = data['fingerprint'] != expected
+        if rollover:
+            previous = _previous_contracts(data, state)
+            _validate_rollover(bot, previous, data['fingerprint'])
+            if state['account'].position or state['broker'].pending_orders:
+                raise ValueError('換月前仍有持倉或待成交委託，需人工核對；原紀錄已保留')
+            backup = _backup_rollover(path, raw)
+            # Preserve financial/risk history and cumulative bar count. Only
+            # contract-dependent strategy/market state is replaced by fresh state.
+            for key in ('strategy', '_warmup_bar_count', '_warmup_completed_at',
+                        '_last_processed_minute', '_last_processed_tx_minute',
+                        '_latest_realtime_bar', '_latest_realtime_bar_is_partial',
+                        '_current_session_key'):
+                state[key] = getattr(bot, key)
+            bot._checkpoint_rollover_pending = True
+            bot._checkpoint_rollover = {'from':previous, 'to':_contracts(bot),
+                'restored_at':datetime.now().astimezone().isoformat(), 'backup':backup}
+        else:
+            bot._checkpoint_rollover = data.get('rollover')
         for k,v in state.items():setattr(bot,k,v)
         bot._checkpoint_restored=True
         bot._resume_needs_check=bool(bot.account.position or bot.broker.pending_orders)
