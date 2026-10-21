@@ -93,7 +93,13 @@ goto monitor
 
 :monitor
 title QuantVision Status Monitor
-"%VENV_PYTHON%" -X utf8 "%PROJECT_ROOT%\backend\service_monitor.py"
+rem ASCII display also works with legacy console fonts that cannot render CJK.
+rem Set QUANTVISION_MONITOR_LANGUAGE=zh-TW to use the Chinese monitor.
+if /i "%QUANTVISION_MONITOR_LANGUAGE%"=="zh-TW" (
+    "%VENV_PYTHON%" -X utf8 "%PROJECT_ROOT%\backend\service_monitor.py"
+) else (
+    "%VENV_PYTHON%" -X utf8 "%PROJECT_ROOT%\backend\service_monitor.py" --ascii
+)
 exit /b %ERRORLEVEL%
 
 :backend

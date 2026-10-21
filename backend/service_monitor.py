@@ -79,14 +79,24 @@ def collect_snapshot(runtime_dir=ROOT / '.runtime', fetch=read_api):
                      read_record(runtime_dir/'backend-service-last-restart.json'))
 
 
-def local_time(value):
+def local_time(value, missing='無紀錄'):
     try:
         return datetime.fromisoformat(str(value).replace('Z','+00:00')).astimezone().strftime('%m/%d %H:%M:%S')
     except (TypeError,ValueError):
-        return '無紀錄'
+        return missing
 
 
-def status_line(snapshot):
+def status_line(snapshot, ascii_only=False):
+    # UTF-8 alone cannot make legacy Windows console raster fonts draw CJK.
+    # Keep an explicit ASCII display path; never replace unrenderable text with '?'.
+    if ascii_only:
+        label={'healthy':'HEALTHY','warning':'WARNING','error':'NOT READY'}[snapshot['status']]
+        return (f"[{local_time(snapshot['checked_at'], 'no record')}] {label} | "
+                f"API: {'ready' if snapshot['api_ready'] else 'not ready'} | "
+                f"DB: {'OK' if snapshot['database_connected'] else 'unknown'} | "
+                f"UI: {'OK' if snapshot['frontend_available'] else 'unknown'} | "
+                f"Jobs: {snapshot['active_tasks']}/{snapshot['total_tasks']} "
+                f"task errors: {snapshot['failed_tasks']} job failures: {snapshot.get('business_failed_jobs',0)}")
     label = {'healthy':'正常','warning':'需注意','error':'尚未就緒／無法連線'}[snapshot['status']]
     return (f"[{local_time(snapshot['checked_at'])}] {label} | "
             f"API：{'就緒' if snapshot['api_ready'] else '未就緒'} | "
@@ -99,12 +109,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='QuantVision 唯讀服務狀態監控')
     parser.add_argument('--once',action='store_true',help='檢查一次後結束；異常時回傳 1')
     parser.add_argument('--json',action='store_true',help='以 JSON 顯示單次檢查')
+    parser.add_argument('--ascii',action='store_true',help='使用純英文監控文字，相容舊版 CMD 字型')
     args = parser.parse_args(argv)
     if args.once or args.json:
         snapshot = collect_snapshot()
-        print(json.dumps(snapshot,ensure_ascii=False,indent=2) if args.json else status_line(snapshot),flush=True)
+        print(json.dumps(snapshot,ensure_ascii=args.ascii,indent=2) if args.json else status_line(snapshot,args.ascii),flush=True)
         return 0 if snapshot['status']=='healthy' else 1
-    print('QuantVision 服務狀態監控（每 5 秒檢查）\n'
+    if args.ascii:
+        print('QuantVision Status Monitor (checks every 5 seconds)\n'
+              'Closing this window / Ctrl+C stops the MONITOR ONLY.\n'
+              'To stop the backend: start.bat stop\n'
+              'To start the system: start.bat\n'
+              'Logs: log\\backend.log, log\\scheduler.log\n',flush=True)
+    else:
+        print('QuantVision 服務狀態監控（每 5 秒檢查）\n'
           '關閉本視窗／Ctrl+C 只結束監控；停止系統請執行 start.bat stop。\n'
           '系統未啟動時請執行 start.bat；更詳細資料請看設定頁「系統與資料品質」。\n'
           '日誌：log\\backend.log、log\\scheduler.log\n',flush=True)
@@ -113,18 +131,24 @@ def main(argv=None):
         while True:
             started = time.monotonic()
             snapshot = collect_snapshot()
-            print(status_line(snapshot),flush=True)
+            print(status_line(snapshot,args.ascii),flush=True)
             details = (snapshot['recorded_backend_pid'],snapshot['started_at'],snapshot['last_restart_at'],
                        snapshot['crash_restarts'],snapshot['provider_state'])
             if details != previous:
                 provider_label = {'ready':'已就緒','running':'連線中','scheduled':'等待連線',
                                   'failed':'連線失敗','cancelled':'已中止','unconfigured':'未設定'}.get(details[4],'待確認')
-                print(f"  監督記錄 PID：{details[0] or '無'}；最近啟動：{local_time(details[1])}；"
+                if args.ascii:
+                    provider=details[4] if details[4] in {'ready','running','scheduled','failed','cancelled','unconfigured'} else 'unknown'
+                    print(f"  Recorded PID: {details[0] or 'none'}; started: {local_time(details[1], 'no record')}; "
+                          f"last maintenance restart: {local_time(details[2], 'no record')}; "
+                          f"crash restarts: {details[3]}; provider: {provider}",flush=True)
+                else:
+                    print(f"  監督記錄 PID：{details[0] or '無'}；最近啟動：{local_time(details[1])}；"
                       f"最近維護重啟：{local_time(details[2])}；崩潰重啟：{details[3]}；行情：{provider_label}",flush=True)
                 previous = details
             time.sleep(max(0.1,5-(time.monotonic()-started)))
     except KeyboardInterrupt:
-        print('\n已結束監控；未停止後端服務。',flush=True)
+        print('\nMonitor closed; backend was not stopped.' if args.ascii else '\n已結束監控；未停止後端服務。',flush=True)
         return 0
 
 

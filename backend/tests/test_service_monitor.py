@@ -58,3 +58,36 @@ def test_once_returns_failure_without_exposing_unneeded_provider_fields(monkeypa
     assert monitor.main(['--once','--json'])==1
     output=capsys.readouterr().out
     assert 'never-print-me' not in output and json.loads(output)['status']=='error'
+
+
+@pytest.mark.parametrize('status',['healthy','warning','error'])
+def test_ascii_monitor_is_encodable_in_legacy_console_including_missing_metadata(status):
+    snapshot=monitor.summarize(ready(),scheduler())
+    snapshot['status']=status
+    line=monitor.status_line(snapshot,ascii_only=True)
+    assert line.encode('ascii').decode('ascii')==line
+    assert '?' not in line and 'Jobs: 18/18' in line
+
+
+def test_ascii_loop_header_details_and_shutdown_never_emit_cjk(monkeypatch,capsys):
+    snapshot=monitor.summarize(ready(),scheduler())
+    snapshot['provider_state']='無法辨識的狀態'
+    monkeypatch.setattr(monitor,'collect_snapshot',lambda:snapshot)
+    def interrupt(_):raise KeyboardInterrupt
+    monkeypatch.setattr(monitor.time,'sleep',interrupt)
+    assert monitor.main(['--ascii'])==0
+    output=capsys.readouterr().out
+    output.encode('ascii')
+    assert 'Recorded PID: none' in output and 'provider: unknown' in output
+    assert 'Monitor closed; backend was not stopped.' in output
+
+
+def test_chinese_mode_and_json_remain_available(monkeypatch,capsys):
+    snapshot=monitor.summarize(ready(),scheduler())
+    monkeypatch.setattr(monitor,'collect_snapshot',lambda:snapshot)
+    assert monitor.main(['--once'])==0
+    assert '資料庫：正常' in capsys.readouterr().out
+    snapshot['provider_state']='中文'
+    assert monitor.main(['--json','--ascii'])==0
+    output=capsys.readouterr().out;output.encode('ascii')
+    assert json.loads(output)['provider_state']=='中文'
