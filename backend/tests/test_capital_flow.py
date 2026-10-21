@@ -104,3 +104,39 @@ def test_valid_stock_history_survives_unrelated_trial_but_rejects_different_dura
     service.ingest(snapshots(at),at)
     result=service.ingest(snapshots(at+timedelta(seconds=75),300),at+timedelta(seconds=75))
     assert result['windows']['1']['items'][0]['same_time_history']['sample_count']==0
+
+
+def test_source_time_matches_delayed_collection_once_per_day_and_market_relative(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,5,9,tzinfo=TZ)
+    for day in range(5):
+        stamp=start+timedelta(days=day)
+        service.ingest(snapshots(stamp,100),stamp+timedelta(seconds=70))
+        end=stamp+timedelta(minutes=1)
+        service.ingest(snapshots(end,200),end+timedelta(seconds=70))
+        service.ingest(snapshots(end,200),end+timedelta(seconds=130))
+    today=start+timedelta(days=7)
+    service.ingest(snapshots(today,100),today)
+    result=service.ingest(snapshots(today+timedelta(minutes=1),400),today+timedelta(minutes=1))
+    h=result['windows']['1']['items'][0]['same_time_history']
+    assert h['sample_count']==5 and h['ratio']==3 and h['excess_amount']==200
+    assert h['relative_market_ratio']==1 # Whole market growing is not a share gain.
+    assert h['relative_coverage_min_pct']==100 and h['excluded_days']=={}
+
+
+def test_zero_baseline_and_bad_history_are_explicit(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,5,9,tzinfo=TZ)
+    for day in range(6):
+        stamp=start+timedelta(days=day)
+        service.ingest(snapshots(stamp,100),stamp)
+        result=service.ingest(snapshots(stamp+timedelta(minutes=1),100),stamp+timedelta(minutes=1))
+    h=result['windows']['1']['items'][0]['same_time_history']
+    assert h['status']=='zero_baseline' and h['ratio'] is None and h['excess_amount']==0
+    path=tmp_path/'capital_flow/2026-10-05/0901.json'
+    path.write_text('{broken',encoding='utf-8')
+    at=start+timedelta(days=7)
+    service.ingest(snapshots(at,100),at)
+    result=service.ingest(snapshots(at+timedelta(seconds=80),200),at+timedelta(seconds=80))
+    h=result['windows']['1']['items'][0]['same_time_history']
+    assert h['sample_count']==0 and h['ratio'] is None
+    assert sum(h['excluded_days'].values())==6
+    assert h['excluded_days'].get('duration_mismatch',0)>0
