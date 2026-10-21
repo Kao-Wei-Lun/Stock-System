@@ -18,6 +18,7 @@ export function createDashboardApi({
   baseUrl = "",
   requestTimeoutMs = import.meta.env.MODE === "test" ? 0 : 15_000,
   requestRetries = import.meta.env.MODE === "test" ? 0 : 1,
+  screenerTimeoutMs = import.meta.env.MODE === "test" ? 0 : 60_000,
 } = {}) {
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
 
@@ -532,7 +533,7 @@ export function createDashboardApi({
       return request(`/api/screener/presets/${presetId}`, { method: "DELETE" });
     },
     runScreener(payload) {
-      return request("/api/screener/run", buildJsonRequest("POST", payload));
+      return request("/api/screener/run", { ...buildJsonRequest("POST", payload), timeoutMs: screenerTimeoutMs, retries: 0 });
     },
   };
 }

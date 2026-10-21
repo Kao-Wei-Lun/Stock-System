@@ -132,7 +132,10 @@
       </div>
     </section>
 
-    <section class="result-panel">
+    <section class="result-panel" :aria-busy="loading">
+      <div v-if="loading" role="status" aria-live="polite" class="market-context-banner">
+        正在分析符合篩選範圍的標的，完成後會更新結果。全市場首次查詢可能需要數十秒，請勿重複送出。
+      </div>
       <div class="panel-head">
         <div class="panel-title">結果</div>
         <div class="panel-subtitle">

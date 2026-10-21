@@ -66,17 +66,45 @@ export function createDashboardScreener({
     }
   }
 
-  async function runScreener() {
-    screenerLoading.value = true;
-    try {
-      const payload = await dashboardApi.runScreener({ filters: buildScreenerPayload() });
-      screenerResults.value = payload || { items: [], total: 0, filters: {}, market_context: null, generated_at: null };
-    } catch (error) {
-      console.error(error);
-      pushNotification({ icon: "⚠️", title: "選股器執行失敗", msg: error.message || "請稍後再試", type: "error" });
-    } finally {
-      screenerLoading.value = false;
+  let activeRun = null;
+  let activeKey = null;
+  let queuedPayload = null;
+
+  function runScreener() {
+    const requested = { filters: buildScreenerPayload() };
+    const key = JSON.stringify(requested);
+    if (activeRun) {
+      // Share duplicate clicks; changing a preset queues only the latest intent.
+      queuedPayload = key === activeKey ? null : requested;
+      return activeRun;
     }
+    queuedPayload = requested;
+    screenerLoading.value = true;
+    activeRun = (async () => {
+      while (queuedPayload) {
+        const requestedPayload = queuedPayload;
+        activeKey = JSON.stringify(requestedPayload);
+        queuedPayload = null;
+        try {
+          const payload = await dashboardApi.runScreener(requestedPayload);
+          if (!queuedPayload) {
+            screenerResults.value = payload || { items: [], total: 0, filters: {}, market_context: null, generated_at: null };
+          }
+        } catch (error) {
+          if (!queuedPayload) {
+            const msg = error.code === "QV_API_TIMEOUT"
+              ? "本次選股超過等待時間，請稍後重試；原有結果已保留。"
+              : error.message || "請稍後再試";
+            pushNotification({ icon: "⚠️", title: "選股器執行失敗", msg, type: "error" });
+          }
+        }
+      }
+    })().finally(() => {
+      screenerLoading.value = false;
+      activeRun = null;
+      activeKey = null;
+    });
+    return activeRun;
   }
 
   async function saveScreenerPreset(name) {

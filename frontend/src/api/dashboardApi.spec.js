@@ -16,6 +16,21 @@ function jsonResponse(payload, status = 200) {
 }
 
 describe("dashboardApi", () => {
+  it("lets screener requests wait beyond the ordinary 15 second limit", async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn((_url, options) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    }));
+    const api = createDashboardApi({ requestTimeoutMs: 15000, screenerTimeoutMs: 60000 });
+    const work = api.runScreener({ filters: {} });
+    const rejection = expect(work).rejects.toMatchObject({ code: "QV_API_TIMEOUT" });
+    await vi.advanceTimersByTimeAsync(15001);
+    expect(globalThis.fetch.mock.calls[0][1].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(45000);
+    await rejection;
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
   beforeEach(() => {
     globalThis.fetch = vi.fn();
   });
