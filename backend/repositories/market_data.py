@@ -460,22 +460,25 @@ class MarketDataMixin:
         )
 
     async def get_tw_universe_coverage(self, interval: str = "1d") -> Dict[str, Any]:
+        # Aggregate only active instruments via ticker/interval lookups;
+        # grouping the entire OHLCV table also scans minute bars
+        # and unrelated markets as well. Keep the original coverage denominator.
         row = await self._fetchone(
             """
             SELECT
                 COUNT(*) AS `universe_count`,
-                SUM(CASE WHEN latest.`ticker` IS NOT NULL THEN 1 ELSE 0 END) AS `covered_count`,
+                SUM(CASE WHEN latest.`row_count` > 0 THEN 1 ELSE 0 END) AS `covered_count`,
                 MIN(latest.`latest_date`) AS `oldest_latest_date`,
                 MAX(latest.`latest_date`) AS `newest_latest_date`,
                 SUM(COALESCE(latest.`row_count`, 0)) AS `ohlcv_rows`
-            FROM `tw_equity_universe` AS u
-            LEFT JOIN (
-                SELECT `ticker`, MAX(`date`) AS `latest_date`, COUNT(*) AS `row_count`
-                FROM `ohlcv`
-                WHERE `interval`=%s
-                GROUP BY `ticker`
-            ) AS latest ON latest.`ticker` = u.`ticker`
-            WHERE u.`is_active`=1
+            FROM (
+                SELECT u.`ticker`, MAX(o.`date`) AS `latest_date`, COUNT(o.`ticker`) AS `row_count`
+                FROM `tw_equity_universe` AS u
+                LEFT JOIN `ohlcv` AS o
+                    ON o.`ticker` = u.`ticker` AND o.`interval`=%s
+                WHERE u.`is_active`=1
+                GROUP BY u.`ticker`
+            ) AS latest
             """,
             (interval,),
         )
@@ -650,6 +653,26 @@ class MarketDataMixin:
             (clean_limit,),
         )
         return list(rows)
+
+    async def get_recent_ohlcv_rows_many(self, tickers, limit=260, interval="1d", end_date=None):
+        """Indexed per-symbol LIMITs in bounded batches; never scan all history."""
+        tickers = self._normalized_tickers(tickers)
+        grouped = {ticker: [] for ticker in tickers}
+        for offset in range(0, len(tickers), 64):
+            queries, params = [], []
+            for ticker in tickers[offset:offset+64]:
+                dated = " AND `date`<=%s" if end_date else ""
+                queries.append(f"""(SELECT `ticker`, `date`, `open`, `high`, `low`, `close`,
+                    `volume`, `adj_close`, `source`, `updated_at` FROM `ohlcv`
+                    WHERE `ticker`=%s AND `interval`=%s{dated} ORDER BY `date` DESC LIMIT %s)""")
+                params.extend([ticker, interval, *([end_date] if end_date else []), max(2, min(limit, 1000))])
+            rows = await self._fetchall(" UNION ALL ".join(queries), tuple(params))
+            for row in rows:
+                item = dict(row)
+                grouped[item.pop("ticker")].append(item)
+        for rows in grouped.values():
+            rows.sort(key=lambda row: str(row["date"]))
+        return grouped
 
     async def get_recent_ohlcv_rows(
         self,

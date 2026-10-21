@@ -8,6 +8,27 @@ import screener_engine
 from screener_engine import ScreenerEngine
 
 
+@pytest.fixture(autouse=True)
+def adapt_fixture_rows_to_batches(monkeypatch):
+    """Keep the existing scoring scenarios; transport batching is tested separately."""
+    async def histories(tickers, limit=260, end_date=None):
+        return {ticker: await screener_engine.db.get_recent_ohlcv_rows(ticker, limit=limit) for ticker in tickers}
+    async def chips(tickers, limit=20, end_date=None):
+        result = {}
+        for ticker in tickers:
+            if limit > 1:
+                result[ticker] = await screener_engine.db.list_taiwan_chip_snapshots(ticker, limit=limit)
+            else:
+                row = await screener_engine.db.get_taiwan_chip_snapshot(ticker)
+                result[ticker] = [row] if row else []
+        return result
+    async def events(tickers, **kwargs):
+        return {ticker: await screener_engine.db.list_market_events(ticker=ticker, **kwargs) for ticker in tickers}
+    monkeypatch.setattr(screener_engine.db, "get_recent_ohlcv_rows_many", histories)
+    monkeypatch.setattr(screener_engine.db, "list_taiwan_chip_snapshots_many", chips)
+    monkeypatch.setattr(screener_engine.db, "list_market_events_many", events)
+
+
 def _build_rows(count: int = 60):
     start = date(2026, 1, 1)
     rows = []

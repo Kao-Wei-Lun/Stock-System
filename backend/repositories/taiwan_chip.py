@@ -521,6 +521,25 @@ class TaiwanChipMixin:
         payload["source_counts"] = await self.get_taiwan_chip_snapshot_source_counts(latest_date)
         return payload
 
+    async def list_taiwan_chip_snapshots_many(self, tickers, limit=20, end_date=None):
+        grouped = {ticker: [] for ticker in dict.fromkeys(tickers)}
+        keys = list(grouped)
+        for offset in range(0, len(keys), 64):
+            queries, params = [], []
+            for ticker in keys[offset:offset+64]:
+                dated = " AND `snapshot_date`<=%s" if end_date else ""
+                queries.append(f"""(SELECT {TAIWAN_CHIP_LIGHT_COLUMNS}, NULL AS `branch_payload_json`
+                    FROM `taiwan_chip_snapshots` WHERE `ticker`=%s{dated}
+                    AND `source` IN ({OFFICIAL_TAIWAN_CHIP_SOURCE_PLACEHOLDERS})
+                    ORDER BY `snapshot_date` DESC, `id` DESC LIMIT %s)""")
+                params.extend([ticker, *([end_date] if end_date else []),
+                               *OFFICIAL_TAIWAN_CHIP_SOURCES, max(1, min(limit, 200))])
+            for row in await self._fetchall(" UNION ALL ".join(queries), tuple(params)):
+                grouped[row["ticker"]].append(_deserialize_taiwan_chip_snapshot(row))
+        for rows in grouped.values():
+            rows.sort(key=lambda row: (str(row["snapshot_date"]), row["id"]), reverse=True)
+        return grouped
+
     async def list_taiwan_chip_snapshots(
         self,
         ticker: Optional[str] = None,

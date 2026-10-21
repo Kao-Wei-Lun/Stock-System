@@ -58,6 +58,22 @@ class IntelligenceMixin:
                     )
         return len(normalized_events)
 
+    async def list_market_events_many(self, tickers, *, date_from, date_to, limit=5):
+        grouped = {ticker: [] for ticker in dict.fromkeys(tickers)}
+        keys = list(grouped)
+        for offset in range(0, len(keys), 64):
+            queries, params = [], []
+            for ticker in keys[offset:offset+64]:
+                queries.append("""(SELECT * FROM `market_events` WHERE `ticker`=%s
+                    AND `event_date`>=%s AND `event_date`<=%s
+                    ORDER BY `event_date`, `event_time`, `id` LIMIT %s)""")
+                params.extend([ticker, date_from, date_to, max(1, min(limit, 500))])
+            for row in await self._fetchall(" UNION ALL ".join(queries), tuple(params)):
+                grouped[row["ticker"]].append(_deserialize_market_event(row))
+        for rows in grouped.values():
+            rows.sort(key=lambda row: (str(row["event_date"]), str(row.get("event_time") or ""), row["id"]))
+        return grouped
+
     async def list_market_events(
         self,
         *,

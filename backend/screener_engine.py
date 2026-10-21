@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import time
 from datetime import date, datetime, timedelta, timezone
 from statistics import mean
@@ -953,8 +954,84 @@ def _build_decision_card(
     }
 
 
+def _matches_row_filters(row, filters):
+    """Apply inexpensive filters before fetching history; dated rows use as-of values."""
+    latest_close = _safe_float(row.get("close"))
+    if filters["min_price"] is not None and latest_close < filters["min_price"]:
+        return False
+    if filters["max_price"] is not None and latest_close > filters["max_price"]:
+        return False
+    ticker = normalize_ticker(row.get("ticker"))
+    name = row.get("name") or ticker
+    sector = row.get("sector") or ""
+    if filters["search"]:
+        haystack = f"{ticker} {name} {sector} {row.get('industry') or ''}".lower()
+        if filters["search"].lower() not in haystack:
+            return False
+    if filters["sector"] and filters["sector"].lower() not in sector.lower():
+        return False
+    pe_ratio = row.get("pe_ratio")
+    if filters["max_pe_ratio"] is not None and pe_ratio is not None and pe_ratio > filters["max_pe_ratio"]:
+        return False
+    dividend_yield = row.get("dividend_yield")
+    if filters["min_dividend_yield"] is not None and (
+        dividend_yield is None or dividend_yield < filters["min_dividend_yield"]
+    ):
+        return False
+    return True
+
+
 class ScreenerEngine:
+    def __init__(self):
+        self._inflight = {}
+        self._compute_slots = asyncio.Semaphore(2)
+
     async def run(self, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        normalized = normalize_screener_filters(filters)
+        key = json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+        task = self._inflight.get(key)
+        if task is None:
+            async def compute():
+                async with self._compute_slots:
+                    return await self._run(normalized)
+            task = asyncio.create_task(compute())
+            self._inflight[key] = task
+            def finished(done):
+                if self._inflight.get(key) is done:
+                    self._inflight.pop(key, None)
+                if not done.cancelled():
+                    done.exception()  # Observe errors even if all clients disconnected.
+            task.add_done_callback(finished)
+        # One browser disconnect must not cancel the shared result for others.
+        return await asyncio.shield(task)
+
+    async def _batches(self, universe, filters, today, date_to, needs_accumulation):
+        universe = [row for row in universe if filters["market"] == "ALL"
+                    or infer_market(normalize_ticker(row.get("ticker"))) == filters["market"]]
+        if not filters.get("report_date"):
+            universe = [row for row in universe if _matches_row_filters(row, filters)]
+        for offset in range(0, len(universe), 64):
+            batch = universe[offset:offset+64]
+            tickers = [normalize_ticker(row.get("ticker")) for row in batch if row.get("ticker")]
+            # Live scores use MA50 or a 60-session return (61 closes). Only
+            # dated reports rebuild the 52-week range and require 260 bars.
+            history_limit = 260 if filters.get("report_date") else (61 if needs_accumulation else 50)
+            tw = [ticker for ticker in tickers if infer_market(ticker) == "TW"]
+            # At most two queries per batch, leaving pool capacity for other APIs.
+            histories, chips = await asyncio.gather(
+                db.get_recent_ohlcv_rows_many(tickers, limit=history_limit, end_date=filters.get("report_date")),
+                db.list_taiwan_chip_snapshots_many(tw,
+                    limit=20 if needs_accumulation or filters.get("report_date") else 1,
+                    end_date=filters.get("report_date")),
+            )
+            events = await db.list_market_events_many(tickers, date_from=today.isoformat(), date_to=date_to, limit=5) if filters["upcoming_event_days"] is not None else {}
+            for row in batch:
+                ticker = normalize_ticker(row.get("ticker"))
+                yield row, histories.get(ticker, []), chips.get(ticker, []), events.get(ticker, [])
+            # Bound memory and let quotes/health requests run between CPU scoring batches.
+            await asyncio.sleep(0)
+
+    async def _run(self, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         normalized_filters = normalize_screener_filters(filters)
         report_date = normalized_filters.get('report_date')
         macro_rows = await db.list_macro_snapshots(snapshot_date=report_date) if report_date else await db.list_macro_snapshots()
@@ -975,7 +1052,7 @@ class ScreenerEngine:
             sort_keys=True,
             ensure_ascii=False,
         )
-        now = time.time()
+        now = time.monotonic()
         cached = _screen_cache.get(cache_key)
         if cached and now - cached[0] < SCREEN_CACHE_TTL_SECONDS:
             return cached[1]
@@ -997,7 +1074,9 @@ class ScreenerEngine:
             or normalized_filters["min_accumulation_score"] is not None
         )
 
-        for row in universe:
+        async for row, batch_history, batch_chips, batch_events in self._batches(
+            universe, normalized_filters, today, date_to, needs_accumulation
+        ):
             ticker = normalize_ticker(row.get("ticker"))
             if not ticker:
                 continue
@@ -1008,7 +1087,7 @@ class ScreenerEngine:
 
             dated_rows = None
             if report_date:
-                dated_rows = await db.get_recent_ohlcv_rows(ticker, limit=260, end_date=report_date)
+                dated_rows = batch_history
                 if len(dated_rows) < 20 or str(dated_rows[-1]['date'])[:10] != report_date: continue
                 row = {**row, **dated_rows[-1]}
                 row['avg_volume'] = mean(float(r['volume']) for r in dated_rows[-21:-1])
@@ -1020,30 +1099,15 @@ class ScreenerEngine:
                 row['pe_ratio'] = row['dividend_yield'] = row['market_cap'] = None
 
             latest_close = _safe_float(row.get("close"))
-            if normalized_filters["min_price"] is not None and latest_close < normalized_filters["min_price"]:
-                continue
-            if normalized_filters["max_price"] is not None and latest_close > normalized_filters["max_price"]:
+            if not _matches_row_filters(row, normalized_filters):
                 continue
 
             name = row.get("name") or ticker
             sector = row.get("sector") or ""
-            if normalized_filters["search"]:
-                haystack = f"{ticker} {name} {sector} {row.get('industry') or ''}".lower()
-                if normalized_filters["search"].lower() not in haystack:
-                    continue
-            if normalized_filters["sector"] and normalized_filters["sector"].lower() not in sector.lower():
-                continue
-
             pe_ratio = row.get("pe_ratio")
-            if normalized_filters["max_pe_ratio"] is not None and pe_ratio is not None and pe_ratio > normalized_filters["max_pe_ratio"]:
-                continue
             dividend_yield = row.get("dividend_yield")
-            if normalized_filters["min_dividend_yield"] is not None and (
-                dividend_yield is None or dividend_yield < normalized_filters["min_dividend_yield"]
-            ):
-                continue
 
-            recent_rows = dated_rows if dated_rows is not None else await db.get_recent_ohlcv_rows(ticker, limit=260)
+            recent_rows = dated_rows if dated_rows is not None else batch_history
             if len(recent_rows) < 20:
                 continue
             ma20 = _mean_close(recent_rows, 20)
@@ -1084,28 +1148,19 @@ class ScreenerEngine:
 
             events = []
             if normalized_filters["upcoming_event_days"] is not None:
-                events = await db.list_market_events(
-                    ticker=ticker,
-                    date_from=today.isoformat(),
-                    date_to=date_to,
-                    limit=5,
-                )
+                events = batch_events
                 if not events:
                     continue
             earliest_event = events[0] if events else None
 
-            dated_chips = await db.list_taiwan_chip_snapshots(ticker, limit=20, end_date=report_date) if report_date and market == 'TW' else None
-            chip_snapshot = (dated_chips[0] if dated_chips else None) if report_date else (await db.get_taiwan_chip_snapshot(ticker) if market == "TW" else None)
+            chip_snapshot = batch_chips[0] if batch_chips else None
             chip_summary = chip_snapshot.get("summary") if chip_snapshot else None
             chip_bias = chip_summary.get("bias") if isinstance(chip_summary, dict) else None
             if normalized_filters["chip_bias"] in {"bullish", "bearish"} and chip_bias != normalized_filters["chip_bias"]:
                 continue
             chip_history = []
             if needs_accumulation and accumulation_candidate and market == "TW":
-                try:
-                    chip_history = dated_chips if dated_chips is not None else await db.list_taiwan_chip_snapshots(ticker, limit=20)
-                except Exception:
-                    chip_history = []
+                chip_history = batch_chips
 
             institutional_signal = None if report_date else await _institutional_signal_for_ticker(ticker)
             change_pct = _safe_float(row.get("quote_change_pct"))
@@ -1265,5 +1320,8 @@ class ScreenerEngine:
         }
         if data_coverage:
             payload["data_coverage"] = data_coverage
-        _screen_cache[cache_key] = (now, payload)
+        # TTL begins only after the expensive scan completes. Bound filter variants.
+        if len(_screen_cache) >= 32:
+            _screen_cache.pop(min(_screen_cache, key=lambda key: _screen_cache[key][0]))
+        _screen_cache[cache_key] = (time.monotonic(), payload)
         return payload
