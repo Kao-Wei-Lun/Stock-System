@@ -1,5 +1,5 @@
 <template>
-  <div class="tw-heatmap-container" style="position: relative;">
+  <div ref="heatmapRoot" class="tw-heatmap-container" :data-layout-version="chartEpoch" style="position: relative;">
     <div class="flow-controls">
       <label>顯示 <select v-model="displayMode" aria-label="顯示模式"><option value="activity">異常活躍度</option><option value="size">成交規模</option><option value="pressure">買賣力道</option><option value="rotation">產業輪動</option></select></label>
       <label>成交額區間 <select v-model="windowMinutes" aria-label="成交額區間"><option v-if="displayMode==='size'" value="day">當日累積</option><option value="1">近 1 分鐘</option><option value="5">近 5 分鐘</option><option value="15">近 15 分鐘</option></select></label>
@@ -16,7 +16,7 @@
       <div v-if="activeSector" class="heatmap-back-btn" @click="clearSector">
         <span class="icon">&larr;</span> 返回全部產業
       </div>
-      <v-chart ref="chartRef" class="echarts-heatmap" :option="chartOption" autoresize @click="handleChartClick" />
+      <v-chart :key="chartEpoch" ref="chartRef" class="echarts-heatmap" :option="chartOption" autoresize @click="handleChartClick" />
       <details v-if="displayMode==='activity'" class="activity-ranking" open><summary>異常活躍榜（至少 2 倍，依倍數排序）</summary>
         <p v-if="!activityLeaders.length">目前沒有符合流動性與歷史樣本門檻的異常標的。</p>
         <button v-for="r in activityLeaders" :key="r.ticker" @click="emit('select-ticker',{ticker:r.ticker,name:r.name})">{{ r.name }} {{ r.ticker }} · {{ activityView(r).label }} · 超額成交額 {{ formatNumber(r.same_time_history.excess_amount) }} · 區間 {{ formatChange(r.change_pct) }}</button>
@@ -52,6 +52,8 @@ const loading = ref(true);
 const error = ref(null);
 const marketData = ref([]);
 const chartRef = ref(null);
+const heatmapRoot=ref(null),chartEpoch=ref(0);
+let resizeObserver,resizeTimer;
 const activeSector = ref(null);
 const windowMinutes = ref('5');
 const displayMode = ref('activity');
@@ -135,7 +137,7 @@ const chartOption = computed(() => {
     const sector = item.sector || "未分類";
     const tradeValue = Number(item.trade_value || 0);
     const activity = activityView(item,stale.value);
-    const pressure = pressureView(streamItems.value[item.ticker],windowMinutes.value,stream.value.as_of,clock.value);
+    const pressure = displayMode.value==='pressure' ? pressureView(streamItems.value[item.ticker],windowMinutes.value,stream.value.as_of,clock.value) : {label:'切換買賣力道模式查看',known:false};
     const rotation=sectorData.value.find(s=>s.sector===item.source_sector && s.instrument_type===kind(item)) || {};
     const rotationChange=stale.value ? null : rotation.matched_share_change_pp;
     const sizeValue = displayMode.value==='activity' ? activity.size : tradeValue > 0 ? tradeValue : 1;
@@ -236,6 +238,8 @@ const chartOption = computed(() => {
     series: [
       {
         type: "treemap",
+        left: 0,
+        top: 0,
         width: "100%",
         height: "100%",
         roam: true,
@@ -317,7 +321,7 @@ async function fetchHeatmapData() {
       if(signal.aborted)return;
       sourceAsOf.value=result.as_of;sourceStale.value=!!result.stale;clock.value=Date.now();
       sectorData.value=part.sectors || [];
-      cutoff.value=`${result.as_of} ${result.stale ? '資料過期' : part.status==='available' ? '' : '部分可用'}`;
+      cutoff.value=`${new Date(result.as_of).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})} ${result.stale ? '資料過期' : part.status==='available' ? '' : '部分可用'}`;
     } else {
     const [tseRes, otcRes] = await Promise.all([
       secureFetch("/api/fubon/snapshot/TSE",{signal}),
@@ -390,13 +394,23 @@ async function loadStream() {
 }
 
 onMounted(() => {
+  // Treemap retains its roam transform across fullscreen resizes. Recreate
+  // after dimensions settle so tiles do not remain outside the visible area.
+  if(globalThis.ResizeObserver){
+    let previous;
+    resizeObserver=new ResizeObserver(([entry])=>{
+      const size=`${Math.round(entry.contentRect.width)}:${Math.round(entry.contentRect.height)}`;
+      if(previous && previous!==size){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>chartEpoch.value++,120);}
+      previous=size;
+    });resizeObserver.observe(heatmapRoot.value);
+  }
   fetchHeatmapData();
   refreshTimer=setInterval(()=>{clock.value=Date.now();if(!document.hidden && !loading.value)fetchHeatmapData();},60000);
   streamTimer=setInterval(()=>{clock.value=Date.now();loadStream();},3000);
 });
 watch(displayMode,()=>{if(displayMode.value!=='size' && windowMinutes.value==='day')windowMinutes.value='5';loadStream();});
 watch([()=>props.mode,windowMinutes],fetchHeatmapData);
-onUnmounted(()=>{clearInterval(refreshTimer);clearInterval(streamTimer);controller?.abort();streamController?.abort();});
+onUnmounted(()=>{clearInterval(refreshTimer);clearInterval(streamTimer);clearTimeout(resizeTimer);resizeObserver?.disconnect();controller?.abort();streamController?.abort();});
 </script>
 
 <style scoped>
@@ -408,7 +422,7 @@ onUnmounted(()=>{clearInterval(refreshTimer);clearInterval(streamTimer);controll
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  overflow: hidden;
+  overflow: auto;
   border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.04);
   background:
@@ -444,9 +458,9 @@ onUnmounted(()=>{clearInterval(refreshTimer);clearInterval(streamTimer);controll
 }
 
 .heatmap-back-btn {
-  position: absolute;
-  top: 90px;
-  left: 14px;
+  position: static;
+  align-self: flex-start;
+  margin: 4px 8px;
   z-index: 10;
   display: flex;
   align-items: center;

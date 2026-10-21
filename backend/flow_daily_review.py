@@ -34,8 +34,8 @@ def session_summary(frames, day, cutoff):
                     value=weighted[row['sector']];value['seconds']+=seconds
                     value['weighted_share']+=(row['share_pct']+old['share_pct'])/2*seconds
                     value['samples']+=1
-                    concentration=row.get('top1_pct')
-                    if finite(concentration):value['maximum_top1_pct']=max(concentration,value['maximum_top1_pct'] or 0)
+                    concentrations=[r.get('top1_pct') for r in (row,old) if finite(r.get('top1_pct'))]
+                    if concentrations:value['maximum_top1_pct']=max(*concentrations,value['maximum_top1_pct'] or 0)
         previous=(times,{r['sector']:r for r in part['sectors'] if r.get('instrument_type')=='stock'})
     sectors=[{'sector':sector,'instrument_type':'stock','observed_minutes':round(v['seconds']/60,2),
         'weighted_share_pct':v['weighted_share']/v['seconds'],'samples':v['samples'],'maximum_top1_pct':v['maximum_top1_pct']}

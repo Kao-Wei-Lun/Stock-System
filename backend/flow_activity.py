@@ -47,6 +47,8 @@ def side_pressure(window, now):
 
 
 def observe_activity(folder, activity, stream, now):
+    from flow_storage import check_storage
+    check_storage(folder)
     now=instant(now);day=str(now.date());folder=Path(folder)/'flow_activity'
     path=folder/f'signals_{day}.json'
     payload=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {

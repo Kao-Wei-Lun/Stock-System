@@ -140,7 +140,7 @@
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Local Data</div>
-            <div class="overview-card-title">台股資金熱力圖 (ECharts)</div>
+            <div class="overview-card-title">台股成交活躍度熱力圖</div>
           </div>
           <button class="hero-action ghost" type="button" @click="toggleFullscreen('twEchartsHeatmap')">
             {{ fullscreenWidget === 'twEchartsHeatmap' ? '還原' : '放大全螢幕' }}
@@ -155,7 +155,7 @@
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Local Data</div>
-            <div class="overview-card-title">大盤指數與 ETF (ECharts)</div>
+            <div class="overview-card-title">ETF、基金與 REIT 成交熱度</div>
           </div>
           <button class="hero-action ghost" type="button" @click="toggleFullscreen('twIndicesHeatmap')">
             {{ fullscreenWidget === 'twIndicesHeatmap' ? '還原' : '放大全螢幕' }}
