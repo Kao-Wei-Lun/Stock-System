@@ -1,0 +1,150 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import fubon_history_pool as module
+from fubon_history_pool import FubonHistoryPool, StockCandleBudget
+from fubon_provider import FubonSDKManager, FubonMarketdataAuthenticationError
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    value = [100.0]
+    original_sleep = asyncio.sleep
+    async def sleep(delay):
+        value[0] += delay
+        await original_sleep(0)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: value[0]))
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    return value
+
+
+class Manager:
+    def __init__(self, clock, error=None):
+        self.connected = True
+        self.clock = clock
+        self.error = error
+        self.starts = []
+
+    async def fetch_stock_historical_candles(self, symbol, **kwargs):
+        async def request():
+            self.starts.append(self.clock[0])
+            if self.error:
+                raise self.error
+            return {"symbol": symbol, "data": []}
+        return await self.stock_candle_budget.run(request)
+
+
+@pytest.mark.anyio
+async def test_concurrent_jobs_distribute_without_multiplying_quota(clock):
+    managers = {i: Manager(clock) for i in range(1, 6)}
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    await asyncio.gather(*(pool.fetch_stock_historical_candles(str(i)) for i in range(10)))
+    for i, manager in managers.items():
+        assert manager.starts == pytest.approx([100 + (i-1)*1.1, 100 + (i+4)*1.1])
+    assert [row["successes"] for row in pool.status()["accounts"]] == [2]*5
+    assert pool.status()["quota_multiplier"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [TimeoutError("timeout"), FubonMarketdataAuthenticationError("unauthorized")])
+async def test_failover_and_skip_cooling_account(clock, error):
+    managers = {1: Manager(clock, error), 2: Manager(clock)}
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    assert (await pool.fetch_stock_historical_candles("2330"))["symbol"] == "2330"
+    await pool.fetch_stock_historical_candles("2317")
+    assert len(managers[1].starts) == 1
+    assert len(managers[2].starts) == 2
+    assert pool.status()["accounts"][0]["failures"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [400, 404])
+async def test_request_errors_do_not_try_every_account(clock, code):
+    managers = {1: Manager(clock, RuntimeError(f"Status: {code}")), 2: Manager(clock)}
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    with pytest.raises(RuntimeError, match=str(code)):
+        await pool.fetch_stock_historical_candles("2330")
+    assert not managers[2].starts
+
+
+@pytest.mark.anyio
+async def test_429_waits_global_minute_before_another_key(clock):
+    error = RuntimeError("limited")
+    error.status_code = 429
+    managers = {1: Manager(clock, error), 2: Manager(clock)}
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    with pytest.raises(RuntimeError):
+        await pool.fetch_stock_historical_candles("2330")
+    assert pool.status()["cooldown_seconds"] == 60
+    assert not managers[2].starts
+    await pool.fetch_stock_historical_candles("2317")
+    assert managers[2].starts == [160]
+    assert pool.status()["rate_limit_count"] == 1
+
+
+@pytest.mark.anyio
+async def test_membership_changes_and_disconnected_primary(clock):
+    first, second = Manager(clock), Manager(clock)
+    managers = {1: first, 2: second, 3: second}  # alias must not double-weight it
+    first.connected = False
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    assert pool.connected
+    assert pool.status()["connected_account_count"] == 1
+    await pool.fetch_stock_historical_candles("2330")
+    managers.clear()
+    assert not pool.connected
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await pool.fetch_stock_historical_candles("2330")
+    assert not first.starts
+
+
+@pytest.mark.anyio
+async def test_all_accounts_failing_is_not_empty_success(clock):
+    managers = {i: Manager(clock, TimeoutError("timeout")) for i in range(3)}
+    pool = FubonHistoryPool(lambda: managers, StockCandleBudget())
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await pool.fetch_stock_historical_candles("2330")
+    assert all(len(manager.starts) == 1 for manager in managers.values())
+
+
+@pytest.mark.anyio
+async def test_cancelled_waiter_does_not_dispatch():
+    budget = StockCandleBudget()
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def request():
+        calls.append(1)
+        entered.set()
+        await release.wait()
+    first = asyncio.create_task(budget.run(request))
+    await entered.wait()
+    waiter = asyncio.create_task(budget.run(request))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    await first
+    assert calls == [1]
+
+
+@pytest.mark.anyio
+async def test_auth_retry_and_intraday_share_actual_request_budget(clock, monkeypatch):
+    manager = FubonSDKManager()
+    starts = []
+    def candles(**kwargs):
+        starts.append(clock[0])
+        if len(starts) == 1:
+            raise RuntimeError("unauthorized")
+        return {"data": []}
+    async def ready(**kwargs): return True
+    async def recover(*args, **kwargs): return True
+    monkeypatch.setattr(manager, "ensure_marketdata_ready", ready)
+    monkeypatch.setattr(manager, "_recover_marketdata_session", recover)
+    monkeypatch.setattr(manager, "get_rest_stock", lambda: SimpleNamespace(
+        historical=SimpleNamespace(candles=candles), intraday=SimpleNamespace(candles=candles)))
+    await manager.fetch_stock_historical_candles("2330")
+    await manager.fetch_stock_intraday_candles("2330")
+    assert starts == pytest.approx([100, 101.1, 102.2])

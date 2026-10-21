@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
 from security_sanitizer import redact_sensitive_text, secret_values_from_account
+from fubon_history_pool import StockCandleBudget
 
 
 log = logging.getLogger(__name__)
@@ -177,8 +178,7 @@ class FubonSDKManager:
         self._message_handlers: list[Callable[[dict], None]] = []
         self._attached_targets: set[str] = set()
         self._reinit_lock = asyncio.Lock()
-        self._stock_history_lock = asyncio.Lock()
-        self._stock_history_next_at = 0.0
+        self.stock_candle_budget = StockCandleBudget()
         self._shutting_down = False
         self._pending_subscription_acks: Dict[str, list[asyncio.Future[str]]] = {}
         self._ws_reconnect_timers: Dict[str, threading.Timer] = {}
@@ -634,6 +634,7 @@ class FubonSDKManager:
         *,
         require_futopt: bool = False,
         operation: str = "marketdata request",
+        candle_budget: StockCandleBudget | None = None,
     ) -> Optional[dict]:
         last_auth_error: Exception | None = None
         for attempt in range(2):
@@ -643,7 +644,17 @@ class FubonSDKManager:
                 return None
 
             try:
-                return await asyncio.to_thread(lambda: request(client))
+                async def dispatch():
+                    # Re-read after admission; an account may have been removed
+                    # while this request waited for the shared quota.
+                    current_client = client_getter()
+                    if current_client is None:
+                        return None
+                    return await asyncio.to_thread(lambda: request(current_client))
+
+                if candle_budget is not None:
+                    return await candle_budget.run(dispatch)
+                return await dispatch()
             except Exception as exc:
                 if not _is_marketdata_auth_error(exc):
                     raise
@@ -769,16 +780,10 @@ class FubonSDKManager:
                 kwargs["sort"] = str(sort)
             return candles(**kwargs)
 
-        # Share a conservative candle budget with history backfills. Timeout
-        # while waiting for admission does not issue an SDK request.
-        async with self._stock_history_lock:
-            delay = self._stock_history_next_at - time.monotonic()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            self._stock_history_next_at = time.monotonic() + 1.1
-            return await self._call_marketdata_rest(
-                self.get_rest_stock, _fetch_sync, operation="stock intraday candles",
-            )
+        return await self._call_marketdata_rest(
+            self.get_rest_stock, _fetch_sync, operation="stock intraday candles",
+            candle_budget=self.stock_candle_budget,
+        )
 
     async def fetch_stock_historical_candles(
         self,
@@ -808,16 +813,10 @@ class FubonSDKManager:
                 kwargs["sort"] = str(sort)
             return candles(**kwargs)
 
-        # All stock-history consumers share the documented 60/min budget.
-        # Reserve spacing even on failures; independent jobs must not multiply it.
-        async with self._stock_history_lock:
-            delay = self._stock_history_next_at - time.monotonic()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            self._stock_history_next_at = time.monotonic() + 1.1
-            return await self._call_marketdata_rest(
-                self.get_rest_stock, _fetch_sync, operation="stock historical candles",
-            )
+        return await self._call_marketdata_rest(
+            self.get_rest_stock, _fetch_sync, operation="stock historical candles",
+            candle_budget=self.stock_candle_budget,
+        )
 
     async def fetch_stock_snapshot_quotes(
         self,
