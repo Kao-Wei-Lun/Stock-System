@@ -17,7 +17,8 @@ def check_runtime(base_url):
     for name,path in [('ready','/api/ready'),('scheduler','/api/scheduler/health'),('coverage','/api/market-coverage')]:
         try:
             with urllib.request.urlopen(base_url.rstrip('/')+path,timeout=10) as response:value=json.load(response)
-            if name=='ready':checks[name]={'ok':value.get('ready') is True,'status':value.get('status')}
+            if name=='ready':checks[name]={'ok':value.get('ready') is True and value.get('status')=='ready' and not value.get('degraded'),
+                                           'status':value.get('status'),'provider_state':value.get('components',{}).get('provider_warmup',{}).get('state')}
             elif name=='scheduler':checks[name]={'ok':value.get('running') is True and value.get('active_count',0)>0 and not value.get('failed_count') and not value.get('business_failed_count'),'status':value.get('status'),'active_count':value.get('active_count')}
             else:checks[name]={'ok':value.get('runtime_version')==VERSION,'runtime_version':value.get('runtime_version'),'sample_at':value.get('as_of'),'status':value.get('status')}
         except Exception as exc:checks[name]={'ok':False,'error':str(exc)}
