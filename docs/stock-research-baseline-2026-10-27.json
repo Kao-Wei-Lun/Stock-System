@@ -1,0 +1,189 @@
+{
+  "frozen_on": "2026-10-27",
+  "baseline_version": "stock-opportunity-research-v1",
+  "baseline_rules": {
+    "relative_5d_min_pp": 0,
+    "relative_20d_min_pp": 0,
+    "sector_up_min_pct": 60,
+    "sector_min_stocks": 5,
+    "opening_minutes": 15,
+    "retest_tolerance_pct": 0.2,
+    "resilience_min_pp": 2,
+    "research_only": true
+  },
+  "source_hashes": {
+    "backend/opportunity_research.py": "14b4da2c5ff81825c823d08bc8108a776c1a74cb90e37bd55213a8bc3938617c",
+    "backend/flow_research.py": "947abaafe5d178c229436e5cf53161ed4da06c8183e64522c20861bd1b35dd36",
+    "backend/flow_validation.py": "c9098eb3c45e7610f49b1e1bc91336720cbf9bcbc868a10a70bc2097bd74ef34"
+  },
+  "new_registry": [
+    {
+      "strategy_id": "baseline_opening_retest",
+      "strategy_version": "stock-setups-research-v1",
+      "research_only": true,
+      "instrument_types": [
+        "stock"
+      ],
+      "rules": {
+        "label": "原版開盤區間回測對照",
+        "opening_minutes": 15,
+        "retest_tolerance_pct": 0.2,
+        "baseline": true
+      },
+      "common": {
+        "liquidity_median_twd": 20000000,
+        "daily_lookback": 20,
+        "atr_days": 14,
+        "confirmation_start": "09:15",
+        "last_entry": "13:20",
+        "exit_bar": "13:24",
+        "max_extension_atr": 0.5,
+        "max_risk_atr": 2,
+        "target_r": 2,
+        "notional_twd": 100000,
+        "capital_twd": 1000000,
+        "max_positions": 5,
+        "max_participation": 0.01,
+        "min_closed_trades": 100,
+        "min_distinct_dates": 60,
+        "train_sessions": 120,
+        "validation_sessions": 20,
+        "test_sessions": 20,
+        "purge_sessions": 10,
+        "bootstrap_samples": 1000,
+        "seed": 271027
+      },
+      "rules_hash": "64419f7a1b661734e3b655e7cc1a28488ba6c669244b718d9a1d725baec31318",
+      "status": "insufficient_evidence",
+      "notice": "固定規則研究觀察，不保證獲利；未通過前瞻與成本驗證。"
+    },
+    {
+      "strategy_id": "heat_breakout_retest",
+      "strategy_version": "stock-setups-research-v1",
+      "research_only": true,
+      "instrument_types": [
+        "stock"
+      ],
+      "rules": {
+        "label": "持續活躍與突破回測",
+        "history_days": 5,
+        "activity_ratio": 2,
+        "sector_up_pct": 60,
+        "sector_min_stocks": 5,
+        "retest_tolerance_pct": 0.2
+      },
+      "common": {
+        "liquidity_median_twd": 20000000,
+        "daily_lookback": 20,
+        "atr_days": 14,
+        "confirmation_start": "09:15",
+        "last_entry": "13:20",
+        "exit_bar": "13:24",
+        "max_extension_atr": 0.5,
+        "max_risk_atr": 2,
+        "target_r": 2,
+        "notional_twd": 100000,
+        "capital_twd": 1000000,
+        "max_positions": 5,
+        "max_participation": 0.01,
+        "min_closed_trades": 100,
+        "min_distinct_dates": 60,
+        "train_sessions": 120,
+        "validation_sessions": 20,
+        "test_sessions": 20,
+        "purge_sessions": 10,
+        "bootstrap_samples": 1000,
+        "seed": 271027
+      },
+      "rules_hash": "39f85a45a5c0840f93add415d2d198e1eafdb046abb9b186d53482b01b4f8bee",
+      "status": "insufficient_evidence",
+      "notice": "固定規則研究觀察，不保證獲利；未通過前瞻與成本驗證。"
+    },
+    {
+      "strategy_id": "trend_pullback_recovery",
+      "strategy_version": "stock-setups-research-v1",
+      "research_only": true,
+      "instrument_types": [
+        "stock"
+      ],
+      "rules": {
+        "label": "趨勢量縮回檔再轉強",
+        "ma_fast": 5,
+        "ma_slow": 20,
+        "ma_slope_days": 3
+      },
+      "common": {
+        "liquidity_median_twd": 20000000,
+        "daily_lookback": 20,
+        "atr_days": 14,
+        "confirmation_start": "09:15",
+        "last_entry": "13:20",
+        "exit_bar": "13:24",
+        "max_extension_atr": 0.5,
+        "max_risk_atr": 2,
+        "target_r": 2,
+        "notional_twd": 100000,
+        "capital_twd": 1000000,
+        "max_positions": 5,
+        "max_participation": 0.01,
+        "min_closed_trades": 100,
+        "min_distinct_dates": 60,
+        "train_sessions": 120,
+        "validation_sessions": 20,
+        "test_sessions": 20,
+        "purge_sessions": 10,
+        "bootstrap_samples": 1000,
+        "seed": 271027
+      },
+      "rules_hash": "86e15844ff48b41d76b411620d923a982a92c9e6cdb00cdf69663552e596c285",
+      "status": "insufficient_evidence",
+      "notice": "固定規則研究觀察，不保證獲利；未通過前瞻與成本驗證。"
+    },
+    {
+      "strategy_id": "sector_broadening",
+      "strategy_version": "stock-setups-research-v1",
+      "research_only": true,
+      "instrument_types": [
+        "stock"
+      ],
+      "rules": {
+        "label": "族群擴散與開盤回測",
+        "sector_days": 3,
+        "sector_up_pct": 60,
+        "sector_min_stocks": 5,
+        "ma_extension_atr": 1.5,
+        "opening_minutes": 15,
+        "retest_tolerance_pct": 0.2
+      },
+      "common": {
+        "liquidity_median_twd": 20000000,
+        "daily_lookback": 20,
+        "atr_days": 14,
+        "confirmation_start": "09:15",
+        "last_entry": "13:20",
+        "exit_bar": "13:24",
+        "max_extension_atr": 0.5,
+        "max_risk_atr": 2,
+        "target_r": 2,
+        "notional_twd": 100000,
+        "capital_twd": 1000000,
+        "max_positions": 5,
+        "max_participation": 0.01,
+        "min_closed_trades": 100,
+        "min_distinct_dates": 60,
+        "train_sessions": 120,
+        "validation_sessions": 20,
+        "test_sessions": 20,
+        "purge_sessions": 10,
+        "bootstrap_samples": 1000,
+        "seed": 271027
+      },
+      "rules_hash": "93690aaae765739f495eb0da000f0d493f11cfa963a043c8f013f242fd594d4f",
+      "status": "insufficient_evidence",
+      "notice": "固定規則研究觀察，不保證獲利；未通過前瞻與成本驗證。"
+    }
+  ],
+  "existing_flow_holdout_from": "2026-11-16",
+  "new_prospective_start": "pending_deployment",
+  "notice": "程式/規則基線，不是策略有效證據。"
+}

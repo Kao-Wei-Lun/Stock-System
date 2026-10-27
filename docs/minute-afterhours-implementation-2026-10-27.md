@@ -10,7 +10,8 @@
 | MD3 | 收集接線/持久佇列與隔離測試完成，來源契約/正式環境驗收待MD5 | 46 passed |
 | MD4 | 品質API與健康面板完成基本測試；完整生產驗收待MD5 | backend 15 passed；frontend 344 passed/1 skipped；build通過 |
 | MD5 | 待正式驗收 | 尚未驗收 |
-| AR0–AR6 | 待實作 | 尚未驗收 |
+| AR0 | clock/registry與原版基線已凍結 | 7 passed |
+| AR1–AR6 | 待實作 | 尚未驗收 |
 
 ## MD0
 
@@ -57,3 +58,10 @@
 - 機會面板增加「分鐘資料健康與回補」：日期、市場/品質篩選、分頁、缺漏提示與回補預覽。來源錯誤不呈現成完整率0。
 - 基本隔離API/品質/佇列/證據15 passed；全前端344 passed、1既有skip，正式建置通過。新增API與UI未代替正式MySQL整合、來源契約與效能門檻驗收。
 - dataset建立目前為單檔最多5交易日的有界manifest；大型研究需組合多個manifest，不在GET擴大掃描。
+
+## AR0
+
+- 凍結S0原版程式hash、RULES與S1–S3初始參數，保存`stock-research-baseline-2026-10-27.json`。
+- clock明確區分最近完成交易日、當時已知、事後重建；legacy或晚於cutoff取得不能進as_observed。
+- 新策略前瞻起點仍為pending_deployment；既有flow 2026-11-16留出日未改。
+- 新clock/registry及原opportunity研究共7 passed。
