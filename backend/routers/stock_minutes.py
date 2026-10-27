@@ -27,6 +27,7 @@ async def coverage(date:date, market:str|None=None, type:str|None=None, status:s
     applicable=sum(r.get('applicable_minutes',0) for r in items);resolved=sum(r.get('resolved_minutes',0) for r in items)
     filtered=[r for r in items if status is None or r['status']==status]
     return {'schema_version':VERSION,'date':str(date),'status':'available' if manifests else 'universe_unavailable',
+            'universe_id':digest(manifests[0]) if manifests else None,
             'universe_count':total,'counts':dict(counts),'complete_instrument_pct':100*counts['complete']/total if total else None,
             'assessed_minute_coverage_pct':100*resolved/applicable if applicable else None,
             'notice':'分鐘比例僅含已稽核區間；未收集標的仍列未知，不能視為全市場完整。',

@@ -30,6 +30,7 @@ class OpportunityService:
         self._eligibility_cache = None
         self.capital_flow = capital_flow
         self.flow_stream = None
+        self.stock_plans = None
 
     def _open(self, now):
         return calendar.session(now.date())['status'] == 'open' and time(9) <= now.time().replace(tzinfo=None) <= time(13, 35)
@@ -39,6 +40,10 @@ class OpportunityService:
         candidates = admit(self.log_dir, self._discovery, now) if self.pipeline_mode else []
         snapshot = self.snapshot(str(now.date()))
         states = [{'plan_id': key, 'execution_status': value} for key, value in (snapshot.get('plan_states') or {}).items()]
+        if self.stock_plans:
+            revised=self.stock_plans.active(now)
+            candidates+=revised
+            states+=revised
         return select_plans(plans, candidates, states + snapshot.get('items', []) + list((snapshot.get('plan_observations') or {}).values()), now, calendar.sessions_after, discovery=self._discovery)
 
     async def refresh_market(self, now=None):
@@ -228,6 +233,10 @@ class OpportunityService:
             for plan in plans[:20]:
                 ticker = plan['ticker']
                 try:
+                    if plan.get('schema_version')=='stock-observation-plan-v2' and self.stock_plans:
+                        items.append(await asyncio.wait_for(self.stock_plans.evaluate(plan,now),5))
+                        cache.setdefault(ticker,None)
+                        continue
                     if ticker not in cache:
                         # Existing hybrid provider prefers the configured Taiwan
                         # feed. No external notification or order is dispatched.

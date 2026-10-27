@@ -112,7 +112,7 @@ class MinuteIngestion:
         rows=await self.db.list_tw_equity_universe(active_only=True,include_etf=True,markets=['TSE','OTC'])
         if not rows:return
         members=[{'ticker':r['ticker'],'market':r.get('market'),'instrument_type':instrument(r),
-                  'universe_source_date':r.get('latest_snapshot_date'),'eligibility':'unknown'} for r in rows]
+                  'sector':r.get('sector'),'universe_source_date':r.get('latest_snapshot_date'),'eligibility':'unknown'} for r in rows]
         # Keep unknown statuses in the denominator. Dated exclusions are attached
         # as evidence, never inferred from a failed candle request.
         exclusions=await self.db.get_tw_day_exclusions([r['ticker'] for r in members],day,set())

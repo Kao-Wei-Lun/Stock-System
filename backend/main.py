@@ -813,6 +813,8 @@ from routers import strategy_tools
 app.include_router(strategy_tools.router)
 from routers import stock_minutes
 app.include_router(stock_minutes.router)
+from routers import stock_plans
+app.include_router(stock_plans.router)
 
 
 if __name__ == "__main__":
