@@ -30,6 +30,26 @@ async def test_dry_run_and_market_hours_never_download(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_archive_roster_normalizes_real_mysql_dates_before_hashing(tmp_path):
+    from datetime import date
+    from stock_minute_dataset import digest,encoded
+    stamp=datetime(2026,10,27,17,tzinfo=TZ)
+    db=SimpleNamespace(list_minute_manifests=AsyncMock(return_value=[]),
+        list_tw_equity_universe=AsyncMock(return_value=[{'ticker':'2330.TW','market':'TSE','latest_snapshot_date':date(2026,10,27)}]),
+        get_tw_day_exclusions=AsyncMock(return_value={'checked_at':stamp,'exclusions':[]}),
+        save_minute_manifest=AsyncMock(),enqueue_minute_job=AsyncMock())
+    service=MinuteIngestion(db,None,tmp_path)
+    await service.archive_today(stamp)
+    manifest=db.save_minute_manifest.call_args.args[1]
+    assert manifest['members'][0]['universe_source_date']=='2026-10-27'
+    assert manifest['dated_eligibility']['checked_at']==stamp.isoformat()
+    assert db.enqueue_minute_job.call_args.args[0]['universe_id']==digest(manifest)
+    encoded(manifest)
+    await service.archive_today(stamp)
+    db.enqueue_minute_job.assert_awaited_once()
+
+
+@pytest.mark.anyio
 async def test_unknown_contract_blocks_and_factor_two_does_not_dispatch(tmp_path):
     job=jobs_for(['2330.TW'],'2026-10-20','2026-10-20')[0]
     db=SimpleNamespace(minute_history_requests=AsyncMock(return_value=0),claim_minute_job=AsyncMock(return_value={**job,'attempts':1}),finish_minute_job=AsyncMock())

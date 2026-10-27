@@ -130,6 +130,11 @@ class MinuteIngestion:
         exclusions=await self.db.get_tw_day_exclusions([r['ticker'] for r in members],day,set())
         value={'version':VERSION,'date':day,'available_at':now.isoformat(),'members':members,'dated_eligibility':exclusions,
                'universe_basis':'current_database_registry','historical_universe_verified':False}
+        # MySQL DATE/DATETIME values are evidence metadata, not raw candle
+        # numbers. Normalize before hashing so persistence and queue references
+        # share the exact same JSON representation on the real database.
+        from fastapi.encoders import jsonable_encoder
+        value=jsonable_encoder(value)
         uid=digest(value)
         # Freeze roster before seeding children. A crash resumes this SAME roster
         # and stable per-symbol/day job keys, not a freshly selected winner set.

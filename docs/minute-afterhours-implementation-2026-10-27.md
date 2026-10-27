@@ -141,3 +141,9 @@
 - 正式備份全程停止寫入後，既有MySQL還原演練通過且自動清理該次隔離DB。先前兩次驗證失敗原因分別為線上sync_log列數變動、恢復服務後資產帳本checksum變動；既有工具拿還原結果與當下正式帳本比較，因此本次讓備份/核對全程停寫。失敗紀錄保留，不覆寫。
 - 新SQLite/研究證據備份5個現存來源證據檔hash及獨立目錄還原通過；WAL/冷封存資料庫還原另有隔離fixture與真MySQL測試，不假稱目前空研究庫已有自然資料。
 - 本機歷史frame解析+JSON編碼10次：舊日當時已知模式冷2.01ms/暖max1.47ms（正確缺資料）；重建模式冷102.62ms/暖max38.47ms，回應6,473,649bytes。完整HTTP端點效能仍以下列部署實測為準。
+
+## 正式母體序列化修正
+
+- 啟用正式收集後，MySQL日期物件使凍結母體的JSON hash失敗，當日工作尚未排入；因此未宣稱正式收集成功。
+- 在母體hash前將DB DATE/DATETIME統一轉為JSON型別，保持持久化與工作引用完全相同；不放寬分鐘原始數據驗證。增加真實日期型別、hash關聯與重跑冪等測試。
+- `pytest backend/tests/test_minute_ingestion.py backend/tests/test_minute_evidence.py backend/tests/test_minute_rollout.py backend/tests/test_stock_minutes_api.py backend/tests/test_scheduler.py -q` → **28 passed / 3.70s**；通過後提交，再依原supervisor重啟驗收。
