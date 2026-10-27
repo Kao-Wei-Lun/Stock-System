@@ -6,7 +6,7 @@ from capital_flow import finite
 from stock_bar_time import instant
 
 
-def session_summary(frames, day, cutoff):
+def session_summary(frames, day, cutoff, instrument_type='stock'):
     end=instant(cutoff)
     close=end.replace(hour=13,minute=30,second=0,microsecond=0)
     opening=end.replace(hour=9,minute=0,second=0,microsecond=0)
@@ -30,14 +30,14 @@ def session_summary(frames, day, cutoff):
                 observed+=seconds
                 for row in part['sectors']:
                     old=old_sectors.get(row['sector'])
-                    if row.get('instrument_type')!='stock' or not old or not finite(row.get('share_pct')) or not finite(old.get('share_pct')):continue
+                    if row.get('instrument_type')!=instrument_type or not old or not finite(row.get('share_pct')) or not finite(old.get('share_pct')):continue
                     value=weighted[row['sector']];value['seconds']+=seconds
                     value['weighted_share']+=(row['share_pct']+old['share_pct'])/2*seconds
                     value['samples']+=1
                     concentrations=[r.get('top1_pct') for r in (row,old) if finite(r.get('top1_pct'))]
                     if concentrations:value['maximum_top1_pct']=max(*concentrations,value['maximum_top1_pct'] or 0)
-        previous=(times,{r['sector']:r for r in part['sectors'] if r.get('instrument_type')=='stock'})
-    sectors=[{'sector':sector,'instrument_type':'stock','observed_minutes':round(v['seconds']/60,2),
+        previous=(times,{r['sector']:r for r in part['sectors'] if r.get('instrument_type')==instrument_type})
+    sectors=[{'sector':sector,'instrument_type':instrument_type,'observed_minutes':round(v['seconds']/60,2),
         'weighted_share_pct':v['weighted_share']/v['seconds'],'samples':v['samples'],'maximum_top1_pct':v['maximum_top1_pct']}
         for sector,v in weighted.items() if v['seconds']>0]
     return {'status':'available' if observed else 'insufficient_evidence','valid_samples':valid_samples,

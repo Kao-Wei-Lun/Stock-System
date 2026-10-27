@@ -59,6 +59,7 @@
       </div>
       <button v-if="activityLeaders.length>3" class="expand-ranking" @click="expandedRanking=!expandedRanking">{{ expandedRanking ? '收合排行' : '查看前 '+activityLeaders.length+' 名' }}</button>
     </section>
+    <AfterhoursReviewPanel :mode="mode" @select-ticker="emit('select-ticker',$event)" />
     <footer class="heatmap-footer"><span>成交額 ≠ 淨流入</span><span>僅供觀察，不保證獲利</span></footer>
   </section>
 </template>
@@ -73,6 +74,7 @@ import VChart, { THEME_KEY } from "vue-echarts";
 import { secureFetch } from "../../utils/lanAccess";
 import { activityView, exclusionText, freshAt, pressureView } from '../../utils/flowPresentation';
 import HeatmapReviewControls from '../HeatmapReviewControls.vue';
+import AfterhoursReviewPanel from '../AfterhoursReviewPanel.vue';
 import {heatmapReview as review} from '../../composables/useHeatmapReview';
 
 use([CanvasRenderer, TreemapChart, TooltipComponent]);

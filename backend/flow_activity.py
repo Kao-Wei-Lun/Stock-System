@@ -1,6 +1,6 @@
 """Independent abnormal-activity watch events with source-time persistence."""
 from pathlib import Path
-from datetime import timedelta
+from datetime import timedelta, datetime
 import hashlib
 import json
 from capital_flow import finite, NOTICE
@@ -103,5 +103,12 @@ def observe_activity(folder, activity, stream, now):
         payload['state'][ticker].update(streak=0,active_event=False,first_seen_at=None,source_end=None)
     result={'version':VERSION,'as_of':now.isoformat(),'source_cutoffs':activity.get('source_cutoffs',{}),
             'items':observed,'rules':RULES,'notice':NOTICE}
-    save_json(path,payload);save_json(minute_path,result)
+    new_events=[r for r in payload['signals'] if r.get('confirmed_at')==now.isoformat() and not r.get('available_at')]
+    save_json(path,payload)
+    if new_events:
+        available=instant(datetime.now().astimezone()).isoformat()
+        for event in new_events:event.update(available_at=available,availability_status='known')
+        save_json(path,payload)
+    from flow_review import archive_frame
+    archive_frame(folder.parent,day,minute_path.name,result,category='flow_activity')
     return result

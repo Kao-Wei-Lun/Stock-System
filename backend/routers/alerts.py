@@ -53,9 +53,14 @@ async def flow_timeline(report_date:date,basis:Literal['as_observed','research_r
 
 
 @router.get('/capital-flow/daily')
-async def get_daily_capital_flow(report_date: date, cutoff: datetime):
+async def get_daily_capital_flow(report_date: date, cutoff: datetime,
+                                 basis:Literal['as_observed','research_reconstructed']|None=None,
+                                 days:Literal[3,5]=5,type:Literal['stock','etf','etn','fund','reit']='stock'):
     if cutoff.tzinfo is None or cutoff.astimezone(TZ).date()!=report_date:
         raise HTTPException(400,'截止時間需帶時區且與報告日期一致')
+    if basis is not None:
+        from afterhours_review import daily_review
+        return await asyncio.to_thread(daily_review,capital_flow_service.folder,str(report_date),cutoff,basis=basis,days=days,instrument_type=type)
     return await asyncio.to_thread(capital_flow_service.daily_review,str(report_date),cutoff)
 
 

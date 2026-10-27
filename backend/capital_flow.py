@@ -190,6 +190,7 @@ class CapitalFlowService:
         for window,data in windows.items():
             review['windows'][window]={k:data[k] for k in ('status','valid','expected','cross_market_aligned')}
             review['windows'][window]['sectors']=[r for r in data['sectors'] if r['instrument_type']=='stock']
+            review['windows'][window]['all_sectors']=data['sectors']
             review['windows'][window]['leaders']=[{k:r.get(k) for k in ('ticker','name','price','price_change_pct','amount','same_time_history','classification_source','classification_effective_date')} for r in data['items'] if r['instrument_type']=='stock'][:10]
         if self._tracked is None:
             self._tracked=set()
