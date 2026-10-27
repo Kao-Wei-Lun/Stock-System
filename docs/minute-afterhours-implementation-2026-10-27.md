@@ -147,3 +147,9 @@
 - 啟用正式收集後，MySQL日期物件使凍結母體的JSON hash失敗，當日工作尚未排入；因此未宣稱正式收集成功。
 - 在母體hash前將DB DATE/DATETIME統一轉為JSON型別，保持持久化與工作引用完全相同；不放寬分鐘原始數據驗證。增加真實日期型別、hash關聯與重跑冪等測試。
 - `pytest backend/tests/test_minute_ingestion.py backend/tests/test_minute_evidence.py backend/tests/test_minute_rollout.py backend/tests/test_stock_minutes_api.py backend/tests/test_scheduler.py -q` → **28 passed / 3.70s**；通過後提交，再依原supervisor重啟驗收。
+
+## 正式大母體查詢修正
+
+- 日期修正後已排入2341檔工作並保存正式行情/股務證據；正式稽核進一步發現大JSON母體隨ORDER BY進入MySQL sort buffer導致1038。改為先排record_id，再依不可變id載入原payload；品質ROW_NUMBER同樣只排列key，沒有調大正式DB設定或刪資料。
+- 擴充真MySQL隔離驗收為v2：1,024,970bytes母體可讀、最新品質選擇正確並排除分鐘明細、原transaction/冷還原/併行配額全通過；265棒25次p95=20.35ms。
+- API/證據/rollout/唯讀稽核回歸 **17 passed / 0.28s**。修正前最新全後端為 **1260 passed / 38.05s**；SQL修正另以真DB重現後驗證，避免只靠小型mock。

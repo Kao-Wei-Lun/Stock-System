@@ -41,6 +41,19 @@ async def run():
         db,other=instances
         for sql in [CREATE_TABLE_STATEMENTS['ohlcv'],*TABLES.values(),SQL]:await db._execute(sql)
         for sql in [*TABLES.values(),SQL]:await db._execute(sql)
+        # A realistic large universe must read with the default small MySQL sort
+        # buffer. Tiny mocked manifests cannot reproduce the production failure.
+        large={'date':'2026-10-20','available_at':'2026-10-20T17:00:00+08:00',
+               'members':[{'ticker':str(i)+'.TW','source_note':'x'*300} for i in range(3000)]}
+        identity=await db.save_minute_manifest('minute_universe_manifests',large,day='2026-10-20')
+        assert (await db.list_minute_manifests('minute_universe_manifests','2026-10-20',limit=1))[0]==large
+        assert digest(large)==identity
+        for count in (10,20):
+            await db.save_minute_manifest('minute_quality_daily',{'ticker':'2330.TW','resolved_minutes':count,'minutes':[{'start':str(i),'status':'valid_bar'} for i in range(265)]},day='2026-10-20',ticker='2330.TW')
+            await asyncio.sleep(.01)
+        quality=await db.minute_quality_summary('2026-10-20')
+        assert len(quality)==1 and quality[0]['resolved_minutes']==20 and 'minutes' not in quality[0]
+        result['large_manifest_bytes']=len(json.dumps(large).encode())
         contract={'instrument_type':'stock','volume_unit':'lots','timestamp_label':'start','verified':True,'evidence_ref':'fixture:isolated-v1'}
         start=datetime(2026,10,20,9,tzinfo=TZ)
         payload={'symbol':'2330','market':'TSE','timeframe':'1','data':[{'date':(start+timedelta(minutes=i)).isoformat(),'open':100,'high':101,'low':99,'close':100,'volume':i+1} for i in range(265)]}
@@ -87,7 +100,7 @@ async def run():
             await db.resume_minute_job(job['job_key'],now)
             raise AssertionError('active job resumed')
         except ValueError:pass
-        result.update(status='passed',fixture='isolated-minute-v1',rows=265,checks=['additive_schema_repeated','immutable_publication','transaction_rollback','cold_restore_hash','concurrent_budget_300','safe_resume'],production_writes=False)
+        result.update(status='passed',fixture='isolated-minute-v2',rows=265,checks=['large_manifest_without_payload_sort','latest_quality_without_payload_sort','additive_schema_repeated','immutable_publication','transaction_rollback','cold_restore_hash','concurrent_budget_300','safe_resume'],production_writes=False)
     finally:
         for db in instances:await db.close()
         if created:
