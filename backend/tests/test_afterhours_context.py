@@ -88,6 +88,7 @@ def test_frozen_plan_next_session_event_preview_and_maturity(tmp_path):
         values.append(c)
         preview='\n'.join(context_lines(c))
         assert '2330.TW' in preview and '模擬' not in preview and '期貨' not in preview
+        assert '新突破' in preview and '生命週期' in preview
         assert set(c['signal_validation'][0]['horizons'].values())==({'mature'} if mature else {'pending_or_missing'})
         ContextStore(tmp_path/'contexts.sqlite3').save(c)
     assert values[0]['data_revision']!=values[1]['data_revision']

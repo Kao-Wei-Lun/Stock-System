@@ -7,13 +7,17 @@ def context_lines(context):
     if context.get('schema_version')!='afterhours_research_context_v1':return ['### 盤後研究資料','- 研究證據尚未建立，保留既有日報資料判斷。','']
     lines=['### 盤後研究資料與次日條件','',f"- 證據版本：`{context['data_revision']}`。"]
     lines += [f"- {f['text']}（證據 `{f['evidence_id']}`）" for f in context.get('facts',[])]
+    scope=context.get('quality_summary',{}).get('plan_scope',{})
+    if scope.get('notice'):lines.append('- '+scope['notice'])
+    if scope.get('at_limit'):lines.append('- 本次已達計畫清單上限；更早紀錄請至觀察計畫版本歷史查看。')
     for label,key in [('前次計畫狀態','prior_plan_feedback'),('次日計畫附表','watch_plans')]:
         values=context.get(key,[])
         if not values:continue
-        lines+=['',f'#### {label}','', '| 股票 | 版本 | 目標日 | 狀態 | 資料 |','|---|---:|---|---|---|']
+        lines+=['',f'#### {label}','', '| 股票 | 版本 | 目標日 | 生命週期 | 訊號 | 資料 |','|---|---:|---|---|---|---|']
         states={'frozen':'已凍結','watching':'待觀察','triggered':'已確認條件','cancelled':'已失效／取消','expired':'已到期'}
+        signals={'confirmed_uptrend':'已確認上升','new_breakout':'新突破','watch_only':'持續觀察','failed_breakout':'突破失敗','invalidated':'已失效'}
         for p in values[:200]:
-            state=p.get('state',{});lines.append(f"| {p['ticker']} | {p['revision']} | {p['target_session']} | {states.get(state.get('lifecycle_status'),'草稿')} | {'可核對' if p['evidence_status']=='verified' else '資料不足'} |")
+            state=p.get('state',{});lines.append(f"| {p['ticker']} | {p['revision']} | {p['target_session']} | {states.get(state.get('lifecycle_status'),'草稿')} | {signals.get(state.get('signal_status'),'持續觀察')} | {'可核對' if p['evidence_status']=='verified' and state.get('quality','current')=='current' else '資料不足'} |")
     signals=context.get('signal_validation',[])
     if signals:
         lines+=['','#### 1／3／5／10 日價格觀察','', '| 標的 | 訊號日 | 1日 | 3日 | 5日 | 10日 |','|---|---|---:|---:|---:|---:|']

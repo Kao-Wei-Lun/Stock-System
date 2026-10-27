@@ -132,3 +132,12 @@
 - 全後端 `venv/Scripts/python.exe -X utf8 -m pytest backend/tests -q`：**1257 passed / 37.05s**。初次全測試揭露 Windows 同時間／同大小檔案快取失效，加入 atomic replacement identity 後再全測試通過。
 - 前端 `npm test -- --run`：**350 passed、1既有skip / 9.09s**；`npm run build`：**通過 / 4.70s**。Playwright `npx playwright test e2e/afterhours-research.spec.js`：**3 passed / 5.5s**，390/1024/1440 px，截圖位於 frontend/test-results。完整凍結→次日觸發→預覽→成熟度 fixture 已補後端整合測試；注入價格驗證資料只驗證顯示，不冒充正式報酬。
 - 正式已套用兩個 additive migration，日K固定20筆樣本 hash 不變；四個股票/ETF市場類別時間契約核實。盤後收集目前仍暫停，待最終部署及備份驗證後啟用。線上 MySQL 備份的還原列數核對曾因 sync_log 持續增加失敗，下一步將在受控停止期間重新備份，不能把失敗寫為通過。
+
+## MD5/AR6：正式日稽核與還原驗證
+
+- 新增 `scripts/audit_minute_rollout.py`，僅讀既有localhost服務，按市場/商品列品質；未知標的保留預期265分鐘，休市/資料未齊不判通過；ready非degraded、25項排程與錯誤計數納入驗收。未啟動新自動化。
+- 日報將生命週期、訊號狀態、資料品質分欄，明示最近200份計畫限制。前次突破失敗不再只顯示通用「取消」字樣。
+- 稽核CLI、context/報告/禁止模擬資訊及AI回歸合併：`pytest backend/tests/test_minute_rollout_audit.py backend/tests/test_afterhours_context.py backend/tests/test_daily_report_pipeline.py backend/tests/test_report_no_simulation.py backend/tests/test_daily_report_ai_analysis.py -q` → **49 passed / 0.53s**。
+- 正式備份全程停止寫入後，既有MySQL還原演練通過且自動清理該次隔離DB。先前兩次驗證失敗原因分別為線上sync_log列數變動、恢復服務後資產帳本checksum變動；既有工具拿還原結果與當下正式帳本比較，因此本次讓備份/核對全程停寫。失敗紀錄保留，不覆寫。
+- 新SQLite/研究證據備份5個現存來源證據檔hash及獨立目錄還原通過；WAL/冷封存資料庫還原另有隔離fixture與真MySQL測試，不假稱目前空研究庫已有自然資料。
+- 本機歷史frame解析+JSON編碼10次：舊日當時已知模式冷2.01ms/暖max1.47ms（正確缺資料）；重建模式冷102.62ms/暖max38.47ms，回應6,473,649bytes。完整HTTP端點效能仍以下列部署實測為準。
