@@ -69,11 +69,15 @@ def select_observations(rows, *, cutoff, mode):
         groups[(row['ticker'],row['bar_start'])].append(row)
     selected = []
     for key, values in sorted(groups.items()):
-        signatures = {digest({k:r.get(k) for k in ('open','high','low','close','raw_volume','volume_unit','source')}) for r in values}
+        signatures = {digest({k:r.get(k) for k in ('open','high','low','close','raw_volume','source')}) for r in values}
+        verified=[r for r in values if r.get('timestamp_verified') and r.get('volume_shares') is not None and r.get('finality')=='closed']
+        verified_units={r.get('volume_unit') for r in verified}
         # Source corrections remain quarantined until explicitly reconciled;
         # do not select the revision yielding the best backtest.
-        item = dict(min(values, key=lambda r:(r.get('finality')!='closed', r.get('available_at') or r.get('received_at',''))))
-        item['quality'] = 'conflict' if len(signatures)>1 else 'valid_bar' if item.get('timestamp_verified') and item.get('volume_shares') is not None and item.get('finality')=='closed' else 'unknown'
+        # A later verified contract can explain unchanged raw data. It cannot
+        # reconcile changed prices/volume or conflicting verified units.
+        item = dict(min(verified or values, key=lambda r:(r.get('finality')!='closed', r.get('available_at') or r.get('received_at',''))))
+        item['quality'] = 'conflict' if len(signatures)>1 or len(verified_units)>1 else 'valid_bar' if verified else 'unknown'
         item['revision_ids'] = sorted({r['observation_id'] for r in values})
         selected.append(item)
     return selected

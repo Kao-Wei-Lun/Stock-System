@@ -31,6 +31,15 @@ class StockMinutesMixin:
 
     async def claim_minute_job(self, owner, now, *, allow_history=True):
         async with self.transaction():
+            if allow_history:
+                # Reserve under a shared row lock, not an unlocked SUM. Two
+                # workers cannot both consume the final request of the day.
+                day=str(aware(now).date())
+                # ON DUPLICATE KEY takes an exclusive lock directly; INSERT
+                # IGNORE would take shared locks and deadlock on both upgrades.
+                await self._execute('INSERT INTO minute_dispatch_budget VALUES (%s,0,%s) ON DUPLICATE KEY UPDATE reserved_requests=reserved_requests',(day,sqltime(now)))
+                budget=await self._fetchone('SELECT reserved_requests FROM minute_dispatch_budget WHERE trade_date=%s FOR UPDATE',(day,))
+                allow_history=budget['reserved_requests']<300
             # Unknown abandoned work is blocked, never reclaimed on elapsed time alone.
             await self._execute("UPDATE minute_ingestion_jobs SET state='blocked' WHERE state='running' AND lease_expires_at<%s",(sqltime(now),))
             job=await self._fetchone('''SELECT * FROM minute_ingestion_jobs
@@ -38,6 +47,8 @@ class StockMinutesMixin:
                 AND priority<=%s ORDER BY priority,created_at,job_key LIMIT 1 FOR UPDATE SKIP LOCKED''',
                 (sqltime(now),3 if allow_history else 2))
             if not job:return None
+            if job['priority']==3:
+                await self._execute('UPDATE minute_dispatch_budget SET reserved_requests=reserved_requests+1,updated_at=%s WHERE trade_date=%s',(sqltime(now),str(aware(now).date())))
             payload=unpack(job);days=payload.setdefault('request_days',{})
             days[str(aware(now).date())]=days.get(str(aware(now).date()),0)+1
             await self._execute('''UPDATE minute_ingestion_jobs SET state='running',attempts=attempts+1,
@@ -67,10 +78,11 @@ class StockMinutesMixin:
             FROM minute_ingestion_jobs WHERE priority=3''',(f'$.request_days."{day}"',))
         return int(row['count'])
 
-    async def list_minute_jobs(self, *, state=None, limit=100, offset=0, key=None):
+    async def list_minute_jobs(self, *, state=None, limit=100, offset=0, key=None,day=None):
         terms=[];args=[]
         for column,value in (('state',state),('job_key',key)):
             if value is not None:terms.append(column+'=%s');args.append(value)
+        if day:terms.append("JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.date'))=%s");args.append(day)
         args.extend([min(max(int(limit),1),100),max(0,int(offset))])
         rows=await self._fetchall('SELECT * FROM minute_ingestion_jobs'+(' WHERE '+' AND '.join(terms) if terms else '')+' ORDER BY created_at DESC,job_key LIMIT %s OFFSET %s',tuple(args))
         return [{**unpack(r),'state':r['state'],'attempts':r['attempts'],'next_retry_at':str(r['next_retry_at']) if r['next_retry_at'] else None} for r in rows]
@@ -108,6 +120,13 @@ class StockMinutesMixin:
                 await self._execute('''UPDATE minute_bar_observations SET available_at=%s,payload_json=%s
                     WHERE observation_id=%s AND available_at IS NULL''',
                     (sqltime(published['available_at']),encoded(published),r['observation_id']))
+        archive=getattr(self,'minute_archive',None)
+        if archive and rows:
+            import asyncio
+            for offset in range(0,len(rows),200):
+                ids=[r['observation_id'] for r in rows[offset:offset+200]]
+                durable=await self._fetchall('SELECT payload_json FROM minute_bar_observations WHERE observation_id IN ('+','.join(['%s']*len(ids))+')',tuple(ids))
+                await asyncio.to_thread(archive.save,[unpack(r) for r in durable])
         return len(rows)
 
     async def read_minute_observations(self, ticker, start, end, *, limit=10000, after=None):
@@ -122,7 +141,17 @@ class StockMinutesMixin:
         rows = await self._fetchall('''SELECT payload_json FROM minute_bar_observations
             WHERE ticker=%s AND bar_start>=%s AND bar_start<%s'''+clause+
             ' ORDER BY bar_start,observation_id LIMIT %s',tuple(params))
-        return [unpack(r) for r in rows]
+        values=[unpack(r) for r in rows]
+        archive=getattr(self,'minute_archive',None)
+        if archive:
+            import asyncio
+            cursor=(aware(after[0]).isoformat(),after[1]) if after else None
+            cold=await asyncio.to_thread(archive.read,ticker,aware(start).isoformat(),aware(end).isoformat(),min(max(int(limit),1),10000),cursor)
+            by_id={r['observation_id']:r for r in cold}
+            by_id.update({r['observation_id']:r for r in values})
+            values=sorted(by_id.values(),key=lambda r:(r['bar_start'],r['observation_id']))
+            if after:values=[r for r in values if (aware(r['bar_start']),r['observation_id'])>(aware(after[0]),after[1])]
+        return values[:min(max(int(limit),1),10000)]
 
     async def save_minute_manifest(self, table, value, *, day, ticker='', version='v1'):
         if table not in MANIFEST_TABLES: raise ValueError('invalid_manifest_table')
@@ -150,3 +179,19 @@ class StockMinutesMixin:
         if table not in MANIFEST_TABLES:raise ValueError('invalid_manifest_table')
         row=await self._fetchone(f'SELECT payload_json FROM {table} WHERE record_id=%s',(identity,))
         return unpack(row) if row else None
+
+    async def minute_job_summary(self):
+        rows=await self._fetchall('SELECT state,COUNT(*) AS count,MIN(created_at) AS oldest FROM minute_ingestion_jobs GROUP BY state')
+        last=await self._fetchone("SELECT MAX(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.date'))) AS day FROM minute_ingestion_jobs WHERE state='succeeded'")
+        return {'counts':{r['state']:int(r['count']) for r in rows},'oldest_pending':min((str(r['oldest']) for r in rows if r['state'] in ('queued','retry_wait','blocked')),default=None),'last_succeeded_date':last['day'] if last else None}
+
+    async def resume_minute_job(self,key,now):
+        async with self.transaction():
+            row=await self._fetchone('SELECT * FROM minute_ingestion_jobs WHERE job_key=%s FOR UPDATE',(key,))
+            if not row:raise ValueError('job_not_found')
+            value=unpack(row);reason=value.get('last_result',{}).get('reason_code')
+            if row['lease_owner'] or row['state'] not in ('blocked','partial','cancelled') or reason in ('request_lifecycle_unknown',):raise ValueError('request_ownership_unresolved')
+            value.setdefault('resume_log',[]).append(now)
+            # Attempts remain cumulative; retries cannot reset the daily budget.
+            await self._execute("UPDATE minute_ingestion_jobs SET state='queued',next_retry_at=NULL,updated_at=%s,payload_json=%s WHERE job_key=%s",(sqltime(now),encoded(value),key))
+            return True

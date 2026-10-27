@@ -15,6 +15,7 @@ from models.schema import (
 )
 from .trading_status_schema import CHECKSUM as TRADING_STATUS_CHECKSUM, plan as trading_status_plan
 from .minute_schema import CHECKSUM as MINUTE_CHECKSUM, plan as minute_plan
+from .minute_budget_schema import CHECKSUM as MINUTE_BUDGET_CHECKSUM, plan as minute_budget_plan
 
 
 MIGRATION_TABLE = "schema_migrations"
@@ -393,6 +394,8 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version="20261027_0001", description="Versioned stock minute evidence and durable ingestion jobs",
         checksum=MINUTE_CHECKSUM, planner=minute_plan,
     ),
+    MigrationSpec(version='20261027_0002',description='Atomic stock minute historical dispatch budget',
+                  checksum=MINUTE_BUDGET_CHECKSUM,planner=minute_budget_plan),
 )
 
 

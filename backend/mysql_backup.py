@@ -40,6 +40,11 @@ BACKUP_SCOPES = {"full", "critical", "market-history"}
 # every table schema for compatibility, but only copies these table rows.
 CRITICAL_SCOPE_INCLUDED_DATA_TABLES = (
     "schema_migrations",
+    "minute_ingestion_jobs",
+    "minute_universe_manifests",
+    "minute_quality_daily",
+    "minute_dataset_manifests",
+    "minute_dispatch_budget",
     # Dated status snapshots cannot always be reconstructed from current feeds.
     "tw_security_events",
     "tw_security_status_runs",
@@ -91,6 +96,7 @@ CRITICAL_SCOPE_INCLUDED_DATA_TABLES = (
 # Scope B/C history.  Date columns are allow-listed so command construction
 # never interpolates an arbitrary identifier supplied by a caller.
 MARKET_HISTORY_DATE_COLUMNS = {
+    "minute_bar_observations": "bar_start",
     "ohlcv": "date",
     "institutional_snapshots": "resolved_date",
     "taifex_institutional_meta": "resolved_date",

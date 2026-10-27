@@ -80,7 +80,7 @@ def evaluate_one(plan,rows,cost):
     if not event:
         return [{'ticker':plan['ticker'],'strategy_id':plan['strategy_id'],'status':'unavailable','reason':'no_durable_trigger'}]
     signal={**event,'ticker':plan['ticker'],'strategy_id':plan['strategy_id'],'atr14':plan['features']['atr14'],
-            'plan_created_at':plan['created_at'],'frozen_score':plan.get('total_score')}
+            'plan_created_at':plan['created_at'],'frozen_score':plan.get('total_score'),'market_regime':plan['features'].get('market_regime','unknown')}
     if aware(signal['available_at'])<aware(plan['available_at']):return [{'ticker':plan['ticker'],'strategy_id':plan['strategy_id'],'status':'unavailable','reason':'trigger_precedes_freeze'}]
     return [execute(signal,rows,cost,friction=factor) for factor in (1,1.5,2)]
 
@@ -88,6 +88,8 @@ def evaluate_one(plan,rows,cost):
 def summarize(run):
     from stock_execution_research import compare
     outcomes=run['outcomes'];groups={};splits=chronological_splits(run['material']['session_dates'])
+    if run['material'].get('missing_sessions'):
+        splits.update(status='incomplete_session_history',folds=[],missing_sessions=run['material']['missing_sessions'])
     test_days={d for f in splits['folds'] for d in f['test']}
     for rule in run['parameters']['strategy_ids']:
         group={str(f):metrics([r for r in outcomes if r['strategy_id']==rule and r.get('friction_multiplier',1)==f],run['material']['session_dates']) for f in (1,1.5,2)}
@@ -122,6 +124,8 @@ class StockResearchService:
         return value.get('versions',{})
 
     async def submit(self,parameters,key):
+        from stock_research_settings import enabled
+        if not enabled('execution_research'):raise ValueError('feature_disabled')
         if parameters['strategy_version']!=VERSION:raise ValueError('strategy_version_mismatch')
         valid={r['strategy_id'] for r in registry()}
         if not set(parameters['strategy_ids'])<=valid:raise ValueError('unknown_strategy')
@@ -147,7 +151,15 @@ class StockResearchService:
         for p in plans:checked_cost(cost,p['target_session'])
         try:git=await asyncio.to_thread(subprocess.check_output,['git','rev-parse','HEAD'],cwd=self.folder.parent,text=True,timeout=5)
         except (OSError,subprocess.SubprocessError):git='unknown'
-        material={'plans':plans,'datasets':datasets,'cost':cost,'session_dates':sorted(dates),'git_revision':git.strip(),
+        from tw_trading_calendar import calendar
+        missing=[]
+        if dates:
+            low=datetime.fromisoformat(min(dates)).date();high=datetime.fromisoformat(max(dates)).date()
+            while low<=high:
+                session=calendar.session(low)['status']
+                if session=='unknown' or session=='open' and str(low) not in dates:missing.append(str(low))
+                low+=timedelta(days=1)
+        material={'plans':plans,'datasets':datasets,'cost':cost,'session_dates':sorted(dates),'missing_sessions':missing,'git_revision':git.strip(),
                   'dataset_hash':digest(datasets),'plan_hash':digest(plans),'cost_hash':digest(cost)}
         result=await asyncio.to_thread(self.store.submit,parameters,material,key);self.start();return public(result)
 
@@ -164,6 +176,9 @@ class StockResearchService:
     async def work(self):
         if self.executor is None:self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='stock-research')
         while True:
+            from stock_research_settings import enabled
+            if not enabled('execution_research'):
+                await asyncio.sleep(2);continue
             pending=await asyncio.to_thread(self.store.pending)
             if not pending:
                 await asyncio.sleep(2);continue
@@ -171,6 +186,7 @@ class StockResearchService:
             started=datetime.now(TZ);run['state']='running';await asyncio.to_thread(self.store.save,run)
             try:
                 for index in range(run['checkpoint'],len(run['material']['plans'])):
+                    if not enabled('execution_research'):run['state']='queued';break
                     if (await asyncio.to_thread(self.store.get,run['run_id']))['cancel_requested']:run['state']='cancelled';break
                     if run['elapsed_seconds']+(datetime.now(TZ)-started).total_seconds()>1800:raise ValueError('research_deadline')
                     p=run['material']['plans'][index];day=p['target_session'];ids=set()
@@ -189,7 +205,7 @@ class StockResearchService:
                     results=await loop.run_in_executor(self.executor,evaluate_one,p,selected,run['material']['cost'])
                     run['outcomes']+=results;run['checkpoint']=index+1;run['progress']=(index+1)/max(1,len(run['material']['plans']))
                     await asyncio.to_thread(self.store.save,run)
-                if run['state']!='cancelled':
+                if run['state']=='running':
                     run['result']=await asyncio.get_running_loop().run_in_executor(self.executor,summarize,run)
                     run['result_hash']=digest(run['result']);run['state']='completed'
             except asyncio.CancelledError:raise

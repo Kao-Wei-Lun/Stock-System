@@ -1,5 +1,5 @@
 <template>
-  <details class="plan-workspace" @toggle="opened">
+  <details :open="!!seed" class="plan-workspace" @toggle="opened">
     <summary>次日觀察計畫 <span>版本紀錄 · 條件確認 · 資料品質</span></summary>
     <p>觀察條件由保存的行情計算，凍結後才追蹤。計畫不是交易指示，研究中不提供預測勝率。</p>
     <form @submit.prevent="create">
@@ -26,10 +26,12 @@
   </details>
 </template>
 <script setup>
-import { ref, onUnmounted } from 'vue';
+import { ref, onUnmounted, watch } from 'vue';
+const props=defineProps({seed:Object});
 const names={baseline_opening_retest:'開盤區間回測對照',heat_breakout_retest:'持續活躍與突破回測',trend_pullback_recovery:'趨勢量縮回檔再轉強',sector_broadening:'族群擴散與開盤回測'};
 const items=ref([]),busy=ref(false),error=ref(''),dataset=ref(''),editing=ref(null),cursor=ref(null),histories=ref({});
 const draft=ref({ticker:'',strategy_id:'trend_pullback_recovery',report_date:'',target_session:''});
+watch(()=>props.seed,v=>{if(v){draft.value.ticker=v.ticker;draft.value.report_date=v.report_date || '';draft.value.target_session=v.target_session || '';editing.value=null;}},{immediate:true});
 let controller;
 const labels={daily_source_contract_unverified:'日 K 單位／價格基準待確認',corporate_action_basis_unverified:'除權息／股務事件待核對',matched_sector_evidence_unavailable:'缺少相同族群母體證據',minute_dataset_incomplete:'分鐘資料不完整',reconstructed_dataset:'事後重建資料',daily_history_incomplete:'日 K 歷史不足',benchmark_missing:'指數比較資料不足',missing_minutes:'尚無有效分鐘',missing_tail:'最近分鐘缺漏',confirmed_observation:'條件已確認',invalidation:'已觸及失效條件',user_cancelled:'使用者停止觀察'};
 const reason=key=>labels[key] || key || '—';

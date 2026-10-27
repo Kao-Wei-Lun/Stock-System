@@ -66,7 +66,7 @@ def evaluate_plan(plan, rows, now):
     max_entry=reference+0.5*atr
     start=max(available,datetime.fromisoformat(day+'T09:15:00').replace(tzinfo=TZ))
     expected=start.replace(second=0,microsecond=0)+(timedelta(minutes=1) if start.second or start.microsecond else timedelta())
-    broken=None;triggered=None
+    broken=None;triggered=None;held=0
     for row in selected:
         stamp=aware(row['bar_start'])
         if stamp<start:continue
@@ -75,7 +75,10 @@ def evaluate_plan(plan, rows, now):
             return {**out,'quality':'unavailable','reason_code':'missing_or_unavailable_minutes'}
         expected=stamp+timedelta(minutes=1)
         if row['low']<=stop:return {**out,'signal_status':'failed_breakout' if triggered else 'invalidated','lifecycle_status':'cancelled','reason_code':'invalidation','bar_end':row['bar_end']}
-        if triggered:continue
+        if triggered:
+            held=held+1 if row['close']>=reference else 0
+            if held>=3:triggered['signal_status']='confirmed_uptrend'
+            continue
         trigger=(row['close']>reference) if plan['strategy_id']=='trend_pullback_recovery' else (broken is not None and row['low']<=reference*1.002 and row['close']>=reference)
         if trigger and row['close']<=max_entry and 0<row['close']-stop<=2*atr:
             triggered={**out,'signal_status':'new_breakout','lifecycle_status':'triggered','reason_code':'confirmed_observation',
@@ -147,7 +150,7 @@ class PlanStore:
         finally:c.close()
 
     def freeze(self,identity,expected_revision,*,now=None):
-        now=now or datetime.now(TZ);c=self.connect(True)
+        now=now or datetime.now(TZ);self.expire_before(now);c=self.connect(True)
         try:
             c.execute('BEGIN IMMEDIATE');head=c.execute('SELECT * FROM plan_heads WHERE plan_id=?',(identity,)).fetchone()
             if not head or head['current_revision']!=expected_revision:raise ValueError('revision_conflict')
@@ -168,7 +171,7 @@ class PlanStore:
 
     def event(self,plan,result,*,now=None):
         now=now or datetime.now(TZ)
-        key=digest([plan['plan_id'],plan['revision'],result['lifecycle_status'],result.get('reason_code'),result.get('bar_end')])
+        key=digest([plan['plan_id'],plan['revision'],result['lifecycle_status'],result.get('signal_status'),result.get('reason_code'),result.get('bar_end')])
         event={**result,'event_id':key,'plan_id':plan['plan_id'],'revision':plan['revision'],'ticker':plan['ticker'],
                'strategy_id':plan['strategy_id'],'strategy_version':plan['strategy_version'],'research_only':True,'observed_at':now.isoformat()}
         if result.get('available_at'):
@@ -178,6 +181,22 @@ class PlanStore:
         try:
             c.execute('INSERT OR IGNORE INTO plan_events VALUES (?,?,?,?,?)',(key,plan['plan_id'],plan['revision'],now.isoformat(),encoded(event)));c.commit()
             return json.loads(c.execute('SELECT payload FROM plan_events WHERE event_id=?',(key,)).fetchone()[0])
+        finally:c.close()
+
+    def expire_before(self,now):
+        """Release past-session admission slots while preserving every revision."""
+        if not self.path.exists():return 0
+        c=self.connect(True)
+        try:
+            c.execute('BEGIN IMMEDIATE')
+            rows=c.execute("SELECT r.payload FROM plan_heads h JOIN plan_revisions r ON r.plan_id=h.plan_id AND r.revision=h.active_revision WHERE json_extract(r.payload,'$.target_session')<?",(str(now.date()),)).fetchall()
+            for row in rows:
+                plan=json.loads(row[0]);key=digest([plan['plan_id'],plan['revision'],'session_expired'])
+                event={'event_id':key,'plan_id':plan['plan_id'],'revision':plan['revision'],'ticker':plan['ticker'],'lifecycle_status':'expired','signal_status':'watch_only','reason_code':'session_expired','available_at':now.isoformat()}
+                c.execute('INSERT OR IGNORE INTO plan_events VALUES (?,?,?,?,?)',(key,plan['plan_id'],plan['revision'],now.isoformat(),encoded(event)))
+                c.execute('UPDATE plan_heads SET active_revision=NULL WHERE plan_id=?',(plan['plan_id'],))
+            c.commit();return len(rows)
+        except BaseException:c.rollback();raise
         finally:c.close()
 
     def cancel(self,identity,*,now=None):

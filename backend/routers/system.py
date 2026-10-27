@@ -103,6 +103,7 @@ async def readiness():
         "status": "ready_degraded" if degraded else ("ready" if ready else "not_ready"),
         "ready": ready,
         "degraded": degraded,
+        "research_capabilities": {"version":"stock-minute-afterhours-v1","minute_quality_version":"stock-minute-quality-v1","afterhours_context_version":"afterhours_research_context_v1"},
         "components": {
             "database": database_health,
             "frontend": frontend_health,

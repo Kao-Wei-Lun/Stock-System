@@ -34,7 +34,7 @@ def execute(signal,rows,cost,*,friction=1):
     """Next eligible open; unknown gaps/limits prevent a fictitious fill."""
     base={'ticker':signal['ticker'],'strategy_id':signal['strategy_id'],'signal_id':signal['event_id'],
           'signal_available_at':signal['available_at'],'date':str(aware(signal['available_at']).date()),
-          'status':'unavailable','reason':'not_evaluated','friction_multiplier':friction,'version':VERSION}
+          'status':'unavailable','reason':'not_evaluated','friction_multiplier':friction,'version':VERSION,'market_regime':signal.get('market_regime','unknown')}
     try:checked_cost(cost,base['date'])
     except ValueError as exc:return {**base,'reason':str(exc)}
     start=aware(signal['available_at']);expected=start.replace(second=0,microsecond=0)+(timedelta(minutes=1) if start.second or start.microsecond else timedelta())
@@ -46,7 +46,7 @@ def execute(signal,rows,cost,*,friction=1):
     # Verified no-trade periods can be advanced, but missing periods cannot.
     while row.get('quality')=='verified_no_trade':
         expected+=timedelta(minutes=1);row=by_time.get(expected)
-        if not row:return {**base,'status':'inconclusive','reason':'entry_minute_missing'}
+        if not row or row.get('quality') not in ('valid_bar','verified_no_trade'):return {**base,'status':'inconclusive','reason':'entry_minute_missing'}
     if expected.time().replace(tzinfo=None)>time(13,20):return {**base,'status':'skipped','reason':'entry_window_ended'}
     if not row.get('volume_shares') or row.get('tradability')!='verified':return {**base,'reason':'tradability_unknown'}
     if not row.get('limit_up') or not row.get('limit_down'):return {**base,'reason':'price_limits_unknown'}
@@ -122,7 +122,9 @@ def metrics(outcomes,session_dates=None):
             'triggered_opportunities_per_week':sum(bool(r.get('signal_id')) for r in outcomes)/len(weeks) if weeks else None,
             'weekly_denominator':'dataset_sessions' if session_dates else 'closed_trade_weeks_only',
             'monthly':{k:{'trades':len(v),'net_pnl':sum(v)} for k,v in sorted(months.items())},
-            'market_regime_status':'unavailable_without_dated_regime_evidence','ambiguous_bar_count':sum(r.get('ambiguous_bar_count',0) for r in outcomes)}
+            'market_regime_status':'available' if closed and all(r.get('market_regime','unknown')!='unknown' for r in closed) else 'partial_or_unknown',
+            'market_regimes':{k:{'trades':sum(r.get('market_regime','unknown')==k for r in closed),'net_pnl':sum(r['net_pnl'] for r in closed if r.get('market_regime','unknown')==k)} for k in ('strong','weak','mixed','unknown')},
+            'ambiguous_bar_count':sum(r.get('ambiguous_bar_count',0) for r in outcomes)}
 
 
 def portfolio(outcomes):

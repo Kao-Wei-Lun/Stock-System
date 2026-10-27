@@ -15,6 +15,27 @@ router=APIRouter(prefix='/api/market-data/minutes',tags=['stock-minute-research'
 TICKER=r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$'
 
 
+class VerifySource(BaseModel):
+    ticker:str=Field(pattern=TICKER)
+    date:date
+
+
+@router.post('/verify-source')
+async def verify_source(payload:VerifySource):
+    from stock_minute_capability import verify
+    try:return await verify(minute_ingestion,payload.ticker,str(payload.date))
+    except ValueError as exc:raise HTTPException(409,getattr(exc,'reason_code','source_verification_failed')) from exc
+
+
+@router.get('/health')
+async def health():
+    from stock_research_settings import settings
+    return {'schema_version':VERSION,'runtime':minute_ingestion.last_status,'storage':await minute_ingestion.storage_status(),
+            'jobs':await db.minute_job_summary(),'settings':settings(),
+            'source_contracts':{k:{f:v.get(f) for f in ('verified','instrument_type','volume_unit','timestamp_label','evidence_ref')} for k,v in minute_ingestion.contracts().items()},
+            'quota':{'factor':getattr(minute_ingestion.budget,'factor',1),'minimum_spacing_seconds':1.1}}
+
+
 @router.get('/coverage')
 async def coverage(date:date, market:str|None=None, type:str|None=None, status:str|None=None,
                    page:int=Query(1,ge=1),page_size:int=Query(100,ge=1,le=200)):
@@ -36,8 +57,8 @@ async def coverage(date:date, market:str|None=None, type:str|None=None, status:s
 
 
 @router.get('/jobs')
-async def jobs(state:str|None=None,cursor:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=100)):
-    values=await db.list_minute_jobs(state=state,limit=limit,offset=cursor)
+async def jobs(state:str|None=None,date:date|None=None,cursor:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=100)):
+    values=await db.list_minute_jobs(state=state,limit=limit,offset=cursor,day=str(date) if date else None)
     return {'items':values,'next_cursor':cursor+len(values) if len(values)==limit else None}
 
 
@@ -53,6 +74,13 @@ async def cancel(identity:str):
     await job(identity)
     changed=await db.cancel_minute_job(identity)
     return {'changed':bool(changed),'notice':'只停止後續派送；已送出的來源請求待完成後結束。'}
+
+
+@router.post('/jobs/{identity}/resume')
+async def resume(identity:str):
+    await job(identity)
+    try:return {'changed':await db.resume_minute_job(identity,datetime.now(TZ).isoformat())}
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc
 
 
 class Backfill(BaseModel):
@@ -128,7 +156,12 @@ async def dataset(payload:Dataset):
         selected,days,raw=await bounded_rows(payload.ticker,payload.start,payload.end,payload.cutoff,payload.mode)
         value=dataset_manifest(raw,cutoff=payload.cutoff,mode=payload.mode,universe_id=payload.universe_id,quality_version=VERSION)
         value['range']={'start':payload.start.isoformat(),'end':payload.end.isoformat()}
-        value['quality']=[assess(payload.ticker,str(d),selected,cutoff=payload.cutoff,session_status='open') for d in days]
+        from minute_eligibility import evidence
+        value['quality']=[]
+        for d in days:
+            excluded,no_trade,conflicts=evidence(universe,payload.ticker,str(d),selected)
+            q=assess(payload.ticker,str(d),selected,cutoff=payload.cutoff,session_status='open',exclusions=excluded,no_trade=no_trade)
+            q['eligibility_reasons']=conflicts;value['quality'].append(q)
         # Include range and quality in identity; different requests cannot collide.
         from stock_minute_dataset import digest
         value['dataset_id']=digest({k:v for k,v in value.items() if k not in ('created_at','dataset_id')})

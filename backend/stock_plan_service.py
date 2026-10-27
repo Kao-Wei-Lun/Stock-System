@@ -21,11 +21,16 @@ def daily_features(rows, index, expected_dates):
     if any(d not in benchmark or not number(benchmark[d].get('close')) or benchmark[d]['close']<=0 for d in (expected_dates[-1],expected_dates[-6])):return {},['benchmark_missing']
     closes=[r['close'] for r in rows];last=rows[-1]
     true_ranges=[max(r['high']-r['low'],abs(r['high']-p['close']),abs(r['low']-p['close'])) for p,r in zip(rows,rows[1:])]
+    benchmark_closes=[benchmark[d]['close'] for d in expected_dates[-20:] if d in benchmark and number(benchmark[d].get('close')) and benchmark[d]['close']>0]
+    regime='unknown'
+    if len(benchmark_closes)==20:
+        change=benchmark_closes[-1]/benchmark_closes[-6]-1;average=mean(benchmark_closes)
+        regime='strong' if benchmark_closes[-1]>average and change>0 else 'weak' if benchmark_closes[-1]<average and change<0 else 'mixed'
     return {'close':last['close'],'high':last['high'],'low':last['low'],'h20':max(r['high'] for r in rows[-21:-1]),
             'ma5':mean(closes[-5:]),'ma20':mean(closes[-20:]),'ma20_prior3':mean(closes[-23:-3]),'atr14':mean(true_ranges[-14:]),
             'volume_shares':last['volume'],'volume_median20':median(r['volume'] for r in rows[-21:-1]),
             'liquidity_median_twd':median(r.get('turnover') if number(r.get('turnover')) else r['close']*r['volume'] for r in rows[-20:]),
-            'liquidity_method':'turnover_or_close_times_shares_proxy',
+            'liquidity_method':'turnover_or_close_times_shares_proxy','market_regime':regime,
             'relative_5d':closes[-1]/closes[-6]-benchmark[expected_dates[-1]]['close']/benchmark[expected_dates[-6]]['close']},[]
 
 
@@ -35,6 +40,8 @@ class StockPlanService:
         self.store=PlanStore(self.folder/'stock_observation_plans'/'plans.sqlite3')
 
     async def draft(self,ticker,identity,report_date,target_session,dataset_ids,*,now=None,plan_id=None,expected_revision=None):
+        from stock_research_settings import enabled
+        if not enabled('observation_plans'):raise ValueError('feature_disabled')
         now=now or datetime.now(TZ);strategy(identity)
         source_day=date.fromisoformat(str(report_date));target=date.fromisoformat(str(target_session))
         if source_day>=target or target<now.date() or source_day>now.date():raise ValueError('invalid_plan_dates')
@@ -108,6 +115,9 @@ class StockPlanService:
         return await asyncio.to_thread(self.store.write_plan,payload,plan_id=plan_id,expected_revision=expected_revision,now=now)
 
     def active(self,now):
+        from stock_research_settings import enabled
+        if not enabled('observation_plans'):return []
+        self.store.expire_before(now)
         values=self.store.list(limit=200,active=True,target_session=str(now.date()))
         return [{**p,'execution_status':p.get('latest_event',{}).get('lifecycle_status','frozen'),
                  'last_evaluated_at':p.get('latest_event',{}).get('observed_at')} for p in values

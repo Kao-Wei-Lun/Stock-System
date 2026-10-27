@@ -61,6 +61,8 @@ async def revise(identity:str,payload:Revision):
 @router.post('/{identity}/freeze')
 async def freeze(identity:str,payload:Freeze):
     try:
+        from stock_research_settings import enabled
+        if not enabled('observation_plans'):raise ValueError('feature_disabled')
         result=await asyncio.to_thread(service.store.freeze,identity,payload.expected_revision)
         await asyncio.to_thread(service.store.export_signals,service.folder,str(datetime.now(TZ).date()))
         return result

@@ -9,6 +9,12 @@ from stock_research_runs import public
 router=APIRouter(prefix='/api/research',tags=['stock-execution-research'])
 
 
+@router.get('/capabilities')
+async def capabilities():
+    from stock_research_settings import settings
+    return {'version':'stock-minute-afterhours-v1','features':settings(),'strategy_version':VERSION}
+
+
 class PlanRef(BaseModel):
     plan_id:str=Field(pattern=r'^[a-f0-9]{32}$')
     revision:int=Field(ge=1)

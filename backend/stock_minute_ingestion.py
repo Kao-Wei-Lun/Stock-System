@@ -51,6 +51,9 @@ class MinuteIngestion:
         self.lock=asyncio.Lock();self.budget=budget;self.last_status={'version':VERSION,'state':'not_started'}
         self._seeded_dates=set()
         self._storage_cache=None
+        from minute_archive import MinuteArchive
+        self.archive=MinuteArchive(self.folder/'minute_evidence')
+        self.db.minute_archive=self.archive
 
     def contracts(self):
         if not self.contract_path.exists():return {}
@@ -58,11 +61,14 @@ class MinuteIngestion:
         return data.get('contracts',{})
 
     def capacity(self):
+        from stock_research_settings import settings
+        config=settings()
         archive=self.folder/'minute_evidence'
         used=sum(p.stat().st_size for p in archive.rglob('*') if p.is_file()) if archive.exists() else 0
         free=shutil.disk_usage(self.folder).free
-        return {'used_bytes':used,'free_bytes':free,'budget_bytes':20*1024**3,
-                'allowed':used<20*1024**3 and free>=2*1024**3}
+        budget=config['minute_budget_bytes'];minimum=max(2*1024**3,config['minimum_free_bytes'])
+        return {'used_bytes':used,'free_bytes':free,'budget_bytes':budget,'minimum_free_bytes':minimum,
+                'allowed':used<budget and free>=minimum,'archive_hot_days':config['archive_hot_days'],'automatic_evidence_deletion':False}
 
     def contract_for(self, ticker):
         from capital_flow import instrument
@@ -75,10 +81,14 @@ class MinuteIngestion:
         value=await asyncio.to_thread(self.capacity)
         value['database_bytes']=await self.db.minute_storage_bytes()
         value['allowed']=value['allowed'] and value['database_bytes']+value['used_bytes']<value['budget_bytes']
+        value['used_pct']=100*(value['database_bytes']+value['used_bytes'])/value['budget_bytes']
+        value['warning']=value['used_pct']>=80
         self._storage_cache=(now,value)
         return value
 
     async def capture(self, payload, ticker, *, contract=None):
+        from stock_research_settings import enabled
+        if not enabled('minute_capture'):return None
         # Unknown contracts are still preserved as unknown evidence; they cannot
         # silently become usable research through a UI setting.
         if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
@@ -126,6 +136,9 @@ class MinuteIngestion:
         self._seeded_dates.add(day)
 
     async def tick(self, now=None):
+        from stock_research_settings import enabled
+        if not enabled('minute_collection'):
+            self.last_status={'version':VERSION,'state':'disabled'};return 0
         if self.lock.locked():return 0
         now=now or datetime.now(TZ)
         if not dispatch_allowed(now,1):return 0
@@ -133,6 +146,10 @@ class MinuteIngestion:
             await self.archive_today(now)
             if self.budget and (self.budget.factor!=1 or self.budget.cooldown_seconds>0):
                 self.last_status={'version':VERSION,'state':'blocked','reason_code':'quota_guard'};return 0
+            if self.budget and hasattr(self.budget,'activity'):
+                activity=self.budget.activity()
+                if activity['queued_requests'] or activity['inflight_requests']:
+                    self.last_status={'version':VERSION,'state':'waiting','reason_code':'yield_to_existing_candle_work'};return 0
             allow_history=dispatch_allowed(now,3) and await self.db.minute_history_requests(str(now.date()))<300
             job=await self.db.claim_minute_job(self.owner,now.isoformat(),allow_history=allow_history)
             if not job:return 0
@@ -143,21 +160,29 @@ class MinuteIngestion:
             pulse=asyncio.create_task(heartbeat())
             try:
                 contract=self.contract_for(job['ticker'])
-                if not contract.get('verified') or not contract.get('evidence_ref') or contract.get('timestamp_label') not in ('start','end') or contract.get('volume_unit') not in ('shares','lots'):
-                    raise MinuteDataError('source_contract_unverified')
-                if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
                 if job['date']>=str(now.date()) and now.time().replace(tzinfo=None)<time(16,35):raise MinuteDataError('source_not_final')
-                payload=await self.provider.fetch_stock_historical_candles(job['ticker'].split('.')[0],
-                    from_date=job['date'],to_date=job['date'],timeframe='1',adjusted=False,sort='asc')
-                received=observations(payload,job['ticker'],received_at=datetime.now(TZ).isoformat(),contract=contract)
-                if any(r['bar_start'][:10]!=job['date'] for r in received):raise MinuteDataError('source_not_final')
-                await self.db.save_minute_observations(received)
+                manifest=await self.db.get_minute_manifest('minute_universe_manifests',job['universe_id']) if job.get('universe_id') else None
+                from minute_eligibility import evidence
+                exclusions,no_trade,conflicts=evidence(manifest,job['ticker'],job['date'])
+                received=[]
+                if not exclusions and not no_trade:
+                    if not contract.get('verified') or not contract.get('evidence_ref') or contract.get('timestamp_label') not in ('start','end') or contract.get('volume_unit') not in ('shares','lots'):
+                        raise MinuteDataError('source_contract_unverified')
+                    if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
+                    payload=await self.provider.fetch_stock_historical_candles(job['ticker'].split('.')[0],
+                        from_date=job['date'],to_date=job['date'],timeframe='1',adjusted=False,sort='asc')
+                    received=observations(payload,job['ticker'],received_at=datetime.now(TZ).isoformat(),contract=contract)
+                    if any(r['bar_start'][:10]!=job['date'] for r in received):raise MinuteDataError('source_not_final')
+                    await self.db.save_minute_observations(received)
                 cutoff=datetime.now(TZ).isoformat()
                 rows=await self.db.read_minute_observations(job['ticker'],job['date']+'T00:00:00+08:00',job['date']+'T23:59:59+08:00')
+                if len(rows)>=10000:raise MinuteDataError('revision_limit')
                 selected=select_observations(rows,cutoff=cutoff,mode='as_observed')
-                quality=assess(job['ticker'],job['date'],selected,cutoff=cutoff,session_status=calendar.session(job['date'])['status'])
+                exclusions,no_trade,conflicts=evidence(manifest,job['ticker'],job['date'],selected)
+                quality=assess(job['ticker'],job['date'],selected,cutoff=cutoff,session_status=calendar.session(job['date'])['status'],exclusions=exclusions,no_trade=no_trade)
+                quality['eligibility_reasons']=conflicts
                 await self.db.save_minute_manifest('minute_quality_daily',quality,day=job['date'],ticker=job['ticker'],version=QUALITY_VERSION)
-                result={'state':'succeeded' if quality['status']=='complete' else 'partial','reason_code':'complete' if quality['status']=='complete' else 'pending_coverage_check','quality':quality['status'],'received':len(received)}
+                result={'state':'succeeded' if quality['status'] in ('complete','not_applicable') else 'partial','reason_code':quality['status'] if quality['status'] in ('complete','not_applicable') else 'pending_coverage_check','quality':quality['status'],'received':len(received)}
                 if result['state']=='partial' and job['attempts']<=3:
                     result.update(state='retry_wait',next_retry_at=(datetime.now(TZ)+timedelta(minutes=(10,30,60)[job['attempts']-1])).isoformat())
             except asyncio.CancelledError:

@@ -11,6 +11,7 @@
     <div class="metrics"><div>研究母體<strong>{{ data.universe_count ?? '未知' }}</strong></div><div>完整標的<strong>{{ data.counts?.complete ?? '未知' }}</strong></div><div>尚待確認<strong>{{ data.counts?.unknown ?? '未知' }}</strong></div></div>
     <p v-if="data.status === 'universe_unavailable'" role="status">該日尚未建立研究母體，不能推定沒有缺漏。</p>
     <p>{{ data.notice || '有資料不代表完整；無成交與漏收必須分開驗證。' }}</p>
+    <MinuteQueueStatus v-if="expanded" :day="day" />
     <div class="table-wrap"><table v-if="data.items?.length"><thead><tr><th>標的</th><th>品質</th><th>已解釋分鐘</th><th>涵蓋率</th><th>研究資料集</th></tr></thead><tbody><tr v-for="row in data.items" :key="row.ticker"><td>{{ row.ticker }}</td><td>{{ labels[row.status] || '待查核' }}</td><td>{{ row.resolved_minutes ?? '未知' }} / {{ row.applicable_minutes ?? '未知' }}</td><td>{{ row.coverage_pct == null ? '未知' : `${row.coverage_pct.toFixed(1)}%` }}</td><td><button :disabled="busy || !data.universe_id" @click="freezeDataset(row.ticker)">保存資料集</button></td></tr></tbody></table></div>
     <p v-if="datasetId" role="status">資料集編號（供次日計畫與研究引用）：<code style="overflow-wrap:anywhere">{{ datasetId }}</code>。此編號固定保存當下版本，不代表資料完整。</p>
     <div v-if="data.total > 100" class="controls"><button :disabled="page <= 1 || busy" @click="page--; load(false)">上一頁</button><span>第 {{ page }} 頁</span><button :disabled="page*100 >= data.total || busy" @click="page++; load(false)">下一頁</button></div>
@@ -23,6 +24,9 @@
 </template>
 <script setup>
 import {ref,watch,onUnmounted} from 'vue';
+import MinuteQueueStatus from './MinuteQueueStatus.vue';
+import {secureFetch} from '../utils/lanAccess';
+const expanded=ref(false);
 const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Taipei'});
 const day=ref(today),market=ref(''),status=ref(''),page=ref(1),data=ref({}),error=ref(''),busy=ref(false);
 const tickers=ref(''),start=ref(today),end=ref(today),estimate=ref(null),submitted=ref(false);
@@ -30,9 +34,9 @@ const datasetId=ref('');
 const labels={complete:'完整',partial:'部分資料',unknown:'尚未確認',not_applicable:'不適用'};
 let controller,serial=0,previewBody=null;
 watch([tickers,start,end],()=>{estimate.value=null;previewBody=null;submitted.value=false;});
-async function request(url,options={}){const r=await fetch(url,{...options,signal:options.signal || AbortSignal.timeout(15000)});if(!r.ok)throw new Error();return r.json();}
+async function request(url,options={}){const r=await secureFetch(url,{...options,signal:options.signal || AbortSignal.timeout(15000)});if(!r.ok)throw new Error();return r.json();}
 async function load(reset=true){if(reset!==false)page.value=1;controller?.abort();controller=new AbortController();const n=++serial;busy.value=true;error.value='';try{const q=new URLSearchParams({date:day.value,page:String(page.value)});if(market.value)q.set('market',market.value);if(status.value)q.set('status',status.value);const result=await request(`/api/market-data/minutes/coverage?${q}`,{signal:controller.signal});if(n===serial)data.value=result;}catch(e){if(n===serial && e.name!=='AbortError')error.value='無法讀取分鐘資料品質，請確認後端已更新。';}finally{if(n===serial)busy.value=false;}}
-function opened(e){if(e.target===e.currentTarget && e.target.open)load();}
+function opened(e){if(e.target===e.currentTarget){expanded.value=e.target.open;if(e.target.open)load();}}
 async function preview(){busy.value=true;error.value='';submitted.value=false;try{previewBody={tickers:tickers.value.split(',').map(t=>t.trim()).filter(Boolean),start:start.value,end:end.value,purpose:'repair'};estimate.value=await request('/api/market-data/minutes/backfills',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...previewBody,dry_run:true})});}catch{previewBody=null;estimate.value=null;error.value='回補範圍無法預覽，請檢查代號、日期與交易日曆。';}finally{busy.value=false;}}
 async function submit(){if(!previewBody)return;busy.value=true;error.value='';try{await request('/api/market-data/minutes/backfills',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...previewBody,dry_run:false})});submitted.value=true;estimate.value=null;previewBody=null;}catch{error.value='尚未成功加入佇列，請稍後檢查工作狀態。';}finally{busy.value=false;}}
 async function freezeDataset(ticker){busy.value=true;error.value='';datasetId.value='';try{const r=await request('/api/market-data/minutes/datasets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticker,start:`${day.value}T09:00:00+08:00`,end:`${day.value}T13:25:00+08:00`,cutoff:new Date().toISOString(),mode:'as_observed',universe_id:data.value.universe_id})});datasetId.value=r.dataset_id;}catch{error.value='資料集未建立，請確認母體與分鐘證據已保存。';}finally{busy.value=false;}}

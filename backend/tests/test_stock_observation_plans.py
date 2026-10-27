@@ -86,6 +86,21 @@ def test_daily_feature_history_and_units_are_explicit():
     assert daily_features(daily[:-1],daily,dates)[1]==['daily_history_incomplete']
 
 
+def test_confirmed_uptrend_requires_later_complete_bars():
+    r=rows([(102,101,101.5),(102,101.1,101.5),(102,101.1,101.5),(102,101.1,101.5),(102,101.1,101.5)])
+    assert evaluate_plan(plan(),r,now(9,20))['signal_status']=='confirmed_uptrend'
+
+
+def test_expired_plan_releases_admission_without_deleting_history(tmp_path):
+    store=PlanStore(tmp_path/'p.sqlite3');p=store.write_plan(payload(),now=now())
+    store.freeze(p['plan_id'],1,now=now())
+    assert store.expire_before(now()+timedelta(days=1))==1
+    assert store.expire_before(now()+timedelta(days=1))==0
+    assert store.list(active=True)==[]
+    assert len(store.history(p['plan_id'])['revisions'])==1
+    assert store.history(p['plan_id'])['events'][-1]['lifecycle_status']=='expired'
+
+
 def test_event_dedup_and_daily_export(tmp_path):
     s=PlanStore(tmp_path/'p.sqlite3');p=s.write_plan(payload(),now=now())
     result={'lifecycle_status':'triggered','signal_status':'new_breakout','bar_end':now(9,17).isoformat()}
