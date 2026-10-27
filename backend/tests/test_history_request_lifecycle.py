@@ -77,6 +77,17 @@ async def test_quota_wait_cancellation_is_not_a_physical_request(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_explicit_deadline_is_distinct_from_manual_cancellation():
+    budget=StockCandleBudget();events=[];budget.observer=events.append
+    budget._next_at=__import__('time').monotonic()+30
+    with history_context(caller='intraday_observation',timeout_seconds=.01):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(budget.run(AsyncMock(),account_id=8),.01)
+    assert events[0]['event_kind']=='queue_cancelled'
+    assert events[0]['error_category']=='caller_timeout'
+
+
+@pytest.mark.anyio
 async def test_negative_cache_is_exact_bounded_expiring_and_forceable(monkeypatch):
     import fubon_data_fetcher as module
     clock=[100.]

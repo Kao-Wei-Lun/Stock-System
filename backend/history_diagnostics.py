@@ -5,18 +5,19 @@ import hashlib
 import json
 import math
 import re
+import time
 
 CALLERS = frozenset({'unspecified', 'daily_gap_sync', 'history_backfill', 'intraday_observation', 'capacity_probe'})
 CATEGORIES = frozenset({'none', 'not_found', 'authentication', 'rate_limited', 'timeout', 'network',
                         'permission', 'invalid_request', 'server_error', 'configuration',
-                        'unavailable', 'caller_cancelled', 'unknown'})
+                        'unavailable', 'caller_cancelled', 'caller_timeout', 'unknown'})
 OPERATIONS = frozenset({'stock candles', 'stock historical candles', 'stock intraday candles'})
 CONTEXT = ContextVar('history_diagnostic_context', default={})
 BYPASS_EMPTY_CACHE = ContextVar('history_bypass_empty_cache', default=False)
 
 
 @contextmanager
-def history_context(*, caller=None, symbol=None, parameters=None, force=False):
+def history_context(*, caller=None, symbol=None, parameters=None, force=False, timeout_seconds=None):
     value = dict(CONTEXT.get())
     if caller is not None:
         value['caller'] = caller if caller in CALLERS else 'unspecified'
@@ -24,6 +25,8 @@ def history_context(*, caller=None, symbol=None, parameters=None, force=False):
         # Connect recovery attempts without storing watchlists or arbitrary fields.
         raw = json.dumps([symbol, parameters or {}], sort_keys=True, default=str).encode()
         value['request_id'] = hashlib.sha256(raw).hexdigest()[:16]
+    if timeout_seconds is not None:
+        value['deadline'] = time.monotonic() + max(0, timeout_seconds)
     token = CONTEXT.set(value)
     bypass = BYPASS_EMPTY_CACHE.set(force or BYPASS_EMPTY_CACHE.get())
     try:
@@ -76,6 +79,11 @@ def safe_context():
     request_id = value.get('request_id')
     return {'caller': value.get('caller') if value.get('caller') in CALLERS else 'unspecified',
             'request_id': request_id if isinstance(request_id, str) and re.fullmatch('[a-f0-9]{16}', request_id) else None}
+
+
+def cancellation_category():
+    deadline = CONTEXT.get().get('deadline')
+    return 'caller_timeout' if deadline is not None and time.monotonic() >= deadline else 'caller_cancelled'
 
 
 def sanitize_event(event):

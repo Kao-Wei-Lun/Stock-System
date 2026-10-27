@@ -67,7 +67,7 @@ class OpportunityService:
             # provider's shared quota limiter; evaluation never awaits downloads.
             for p in plans:
                 try:
-                    with history_context(caller='intraday_observation'):
+                    with history_context(caller='intraday_observation', timeout_seconds=8):
                         count = await asyncio.wait_for(self.fetcher.fetch_and_store(p['ticker'], period='5d', interval='1m', include_info=False), 8)
                     if count == 0: failures.append({'ticker': p['ticker'], 'reason': 'empty_response'})
                 except Exception as exc:
@@ -231,7 +231,7 @@ class OpportunityService:
                         # feed. No external notification or order is dispatched.
                         if not self.pipeline_mode:
                             try:
-                                with history_context(caller='intraday_observation'):
+                                with history_context(caller='intraday_observation', timeout_seconds=8):
                                     await asyncio.wait_for(self.fetcher.fetch_and_store(ticker, period='5d', interval='1m', include_info=False), timeout=8)
                             except Exception:
                                 pass  # Stored bars are still evaluated with freshness checks.

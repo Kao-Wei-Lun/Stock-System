@@ -5,7 +5,7 @@ import asyncio
 import time
 from collections import defaultdict
 from contextvars import ContextVar
-from history_diagnostics import failure_details, safe_context
+from history_diagnostics import failure_details, safe_context, cancellation_category
 
 HISTORY_PROBE_PHASE = ContextVar("history_probe_phase", default=None)
 
@@ -79,7 +79,7 @@ class StockCandleBudget:
                 self.observer({'event_kind':'caller_cancelled' if state['dispatched'] else 'queue_cancelled',
                                'account_id':account_id,'operation':operation,'started':state['started'],
                                'elapsed_seconds':round(time.monotonic()-state['started'],4),
-                               'outcome':'cancelled','error_category':'caller_cancelled','http_status':None,
+                               'outcome':'cancelled','error_category':cancellation_category(),'http_status':None,
                                'factor':self.factor,'phase':HISTORY_PROBE_PHASE.get(),**safe_context()})
             raise
 
