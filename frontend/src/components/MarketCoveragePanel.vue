@@ -15,10 +15,21 @@
           <div class="coverage-counts">
             <div><span>名冊應取得</span><strong>{{ count(market.expected_stocks) }}</strong></div>
             <div><span>已取得報價</span><strong>{{ count(market.received_stocks) }}</strong></div>
-            <div><span>報價有效</span><strong>{{ count(market.valid_quotes) }}</strong></div>
+            <div><span>近期報價有效</span><strong>{{ count(market.valid_quotes) }}</strong></div>
           </div>
-          <div class="coverage-ratio"><span>普通股報價涵蓋率</span><strong>{{ percent(market.quote_coverage_pct) }}</strong></div>
+          <div class="coverage-ratio"><span>名冊資料取得率</span><strong>{{ percent(market.received_coverage_pct) }}</strong></div>
+          <div class="coverage-bar" aria-hidden="true"><i :style="{width:bar(market.received_coverage_pct)}" :class="{historical:historical || old || !market.fresh}"></i></div>
+          <div class="coverage-ratio"><span>可觀測報價率 <small>含較舊報價與零成交</small></span><strong>{{ percent(market.observation_coverage_pct) }}</strong></div>
+          <div class="coverage-bar" aria-hidden="true"><i :style="{width:bar(market.observation_coverage_pct)}" :class="{historical:historical || old || !market.fresh}"></i></div>
+          <div v-if="market.observation_coverage_pct != null" class="observation-breakdown">
+            <span>近期報價 <b>{{ count(market.observation_counts?.recent_quote ?? 0) }}</b></span>
+            <span>較舊報價 <b>{{ count(market.observation_counts?.older_quote ?? 0) }}</b></span>
+            <span>零成交 <b>{{ count(market.observation_counts?.zero_volume ?? 0) }}</b></span>
+          </div>
+          <p v-else class="coverage-note">此份資料未提供新版可觀測指標，不能用舊有效率推算。</p>
+          <div class="coverage-ratio"><span>近期報價有效率 <small>原報價涵蓋率</small></span><strong>{{ percent(market.quote_coverage_pct) }}</strong></div>
           <div class="coverage-bar" aria-hidden="true"><i :style="{width:bar(market.quote_coverage_pct)}" :class="{historical:historical || old || !market.fresh}"></i></div>
+          <p class="coverage-note">收到資料不等於報價即時。可觀測率要求市場快照新鮮；較舊報價與零成交不會提升交易訊號資格。</p>
           <div class="interval-coverage"><span>{{ window }} 分鐘普通股成交額</span><strong>{{ count(interval(market).valid_stocks) }} <small>/ {{ count(interval(market).expected_stocks) }} 檔</small></strong><span>{{ percent(interval(market).coverage_pct) }} <small>· {{ intervalStatus(interval(market).status) }}</small></span></div>
           <p class="source-clock">區間 {{ clockTime(interval(market).start) }} → {{ clockTime(interval(market).end) }}</p>
           <details>
@@ -31,8 +42,19 @@
             <p v-else-if="!interval(market).reasons?.length">沒有已記錄的排除；不代表來源涵蓋官方所有商品。</p>
             <ul v-else><li v-for="reason in interval(market).reasons" :key="reason.code">{{ reason.label }} <b>{{ count(reason.count) }}</b></li></ul>
             <h4>名冊報價檢查</h4><ul v-if="market.quote_exclusions?.length"><li v-for="reason in market.quote_exclusions" :key="reason.code">{{ reason.reason }} <b>{{ count(reason.count) }}</b></li></ul><p v-else>無已記錄的無效報價原因。</p>
+            <h4>可觀測資料排除原因</h4>
+            <p v-if="market.observation_coverage_pct == null">舊資料未提供。</p>
+            <ul v-else-if="Object.keys(market.observation_exclusions || {}).length"><li v-for="(n,code) in market.observation_exclusions" :key="code">{{ reasonLabel(code) }} <b>{{ count(n) }}</b></li></ul>
+            <p v-else>無已記錄的可觀測資料排除。</p>
+            <p>請求 {{ clockTime(data.collection?.requested_at) }} · 接收 {{ clockTime(data.collection?.received_at?.[market.market]) }}</p>
+            <p>取得及封存前處理耗時 {{ data.collection?.duration_seconds == null ? '未知' : data.collection.duration_seconds + ' 秒' }}</p>
           </details>
         </article>
+      </div>
+      <div v-if="data.source_errors?.length || data.flow_source_errors?.length" class="coverage-alert" role="status">
+        <strong>本次採樣有異常</strong>
+        <p v-for="(failure,index) in data.source_errors || []" :key="index">{{ componentLabel(failure.component) }}：{{ errorLabel(failure.error_type) }}</p>
+        <p v-for="market in data.flow_source_errors || []" :key="market">{{ componentLabel(market) }}：區間來源未通過時間或格式檢查。</p>
       </div>
       <div class="stream-coverage"><div><strong>重點股票串流</strong><p>候選最多 20 檔，含暫留追蹤最多 30 檔；並非全市場逐筆資料。</p></div><div><span>採樣時訂閱</span><strong>{{ count(data.stream?.healthy) }}<small> 健康 / {{ count(data.stream?.assigned) }} 已分配 / {{ count(data.stream?.desired) }} 需求</small></strong></div></div>
     </template>
@@ -55,6 +77,9 @@ const bar=value=>value==null?'0%':Math.max(0,Math.min(100,Number(value)))+'%';
 const stamp=value=>value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}) : '未提供';
 const clockTime=value=>value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}) : '未知';
 const intervalStatus=value=>({available:'區間完整',partial:'部分可用',gap:'區間缺口',warming_up:'區間建立中',unavailable:'尚無資料'})[value] || '未知';
+const reasonLabel=code=>({snapshot_stale:'市場快照過期或時間無效',trial:'試撮資料',invalid_quote:'報價欄位無效',invalid_timestamp:'個股時間無效',quote_session:'個股資料非當日交易時段',future_quote:'個股時間在未來',missing_quote:'缺少標的資料',duplicate_conflict:'重複報價衝突',universe_stale:'名冊日期未驗證',universe_conflict:'名冊紀錄衝突',market_closed:'非已確認交易時段',universe_unavailable:'尚無有效名冊',source_unavailable:'行情來源不可用',snapshot_market:'行情市場不符',snapshot_date:'行情快照非當日'})[code] || '其他資料檢查未通過';
+const componentLabel=code=>({TSE:'上市',OTC:'上櫃',universe:'股票名冊',dated_eligibility:'當日交易狀態',provider:'行情連線'})[code] || '資料來源';
+const errorLabel=code=>({TimeoutError:'取得資料逾時',NotConfigured:'尚未設定',ConnectionError:'連線失敗'})[code] || '取得或檢查資料失敗';
 let controller,timer,clockTimer,alive=true;
 async function load(){
   if(loading.value || document.hidden || !alive)return;
@@ -64,7 +89,7 @@ async function load(){
     if(response.status===404){error.value={title:'新版後端尚未啟用',message:'請完成後端重啟；目前無法取得涵蓋率，不代表資料完整。'};return;}
     if(!response.ok)throw Error('http');
     const value=await response.json();
-    if(value.runtime_version!=='market-coverage-v1' || !Array.isArray(value.markets))throw Error('schema');
+    if(!['market-coverage-v1','market-coverage-v2'].includes(value.runtime_version) || !Array.isArray(value.markets))throw Error('schema');
     if(alive){data.value=value;error.value=null;now.value=Date.now();}
   }catch{if(alive)error.value={title:'市場資料涵蓋率暫時無法更新',message:'保留前次採樣與原始時間，請稍後重新整理。'};}
   finally{clearTimeout(timeout);if(alive)loading.value=false;}
@@ -74,6 +99,7 @@ onUnmounted(()=>{alive=false;clearInterval(timer);clearInterval(clockTimer);cont
 </script>
 
 <style scoped>
+.coverage-note{color:#a4b5ca;font-size:11px;line-height:1.8;margin:10px 0 16px}.coverage-ratio small{font-size:10px;color:#8fa4bd;margin-left:6px}.observation-breakdown{display:flex;flex-wrap:wrap;gap:8px;margin:-6px 0 18px}.observation-breakdown span{padding:5px 8px;border:1px solid #314154;border-radius:6px;color:#9db2c7;font-size:11px}.observation-breakdown b{color:#c9dce9;margin-left:5px}
 .coverage-panel{margin-top:18px;padding:22px;border:1px solid #26364a;border-radius:18px;background:linear-gradient(120deg,#111c2a,#0b121c);color:#dbe7f5;font-family:"Segoe UI","Microsoft JhengHei",sans-serif}
 header,.coverage-actions,.coverage-toolbar,.market-title,.coverage-ratio,.interval-coverage,.stream-coverage{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .eyebrow{font-size:10px;letter-spacing:2px;color:#86acae}h2{font-size:20px;margin:6px 0}header p{font-size:12px;color:#97a9c0;margin:0}button{font:inherit;cursor:pointer;background:#18283a;color:#b8d6e4;border:1px solid #36516b;border-radius:8px;padding:8px 12px;font-size:12px}button:disabled{opacity:.6;cursor:wait}button:focus-visible,summary:focus-visible{outline:2px solid #8ce4d7;outline-offset:3px}.state{padding:6px 9px;border-radius:6px;font-size:11px}.good{background:#173d3d;color:#97e4d7}.warning{background:#3c3020;color:#e7c08a}.danger{background:#482834;color:#f4b0bf}.neutral{background:#283448;color:#b6c5da}

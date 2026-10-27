@@ -12,6 +12,21 @@ const response=value=>({ok:true,json:async()=>structuredClone(value)});
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
 describe('MarketCoveragePanel',()=>{
+  it('shows observation quality separately and explains collection failures',async()=>{
+    const value=payload();value.runtime_version='market-coverage-v2';
+    Object.assign(value.markets[0],{received_coverage_pct:95,observation_coverage_pct:94,
+      observation_counts:{recent_quote:90,older_quote:3,zero_volume:1},observation_exclusions:{trial:1}});
+    value.source_errors=[{component:'OTC',error_type:'TimeoutError'}];
+    value.flow_source_errors=['OTC'];
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response(value)));
+    const w=mount(MarketCoveragePanel);await flushPromises();
+    expect(w.get('.observation-breakdown').text()).toContain('較舊報價 3');
+    expect(w.get('.observation-breakdown').text()).toContain('零成交 1');
+    expect(w.findAll('.coverage-ratio').map(r=>r.text())).toEqual([
+      '名冊資料取得率95.0%','可觀測報價率 含較舊報價與零成交94.0%','近期報價有效率 原報價涵蓋率90.0%']);
+    expect(w.get('[role="status"]').text()).toContain('上櫃：取得資料逾時');
+    expect(w.text()).toContain('不會提升交易訊號資格');w.unmount();
+  });
   it('separates roster and interval denominators and explains exclusions',async()=>{
     vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response(payload())));
     const w=mount(MarketCoveragePanel);await flushPromises();
@@ -19,6 +34,7 @@ describe('MarketCoveragePanel',()=>{
     expect(w.get('.interval-coverage').text()).toContain('80 / 95');
     expect(w.text()).toContain('區間含試撮資料');
     expect(w.text()).toContain('並非全市場逐筆資料');
+    expect(w.text()).toContain('不能用舊有效率推算');
     await w.get('[aria-label="涵蓋率區間"]').findAll('button')[0].trigger('click');
     expect(w.get('.interval-coverage').text()).toContain('94 / 95');w.unmount();
   });
