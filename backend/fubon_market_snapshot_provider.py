@@ -154,12 +154,13 @@ class FubonMarketSnapshotProvider:
             logging.getLogger(__name__).warning("Failed to archive Fubon snapshot: %s", e)
             return False
 
-    async def fetch_snapshot(self, market: str, *, refresh: bool = False) -> Optional[Dict[str, Any]]:
+    async def fetch_snapshot(self, market: str, *, refresh: bool = False, max_age_seconds: float | None = None) -> Optional[Dict[str, Any]]:
         normalized_market = _normalize_market(market)
         return await self._get_cached(
             ("snapshot", normalized_market),
             refresh=refresh,
             loader=lambda: self._load_snapshot(normalized_market),
+            max_age_seconds=max_age_seconds,
         )
 
     async def fetch_movers(
@@ -214,15 +215,19 @@ class FubonMarketSnapshotProvider:
         *,
         refresh: bool,
         loader: Callable[[], Awaitable[Optional[Dict[str, Any]]]],
+        max_age_seconds: float | None = None,
     ) -> Optional[Dict[str, Any]]:
+        # Sampling can request a fresher shared snapshot without forced refreshes
+        # defeating the per-market lock. UI/default callers retain their TTL.
+        ttl = self._ttl_seconds if max_age_seconds is None else min(self._ttl_seconds, max(1, max_age_seconds))
         cached = self._cache.get(key)
-        if not refresh and cached and (time.monotonic() - cached[0]) < self._ttl_seconds:
+        if not refresh and cached and (time.monotonic() - cached[0]) < ttl:
             return copy.deepcopy(cached[1])
 
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
             cached = self._cache.get(key)
-            if not refresh and cached and (time.monotonic() - cached[0]) < self._ttl_seconds:
+            if not refresh and cached and (time.monotonic() - cached[0]) < ttl:
                 return copy.deepcopy(cached[1])
 
             payload = await loader()

@@ -1030,9 +1030,11 @@ async def alert_evaluator_loop(
     poll_interval_seconds: int,
     startup_delay_seconds: float = 10.0,
     logger: logging.Logger | None = None,
+    fixed_cadence: bool = False,
 ) -> None:
     log = logger or logging.getLogger(__name__)
     await asyncio.sleep(max(0, startup_delay_seconds))
+    deadline = time.monotonic()
     while True:
         try:
             triggered = await evaluate_active_alerts()
@@ -1040,7 +1042,17 @@ async def alert_evaluator_loop(
                 log.info("Alert evaluator triggered %s alert(s)", triggered)
         except Exception as exc:
             log.warning("Alert evaluator loop failed: %s", exc)
-        await asyncio.sleep(poll_interval_seconds)
+        if fixed_cadence:
+            # Skip missed slots instead of racing to catch up or overlapping work.
+            # Work duration must not accumulate into the next market sample time.
+            interval = max(1, poll_interval_seconds)
+            deadline += interval
+            current = time.monotonic()
+            if deadline <= current:
+                deadline += (int((current - deadline) // interval) + 1) * interval
+            await asyncio.sleep(max(0, deadline - current))
+        else:
+            await asyncio.sleep(poll_interval_seconds)
 
 
 async def market_intelligence_sync_loop(
@@ -1360,7 +1372,7 @@ class BackgroundScheduler:
             ('opportunity-minutes', self._deps.collect_opportunity_minutes, 25),
         ):
             if callback is not None:
-                self._create_task(name, alert_evaluator_loop(self._job_callback(name,callback), poll_interval_seconds=60, startup_delay_seconds=delay, logger=self._log))
+                self._create_task(name, alert_evaluator_loop(self._job_callback(name,callback), poll_interval_seconds=60, startup_delay_seconds=delay, logger=self._log, fixed_cadence=name=='opportunity-market'))
         if self._deps.refresh_company_evidence is not None:
             self._create_task('company-evidence', alert_evaluator_loop(self._deps.refresh_company_evidence, poll_interval_seconds=1800, startup_delay_seconds=20, logger=self._log))
         if self._deps.repair_report_data is not None:

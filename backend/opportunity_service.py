@@ -41,11 +41,13 @@ class OpportunityService:
         return select_plans(plans, candidates, states + snapshot.get('items', []) + list((snapshot.get('plan_observations') or {}).values()), now, calendar.sessions_after, discovery=self._discovery)
 
     async def refresh_market(self, now=None):
+        explicit_now = now
         now = now or datetime.now(TZ)
         if not self._open(now) or self._market_lock.locked(): return 0
         async with self._market_lock:
             started = monotonic()
-            self._breadth = await self.collect_market_breadth(now)
+            self._breadth = await self.collect_market_breadth(explicit_now)
+            now = explicit_now or datetime.now(TZ)
             admit(self.log_dir, self._discovery, now)
             if self.flow_stream:
                 selected,_=self._select(now)
@@ -140,11 +142,23 @@ class OpportunityService:
     async def collect_market_breadth(self, now=None):
         # Each input has a bounded wait. One failed market must not discard the
         # other, and a prior successful result is never reused as fresh evidence.
+        requested_at = now or datetime.now(TZ)
+        started = monotonic()
+        receipts = {}
+        async def fetch_market(market):
+            try:
+                # Keep one scheduled request per market per minute. A 30s cache
+                # allowance avoids alternating duplicate minutes after a slow fetch.
+                from fubon_market_snapshot_provider import FubonMarketSnapshotProvider
+                options = {'max_age_seconds': 30} if isinstance(self.snapshot_provider, FubonMarketSnapshotProvider) else {}
+                return await asyncio.wait_for(self.snapshot_provider.fetch_snapshot(market, **options), 8)
+            finally:
+                receipts[market] = (now or datetime.now(TZ)).isoformat()
         results, errors = [None, None, None], []
         if self.snapshot_provider is not None:
             results = await asyncio.gather(
                 asyncio.wait_for(self.db.list_tw_equity_universe(active_only=True, include_etf=True, markets=['TSE', 'OTC']), 8),
-                *(asyncio.wait_for(self.snapshot_provider.fetch_snapshot(market), 8) for market in ('TSE', 'OTC')),
+                *(fetch_market(market) for market in ('TSE', 'OTC')),
                 return_exceptions=True,
             )
             for index, result in enumerate(results):
@@ -172,17 +186,22 @@ class OpportunityService:
                 errors.append({'component':'dated_eligibility','error_type':type(exc).__name__})
         if self.capital_flow is not None:
             await asyncio.to_thread(self.capital_flow.ingest,dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
-        result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), now or datetime.now(TZ))
+        result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), as_of)
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors
+        result['collection'] = {'requested_at': requested_at.isoformat(), 'received_at': receipts,
+                                'duration_seconds': round(monotonic()-started, 3)}
         if self.capital_flow is not None:
             from market_coverage import build_coverage, save_coverage
             coverage=build_coverage(self.capital_flow.latest,result,
                                     self.flow_stream.view(as_of) if self.flow_stream else {},as_of)
             await asyncio.to_thread(save_coverage,self.log_dir,coverage)
         from market_discovery import discover, save_discovery
-        as_of=now or datetime.now(TZ)
-        self._discovery = save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of,features=self._features(as_of)))
+        # Persist collection evidence first; observation analysis/file reads must
+        # not block the event loop (and all other runtime schedules).
+        def analyse():
+            return save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of,features=self._features(as_of)))
+        self._discovery = await asyncio.to_thread(analyse)
         return result
 
     async def evaluate(self, now=None):
