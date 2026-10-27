@@ -30,5 +30,8 @@ def decision_lines(context, *, degraded=False):
         lines.extend(feedback_lines(context))
     if context.get('source_completeness'):
         lines.extend(evidence_lines(context))
+    if context.get('afterhours_research_context'):
+        from .afterhours import context_lines
+        lines.extend(context_lines(context['afterhours_research_context']))
     lines += ["- 風險提醒：所有候選是觀察清單，歷史表現不保證未來收益；資料缺漏、跳空與流動性可能擴大損失。", ""]
     return lines

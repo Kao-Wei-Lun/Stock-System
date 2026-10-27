@@ -7,6 +7,7 @@ _DERIVATIVES = re.compile(r"期貨|期权|期權|選擇權|台指|臺指|小台|
 _SIMULATIONS = re.compile(r'模擬|模拟|\b(?:bots?|paper[ _-]?trad(?:e|ing))\b|共用股票資金|共用資金預算|成本後報酬|策略計畫驗證', re.I)
 _PRIVATE_RESEARCH_KEYS = {'plan_evaluations', 'strategy_performance', 'portfolio_budget', 'portfolio_risk',
                          'paper_trading', 'paper_trading_health', 'bot_states', 'simulation_results', 'research_assessment'}
+_PRIVATE_RESEARCH_KEYS.update({'execution_results','research_runs','net_pnl','gross_pnl','net_win_rate','profit_factor','equity_curve'})
 
 
 def public_report_context(value):

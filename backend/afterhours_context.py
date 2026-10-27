@@ -1,0 +1,121 @@
+"""Immutable report/UI context, with an allowlist excluding execution research."""
+import asyncio
+from collections import Counter
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+import sqlite3
+from stock_bar_time import TZ
+from stock_minute_dataset import aware,digest,encoded
+from afterhours_review import daily_review
+
+VERSION='afterhours_research_context_v1'
+KINDS=('stock','etf','etn','fund','reit')
+RISK='候選僅供觀察，不保證獲利；缺漏、成本、跳空與流動性會改變實際結果。成交額不是淨流入。'
+
+
+def pick(row,keys):return {k:row[k] for k in keys if k in row}
+
+
+def public_plan(p,cutoff):
+    if p.get('instrument_type')!='stock' or not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?',p.get('ticker','')):return None
+    if not p.get('available_at') or aware(p['available_at'])>aware(cutoff):return None
+    return {**pick(p,('plan_id','revision','ticker','instrument_type','strategy_id','target_session','report_date','created_at','available_at','evidence_status','evidence_reasons')),
+            'conditions':pick(p.get('conditions',{}),('status','reference_price','invalidation_price','max_entry_price','opening_range_required','reasons')),
+            'state':pick(p.get('latest_event',{}),('lifecycle_status','signal_status','quality','reason_code','observed_at','bar_end'))}
+
+
+def build_context(day,cutoff,reviews,plans,quality,source_quality,validation):
+    types={}
+    for kind in KINDS:
+        review=reviews.get(kind,{})
+        types[kind]={'status':review.get('status','unavailable'),'data_revision':review.get('data_revision'),
+                     'session_summary':pick(review.get('session_summary',{}),('status','coverage_pct','observed_minutes','expected_minutes','sectors')),
+                     'comparison':review.get('comparison',[]),'events':[pick(e,('event_id','ticker','confirmed_at','available_at','price','observed_hot_minutes','followup_status')) for e in review.get('events',[])]}
+    visible=[v for p in plans if (v:=public_plan(p,cutoff))]
+    # Numbers from the original price validation are observations, never trade P&L.
+    signals=[]
+    for r in validation:
+        if not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?',r.get('ticker','')):continue
+        clean=pick(r,('ticker','signal_date','signal_status','return_1d','return_3d','return_5d','return_10d'))
+        if clean.get('signal_date','9999')>day:continue
+        clean['basis']='observed_price_change';clean['horizons']={str(h):'mature' if clean.get(f'return_{h}d') is not None else 'pending_or_missing' for h in (1,3,5,10)}
+        signals.append(clean)
+    result={'schema_version':VERSION,'report_date':day,'cutoff':aware(cutoff).isoformat(),'basis':'as_observed',
+            'quality_summary':quality,'source_times':[pick(s,('name','target_date','valid','expected','status','reason','cutoff')) for s in source_quality if s.get('name') in ('日K','籌碼','新聞／事件','官方營收／公告','現貨／宏觀')],
+            'market_sector_review':types,'watch_plans':[p for p in visible if p['report_date']==day],
+            'prior_plan_feedback':[p for p in visible if p['report_date']<day],'signal_validation':signals,'risk_notice':RISK}
+    facts=[]
+    def fact(text,refs):facts.append({'evidence_id':digest([text,refs])[:24],'text':text,'references':refs})
+    fact(f"資料截止 {result['cutoff']}；日報可產生不等於分鐘研究完整。",['quality_summary'])
+    counts=quality.get('counts',{})
+    fact(f"分鐘母體 {quality.get('universe_count','未知')} 檔；完整 {counts.get('complete','未知')} 檔；未知 {counts.get('unknown','未知')} 檔。",['quality_summary'])
+    labels={'stock':'股票','etf':'ETF','etn':'ETN','fund':'基金','reit':'REIT'}
+    for kind,value in types.items():
+        summary=value['session_summary']
+        if value['status']=='available':
+            fact(f"{labels[kind]}：有連續採樣 {summary.get('observed_minutes','未知')} 分鐘，不能推定全時段完整。",[value['data_revision']])
+        else:fact(f"{labels[kind]}：缺少可用封存，無法判定當日活躍機會。",[value.get('data_revision')])
+    for p in result['watch_plans'][:5]:
+        c=p['conditions'];fact(f"{p['ticker']} 第 {p['revision']} 版，目標 {p['target_session']}；確認價 {c.get('reference_price') or '等待完整開盤區間'}，失效價 {c.get('invalidation_price') or '等待完整開盤區間'}，不追價上限 {c.get('max_entry_price') or '開盤高點加半個ATR'}；證據 {p['evidence_status']}。",[p['plan_id'],p['revision']])
+    fact(RISK,['risk_notice']);result['facts']=facts
+    result['data_revision']=digest(result)
+    return result
+
+
+class ContextStore:
+    def __init__(self,path):self.path=Path(path)
+    def connect(self,write=False):
+        if not write and not self.path.exists():return None
+        if write:self.path.parent.mkdir(parents=True,exist_ok=True)
+        c=sqlite3.connect(str(self.path) if write else self.path.resolve().as_uri()+'?mode=ro',uri=not write,timeout=5)
+        if write:
+            c.execute('PRAGMA journal_mode=WAL');c.execute('CREATE TABLE IF NOT EXISTS contexts(revision TEXT PRIMARY KEY,day TEXT,cutoff TEXT,created_at TEXT,payload TEXT)')
+            c.execute('CREATE INDEX IF NOT EXISTS context_days ON contexts(day,cutoff)')
+        return c
+    def save(self,value):
+        c=self.connect(True)
+        try:c.execute('INSERT OR IGNORE INTO contexts VALUES (?,?,?,?,?)',(value['data_revision'],value['report_date'],value['cutoff'],datetime.now(TZ).isoformat(),encoded(value)));c.commit()
+        finally:c.close()
+        return value
+    def get(self,day,revision=None):
+        c=self.connect()
+        if c is None:return None
+        try:
+            row=c.execute('SELECT payload FROM contexts WHERE day=?'+(' AND revision=?' if revision else '')+' ORDER BY cutoff DESC,rowid DESC LIMIT 1',(day,revision) if revision else (day,)).fetchone()
+            return json.loads(row[0]) if row else None
+        finally:c.close()
+
+
+class AfterhoursContextService:
+    def __init__(self,db,plans,folder):
+        self.db,self.plans,self.folder=db,plans,Path(folder)
+        self.store=ContextStore(self.folder/'afterhours_contexts'/'contexts.sqlite3')
+    async def create(self,day,cutoff,source_quality=(),validation=()):
+        at=aware(cutoff)
+        if str(at.date())!=day or at>datetime.now(TZ):raise ValueError('invalid_context_cutoff')
+        universes=await self.db.list_minute_manifests('minute_universe_manifests',day,limit=1)
+        quality=await self.db.minute_quality_summary(day)
+        quality=[q for q in quality if q.get('checked_at') and aware(q['checked_at'])<=at]
+        members=universes[0]['members'] if universes and aware(universes[0]['available_at'])<=at else []
+        by_ticker={q['ticker']:q for q in quality};counts=Counter(by_ticker.get(m['ticker'],{}).get('status','unknown') for m in members)
+        q={'universe_count':len(members) if members else None,'counts':dict(counts),'status':'available' if members else 'universe_unavailable',
+           'notice':'日報就緒與分鐘完整分開；09:00–13:25，排除收盤集合競價。'}
+        def load():
+            reviews={kind:daily_review(self.folder,day,at,instrument_type=kind) for kind in KINDS}
+            # Read immutable revisions/events as of cutoff, never today's overlay.
+            plans=[]
+            for current in self.plans.store.list(limit=200):
+                history=self.plans.store.history(current['plan_id'])
+                eligible=[p for p in history['revisions'] if aware(p['created_at'])<=at]
+                if not eligible:continue
+                for p in eligible:
+                    events=[e for e in history['events'] if e.get('revision')==p['revision'] and aware(e.get('observed_at') or e.get('available_at'))<=at]
+                    freeze=next((e for e in events if e['lifecycle_status']=='frozen'),None)
+                    if freeze:p={**p,'available_at':freeze['available_at']}
+                    if events:p={**p,'latest_event':events[-1]}
+                    plans.append(p)
+            value=build_context(day,at,reviews,plans,q,source_quality,validation)
+            return self.store.save(value)
+        return await asyncio.to_thread(load)

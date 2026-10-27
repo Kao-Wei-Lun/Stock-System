@@ -5,11 +5,13 @@
   <template v-if="tab==='events'"><p>有效連續觀測 {{ data.session_summary?.observed_minutes ?? '未知' }} 分鐘；缺採樣不能視為熱度消失。</p><p v-if="!data.events?.length">尚無此商品分類與資料基礎的持續異常事件紀錄。</p><button class="event" v-for="e in data.events || []" :key="e.event_id" @click="$emit('select-ticker',{ticker:e.ticker,name:e.name})"><strong>{{ e.ticker }} {{ e.name }}</strong><span>首次 {{ fmt(e.first_seen_at) }} · 確認 {{ fmt(e.confirmed_at) }}</span><span>確認後持續 {{ e.observed_hot_minutes?.toFixed(1) }} 分鐘 · {{ e.followup_status==='followup_unknown' ? '後續資料不足' : '有後續觀測' }}</span></button></template>
   <template v-if="tab==='sectors'"><p>時間加權成交占比，不是全天成交金額占比或資金淨流入。</p><p v-if="!data.session_summary?.sectors?.length">尚無足夠連續族群證據。</p><div v-for="r in data.session_summary?.sectors || []" :key="r.sector" class="sector"><strong>{{ r.sector }}</strong><span>{{ r.weighted_share_pct?.toFixed(1) }}%</span><span>有效 {{ r.observed_minutes }} 分鐘</span><span>最大單股集中 {{ r.maximum_top1_pct == null ? '未知' : r.maximum_top1_pct.toFixed(1)+'%' }}</span></div></template>
   <template v-if="tab==='compare'"><p>比較日期：{{ data.sample_dates?.join('、') || '尚無資料' }}；同一時段比較，缺日保留未知。</p><div v-for="r in (data.comparison || []).slice(0,50)" :key="r.ticker" class="sector"><strong>{{ r.ticker }}</strong><span>{{ r.labels?.join('、') || '尚無特定變化' }}</span><span v-for="s in r.samples" :key="s.date">{{ s.date.slice(5) }}：{{ s.quality==='available' ? s.ratio.toFixed(2)+'倍' : '未知' }}</span></div><p v-if="!data.comparison?.length">此時間沒有可比較的標的。</p></template>
+  <AfterhoursReportEvidence :day="clock.day" />
 </section></template>
 <script setup>
 import {ref,watch,onUnmounted} from 'vue';
 import {heatmapReview as clock} from '../composables/useHeatmapReview';
 import {secureFetch} from '../utils/lanAccess';
+import AfterhoursReportEvidence from './AfterhoursReportEvidence.vue';
 const props=defineProps({mode:{type:String,default:'stocks'}});defineEmits(['select-ticker']);
 const days=ref(5),kind=ref('etf'),tab=ref('events'),data=ref({}),loading=ref(false),error=ref('');
 const tabs=[{id:'events',label:'全天事件'},{id:'sectors',label:'族群集中'},{id:'compare',label:'多日比較'}];let controller,serial=0;

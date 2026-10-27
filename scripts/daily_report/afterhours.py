@@ -1,0 +1,38 @@
+"""Render evidence facts without allowing model-authored prices or conditions."""
+import json
+import re
+
+
+def context_lines(context):
+    if context.get('schema_version')!='afterhours_research_context_v1':return ['### 盤後研究資料','- 研究證據尚未建立，保留既有日報資料判斷。','']
+    lines=['### 盤後研究資料與次日條件','',f"- 證據版本：`{context['data_revision']}`。"]
+    lines += [f"- {f['text']}（證據 `{f['evidence_id']}`）" for f in context.get('facts',[])]
+    for label,key in [('前次計畫狀態','prior_plan_feedback'),('次日計畫附表','watch_plans')]:
+        values=context.get(key,[])
+        if not values:continue
+        lines+=['',f'#### {label}','', '| 股票 | 版本 | 目標日 | 狀態 | 資料 |','|---|---:|---|---|---|']
+        states={'frozen':'已凍結','watching':'待觀察','triggered':'已確認條件','cancelled':'已失效／取消','expired':'已到期'}
+        for p in values[:200]:
+            state=p.get('state',{});lines.append(f"| {p['ticker']} | {p['revision']} | {p['target_session']} | {states.get(state.get('lifecycle_status'),'草稿')} | {'可核對' if p['evidence_status']=='verified' else '資料不足'} |")
+    signals=context.get('signal_validation',[])
+    if signals:
+        lines+=['','#### 1／3／5／10 日價格觀察','', '| 標的 | 訊號日 | 1日 | 3日 | 5日 | 10日 |','|---|---|---:|---:|---:|---:|']
+        for row in signals[:200]:
+            values=[f"{row[f'return_{h}d']:.2f}%" if row.get(f'return_{h}d') is not None else '未成熟／缺資料' for h in (1,3,5,10)]
+            lines.append('| '+' | '.join([row['ticker'],row.get('signal_date','未提供'),*values])+' |')
+        lines+=['','- 價格觀察不是可成交收益，未成熟樣本不列為失敗。']
+    return lines+['']
+
+
+def validated_memo(text,context):
+    """AI may select fact IDs; unsupported free text falls back as a whole."""
+    facts={r['evidence_id']:r['text'] for r in context.get('facts',[])}
+    stripped=re.sub(r'<!--.*?-->','',text or '',flags=re.S).strip()
+    if stripped.startswith('```'):
+        stripped=re.sub(r'^```(?:json)?\s*|\s*```$','',stripped).strip()
+    try:
+        payload=json.loads(stripped);ids=payload['evidence_ids']
+        if set(payload)!={'evidence_ids'} or not isinstance(ids,list) or not ids or len(ids)>20 or any(not isinstance(k,str) or k not in facts for k in ids):raise ValueError('invalid_evidence')
+        return '\n'.join(f'- {facts[key]}（證據 `{key}`）' for key in dict.fromkeys(ids))
+    except (ValueError,TypeError,KeyError):
+        return '- AI 文字未通過證據引用檢查，以下採用固定事實摘要。\n'+'\n'.join(f'- {value}（證據 `{key}`）' for key,value in facts.items())

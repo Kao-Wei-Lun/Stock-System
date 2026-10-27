@@ -22,6 +22,33 @@ LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost"}
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 
+class AfterhoursContextPayload(BaseModel):
+    report_date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    cutoff: datetime
+    source_quality: list[dict] = Field(default_factory=list,max_length=30)
+    signal_validation: list[dict] = Field(default_factory=list,max_length=1000)
+
+
+@router.post('/afterhours-contexts',status_code=201)
+async def create_afterhours_context(payload:AfterhoursContextPayload):
+    from providers import afterhours_context_service
+    try:
+        return await afterhours_context_service.create(payload.report_date,payload.cutoff,payload.source_quality,payload.signal_validation)
+    except (ValueError,TypeError,KeyError) as exc:raise HTTPException(422,'invalid_afterhours_evidence') from exc
+
+
+@router.get('/afterhours-context')
+async def get_afterhours_context(report_date:str,revision:str|None=None):
+    from datetime import date
+    import asyncio
+    from providers import afterhours_context_service
+    try:date.fromisoformat(report_date)
+    except ValueError as exc:raise HTTPException(422,'invalid_date') from exc
+    result=await asyncio.to_thread(afterhours_context_service.store.get,report_date,revision)
+    if not result:raise HTTPException(404,'context_not_generated')
+    return result
+
+
 class DailyTwReportEmailPayload(BaseModel):
     report_date: str = Field(..., min_length=10, max_length=10)
     to: list[str] = Field(..., min_length=1)

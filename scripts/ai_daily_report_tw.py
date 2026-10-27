@@ -2463,6 +2463,9 @@ def _call_openai_for_codex_analysis(context: dict) -> tuple[str | None, str | No
         "請根據以下程式篩選後的候選標的與近一個月資料，寫出可放進每日報告的 Codex/AI 盤後決策 Memo。\n\n"
         + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     )
+    if (context.get('afterhours_research_context') or {}).get('schema_version')=='afterhours_research_context_v1':
+        instructions='只能從提供的facts選出最需要閱讀的evidence_id，最多20筆。只輸出JSON物件 {"evidence_ids":["既有編號"]}，不得增加欄位、文字、數字或改寫事實。'
+        user_text=json.dumps(context['afterhours_research_context']['facts'],ensure_ascii=False)
     payload = {
         "model": model,
         "instructions": instructions,
@@ -2490,6 +2493,18 @@ def _call_openai_for_codex_analysis(context: dict) -> tuple[str | None, str | No
 def _codex_analysis_section(context: dict) -> list[str]:
     report_date = str(context.get("report_date") or _now_tw().strftime("%Y-%m-%d"))
     automation_text, automation_path = _read_codex_automation_analysis(report_date)
+    afterhours=context.get('afterhours_research_context') or {}
+    if afterhours.get('schema_version')=='afterhours_research_context_v1':
+        try:
+            from daily_report.afterhours import validated_memo
+        except ImportError:
+            from scripts.daily_report.afterhours import validated_memo
+        # Only evidence IDs are accepted for the new section. Fixed candidate
+        # tables remain authoritative, never model-authored prices.
+        text=automation_text
+        if not text and _env_flag_auto('DAILY_REPORT_AI_ANALYSIS_ENABLED',default='auto')!='false' and os.environ.get('OPENAI_API_KEY'):
+            text,_error=_call_openai_for_codex_analysis(context)
+        return ['## 1A) Codex/AI 綜合分析',validated_memo(text or '',afterhours),'']
     if automation_text and not automation_text.startswith("Codex analysis file read failed:"):
         sanitized_text, _removed = _sanitize_codex_analysis_text(automation_text)
         return [
@@ -4170,6 +4185,15 @@ def _build_report(*, base_url: str, report_date: str) -> str:
             _report_log_dir(), report_date, lambda ticker: _fetch_recent_daily_rows(base_url, ticker, period="6mo"))
         codex_context["decision_feedback"] = build_feedback(_report_log_dir(), codex_context)
         codex_context = report_evidence.attach(codex_context)
+        if os.environ.get('AFTERHOURS_REPORT_ENABLED','true').lower() not in ('false','0','no'):
+            try:
+                codex_context['afterhours_research_context'] = _http_json(
+                    f'{base_url}/api/reports/afterhours-contexts',method='POST',timeout=15,
+                    json_body={'report_date':report_date,'cutoff':cutoff,
+                               'source_quality':codex_context.get('source_completeness',[]),
+                               'signal_validation':list(latest_backtests_by_ticker.values())[:1000]})
+            except Exception as exc:
+                codex_context['afterhours_research_context']={'status':'unavailable','reason_code':type(exc).__name__}
         codex_context = public_report_context(codex_context)
         plans_by_ticker = {p["ticker"]: p for p in codex_context["observation_plans"]}
         for signal in daily_signals:
