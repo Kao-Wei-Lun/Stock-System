@@ -19,8 +19,29 @@
 | AR5 日報證據context | 79ea0bf |
 | MD5/AR6 整合補強 | f2aed29 |
 | 來源、分類、查詢與版本修正 | b6129d1 |
+| 正式日稽核與日報訊號狀態 | b0d2bd3 |
+| 真實DB日期型別封存修正 | 52375f8 |
+| 大母體JSON排序修正 | 0349041 |
 
-每階段測試結果見實作紀錄。最後完整回歸1257項後端通過、350項前端通過/1既有skip、build通過、Playwright三種寬度3項通過；另新增正式日唯讀稽核CLI與測試，結果見後續驗收。
+每階段測試結果見實作紀錄。最終完整回歸 **1260項後端通過 / 36.54s**、350項前端通過/1既有skip、build通過、Playwright三種寬度3項通過。正式DB大母體查詢曾失敗，已先在獨立MySQL重現尺度並驗證修正，再提交部署。
+
+## 17:07 正式發布結果
+
+- 已由原supervisor受控重啟至 `0349041` 的程式；行情暖機開始17:04:43、完成17:04:53，`/api/ready` ready=true/degraded=false，5組既有連線就緒。25/25排程正常，task與business失敗數皆0。
+- `minute_collection=true`，當日凍結母體2975筆；支持商品2341檔已排入，包含TSE/OTC普通股1955、ETF360、ETN20、REIT6，沒有基金成員。其他／指數不在此股票分鐘收集範圍，整體介面仍保留原母體可查。
+- 截至17:07:23：2220 queued、118 retry_wait、2 succeeded、1 blocked。blocked樣本為未驗證ETN契約；重試樣本是實際稀疏行情的未解缺口，不代表下載連線失敗。佇列繼續在原速執行，正式日品質目前 **partial**。
+- 已透過正式API核對1802.TW 09:00–13:25共265根有效分鐘棒，品質100%。這只證明該標的該日指定區間，不能代表全母體或盤中當時可取得。
+- 股務來源在17:00:17成功保存當期範圍的635筆除權息、30筆資本變動。來源證據只於實際取得後可見，不倒填先前計畫。
+- ETN 020000及REIT 01001T各做一次有限1m/5m比對，因無足夠連續樣本未通過，保留unknown而未推定契約。這兩類的分鐘研究仍受此限制；股票/ETF四個市場類別已核實。總認證請求14次，無升速或壓測。
+- 限速狀態：factor=1、aggregate_limit_observed=true、quota_independence=not_supported_by_test、storage_error=false，沒有清除已知限流證據。
+
+### 備份與效能
+
+- MySQL `critical` 備份在服務停止期間建立並完成隔離還原；schema版本20261027_0002、精確列數、日期範圍、資產checksum全通過，還原59.899s並清理該次隔離DB。備份含敏感正式資料，僅存本機忽略的log目錄，未入Git。
+- 收集啟動後另對實際研究資料執行線上備份與獨立目錄還原，143個索引／冷封存／來源證據檔通過完整性檢查。原庫未被還原或覆寫。
+- HTTP 10次抽樣（暖p95採其餘9次最大值）：日期清單28.47ms、時間軸24.83ms、6.47MB歷史點110.43ms（cold153.92ms）、全日摘要668.09ms（cold5268.15ms）、已有正式母體的品質頁46.15ms（cold25.38ms）、265棒53.93ms（cold95.44ms）。全日摘要首次讀取仍約5.3秒，前端需等待；不把空資料端點當效能驗收。
+- context以既有歷史封存、2975筆合成母體及隔離輸出10次：cold678.67ms、warm max84.71ms；當時已知模式的舊檔不可用且無計畫，**此數字不代表成熟大量計畫的最壞效能**。完整計畫／成熟度流程另由fixture整合測試核對。
+- 原始結果：`log/minute-data-acceptance-2026-10-27/`、`log/afterhours-research-acceptance-2026-10-27/`。主要檔案為 `production-audit.json`、`deployed-runtime.json`、`mysql-offline-drill.json`、`research-active-drill.json`、`minute-http-performance.json`、`http-performance.json`、`backend-release-tests.txt`。
 
 ## 操作方式
 
