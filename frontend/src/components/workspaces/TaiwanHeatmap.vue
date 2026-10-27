@@ -1,5 +1,6 @@
 <template>
   <section ref="heatmapRoot" class="tw-heatmap-container" :data-layout-version="chartEpoch" :aria-label="mode==='stocks' ? '台股成交熱度' : 'ETF 與其他商品成交熱度'">
+    <HeatmapReviewControls />
     <div class="mode-switch" role="group" aria-label="顯示模式">
       <button v-for="option in modes" :key="option.id" :aria-pressed="displayMode===option.id" :class="{selected:displayMode===option.id}" @click="displayMode=option.id">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="option.icon" /></svg>
@@ -71,6 +72,8 @@ import { TooltipComponent } from "echarts/components";
 import VChart, { THEME_KEY } from "vue-echarts";
 import { secureFetch } from "../../utils/lanAccess";
 import { activityView, exclusionText, freshAt, pressureView } from '../../utils/flowPresentation';
+import HeatmapReviewControls from '../HeatmapReviewControls.vue';
+import {heatmapReview as review} from '../../composables/useHeatmapReview';
 
 use([CanvasRenderer, TreemapChart, TooltipComponent]);
 
@@ -105,7 +108,7 @@ const modes=[
 const periods=computed(()=>[
   {value:'1',label:'1 分鐘'},{value:'5',label:'5 分鐘'},
   ...(displayMode.value==='pressure'?[]:[{value:'15',label:'15 分鐘'}]),
-  ...(displayMode.value==='size'?[{value:'day',label:'當日'}]:[]),
+  ...(displayMode.value==='size' && review.mode==='live'?[{value:'day',label:'當日'}]:[]),
 ]);
 const sourceAsOf = ref(null), sourceStale = ref(false), clock = ref(Date.now());
 const sectorData=ref([]), stream=ref({}), streamError=ref('');
@@ -381,7 +384,7 @@ const chartOption = computed(() => {
 async function fetchHeatmapData() {
   controller?.abort(); controller = new AbortController();
   const requestController=controller, signal=requestController.signal;
-  const requestWindow=windowMinutes.value, context=`${props.mode}:${requestWindow}`;
+  const requestWindow=windowMinutes.value, context=`${props.mode}:${requestWindow}:${review.mode}:${review.day}:${review.cutoff}:${review.basis}`;
   // A failed interval switch must never relabel the previous interval's data.
   if(loadedContext.value!==context){
     marketData.value=[];sectorData.value=[];sourceAsOf.value=null;
@@ -394,13 +397,16 @@ async function fetchHeatmapData() {
 
     let data = [];
     if(requestWindow !== 'day') {
-      const response=await secureFetch('/api/capital-flow',{signal});
+      if(review.mode==='review' && !review.cutoff){loading.value=false;return;}
+      const query=review.mode==='review'?'?'+new URLSearchParams({mode:'review',report_date:review.day,cutoff:review.cutoff,basis:review.basis}):'';
+      const response=await secureFetch('/api/capital-flow'+query,{signal});
       if(!response.ok) throw Error('flow unavailable');
       const result=await response.json(),part=result.windows?.[requestWindow];
       if(!Array.isArray(part?.items)) throw Error('區間樣本尚未齊全');
       data=part.items.map(row=>({...row,trade_value:row.amount,change_pct:row.price_change_pct}));
       if(signal.aborted)return;
-      sourceAsOf.value=result.as_of;sourceStale.value=!!result.stale;clock.value=Date.now();
+      sourceAsOf.value=result.as_of;sourceStale.value=review.mode==='review' ? !result.review_valid : !!result.stale;
+      clock.value=review.mode==='review' ? Date.parse(review.cutoff) : Date.now();
       sourceStatus.value=part.status || '';
       sectorData.value=part.sectors || [];
       cutoff.value=formatSourceTime(result.as_of);
@@ -468,6 +474,7 @@ function handleChartClick(params) {
 }
 
 async function loadStream() {
+  if(review.mode==='review'){stream.value={};streamError.value='歷史側別資料未提供，不能以即時串流替代。';return;}
   if(streamController || document.hidden || displayMode.value!=='pressure')return;
   const c=new AbortController();streamController=c;const timeout=setTimeout(()=>c.abort(),8000);
   try {
@@ -490,8 +497,8 @@ onMounted(() => {
     });resizeObserver.observe(heatmapRoot.value);
   }
   fetchHeatmapData();
-  refreshTimer=setInterval(()=>{clock.value=Date.now();if(!document.hidden && !loading.value)fetchHeatmapData();},60000);
-  streamTimer=setInterval(()=>{clock.value=Date.now();loadStream();},3000);
+  refreshTimer=setInterval(()=>{if(review.mode==='live'){clock.value=Date.now();if(!document.hidden && !loading.value)fetchHeatmapData();}},60000);
+  streamTimer=setInterval(()=>{if(review.mode==='live'){clock.value=Date.now();loadStream();}},3000);
 });
 watch(displayMode,()=>{
   activeSector.value=null;expandedRanking.value=false;
@@ -499,6 +506,7 @@ watch(displayMode,()=>{
   loadStream();
 });
 watch([()=>props.mode,windowMinutes],fetchHeatmapData);
+watch([()=>review.mode,()=>review.day,()=>review.cutoff,()=>review.basis],()=>{streamController?.abort();stream.value={};if(review.mode==='review' && windowMinutes.value==='day')windowMinutes.value='5';fetchHeatmapData();});
 onUnmounted(()=>{clearInterval(refreshTimer);clearInterval(streamTimer);clearTimeout(resizeTimer);resizeObserver?.disconnect();controller?.abort();streamController?.abort();});
 </script>
 

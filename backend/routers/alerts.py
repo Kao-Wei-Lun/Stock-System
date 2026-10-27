@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 from datetime import date
 from datetime import datetime
 import asyncio
+from typing import Literal
 from portfolio_budget import StockRiskProfile, TZ, read_profile, save_profile, allocate_stock_budget
 from providers import opportunity_service, capital_flow_service, stock_flow_stream
 
@@ -24,12 +25,31 @@ async def get_market_coverage():
 
 
 @router.get('/capital-flow')
-async def get_capital_flow(report_date: date | None = None, cutoff: datetime | None = None):
+async def get_capital_flow(report_date: date | None = None, cutoff: datetime | None = None,
+                           mode:Literal['live','review']='live', basis:Literal['as_observed','research_reconstructed']='as_observed'):
     if cutoff and cutoff.tzinfo is None:
         raise HTTPException(400,'截止時間必須帶時區')
     if cutoff and report_date and cutoff.astimezone(TZ).date()!=report_date:
         raise HTTPException(400,'截止時間與報告日期不符')
+    if mode=='review':
+        if not report_date or not cutoff:raise HTTPException(422,'盤後研究需指定日期與時間')
+        from flow_review import FlowReview
+        try:return await asyncio.to_thread(FlowReview(capital_flow_service.folder).snapshot,str(report_date),cutoff,basis)
+        except ValueError as exc:raise HTTPException(422,str(exc)) from exc
     return await asyncio.to_thread(capital_flow_service.snapshot,str(report_date) if report_date else None,cutoff)
+
+
+@router.get('/capital-flow/calendar')
+async def flow_calendar(start:date,end:date):
+    from flow_review import FlowReview
+    try:return await asyncio.to_thread(FlowReview(capital_flow_service.folder).calendar,start,end)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+
+
+@router.get('/capital-flow/timeline')
+async def flow_timeline(report_date:date,basis:Literal['as_observed','research_reconstructed']='as_observed'):
+    from flow_review import FlowReview
+    return await asyncio.to_thread(FlowReview(capital_flow_service.folder).timeline,str(report_date),basis)
 
 
 @router.get('/capital-flow/daily')

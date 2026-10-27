@@ -181,7 +181,8 @@ class CapitalFlowService:
                 'status':'available' if windows['1']['status']=='available' else 'partial', 'windows':windows,'source_errors':errors,'notice':NOTICE}
         self._baselines(result)
         self.latest=result
-        save_json(self.folder/'capital_flow'/day/f'{now:%H%M}.json',result)
+        from flow_review import archive_frame
+        archive_frame(self.folder,day,f'{now:%H%M}.json',result)
         save_json(self.folder/'capital_flow'/'latest.json',result)
         # Compact dated summaries keep report reads bounded; full constituent
         # observations remain separate evidence, never replaced by a narrative.
@@ -205,7 +206,7 @@ class CapitalFlowService:
         review['tracked_prices']={t:{'price':r['price'],'source_at':frames[-1]['event_time']}
             for frames in healthy.values() for t,r in frames[-1]['rows'].items()
             if t in self._tracked and r['instrument_type']=='stock' and not r.get('is_trial') and finite(r.get('price'),.000001)}
-        save_json(self.folder/'flow_daily'/day/f'{now:%H%M}.json',review)
+        archive_frame(self.folder,day,f'{now:%H%M}.json',review,category='flow_daily')
         return result
 
     def daily_review(self, day, cutoff):

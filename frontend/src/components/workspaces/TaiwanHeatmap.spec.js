@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import TaiwanHeatmap from "./TaiwanHeatmap.vue";
+import {heatmapReview} from '../../composables/useHeatmapReview';
 
 vi.mock("vue-echarts", () => ({
   THEME_KEY: Symbol("THEME_KEY"),
@@ -32,6 +33,7 @@ function jsonResponse(payload, status = 200) {
 describe("TaiwanHeatmap", () => {
   beforeEach(() => {
     globalThis.fetch = vi.fn();
+    Object.assign(heatmapReview,{mode:'live',day:'',cutoff:'',basis:'as_observed',initialized:false});
   });
 
   afterEach(() => {
@@ -144,5 +146,15 @@ describe("TaiwanHeatmap", () => {
     expect(wrapper.get('[aria-label="成交額區間"] [aria-pressed="true"]').text()).toBe('5 分鐘');
     expect(wrapper.get('[aria-label="成交額區間"]').text()).not.toContain('15 分鐘');
     wrapper.unmount();
+  });
+  it('uses historical cutoff freshness and never requests live side data during review',async()=>{
+    const stamp='2026-10-20T09:21:00+08:00';
+    globalThis.fetch.mockImplementation(url=>jsonResponse(String(url).includes('/calendar') ? {default:{date:'2026-10-20',mode:'review'}} : String(url).includes('/timeline') ? {items:[{cutoff:stamp}]} : {as_of:'2026-10-20T09:20:00+08:00',stale:true,review_valid:true,windows:{'5':{status:'available',items:rows}}}));
+    const w=mount(TaiwanHeatmap);await flushPromises();await flushPromises();
+    expect(w.get('.activity-ranking').text()).toContain('異常股');
+    expect(globalThis.fetch.mock.calls.some(([url])=>String(url).includes('mode=review'))).toBe(true);
+    await selectMode(w,'買賣力道');await flushPromises();
+    expect(globalThis.fetch.mock.calls.some(([url])=>String(url).includes('/stream'))).toBe(false);
+    w.unmount();
   });
 });

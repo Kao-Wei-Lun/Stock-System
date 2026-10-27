@@ -11,7 +11,8 @@
 | MD4 | 品質API與健康面板完成基本測試；完整生產驗收待MD5 | backend 15 passed；frontend 344 passed/1 skipped；build通過 |
 | MD5 | 待正式驗收 | 尚未驗收 |
 | AR0 | clock/registry與原版基線已凍結 | 7 passed |
-| AR1–AR6 | 待實作 | 尚未驗收 |
+| AR1 | 盤後模式/時間軸與來源clock完成基本測試 | backend 15 passed；熱力圖8 passed；build通過 |
+| AR2–AR6 | 待實作 | 尚未驗收 |
 
 ## MD0
 
@@ -65,3 +66,11 @@
 - clock明確區分最近完成交易日、當時已知、事後重建；legacy或晚於cutoff取得不能進as_observed。
 - 新策略前瞻起點仍為pending_deployment；既有flow 2026-11-16留出日未改。
 - 新clock/registry及原opportunity研究共7 passed。
+
+## AR1
+
+- 增加歷史交易日、時間軸及review API；歷史視圖用選定clock判斷180秒有效性，不關閉即時保護。
+- 新封存先耐久寫入再發布available_at，原分鐘封存不覆寫；舊檔只在事後重建模式呈現。
+- 兩個熱力圖共享模式/日期/時間；盤後不呼叫即時力道或當日snapshot冒充歷史，缺資料有明確說明。
+- 後端15項、熱力圖8項測試及正式建置通過；測試包含歷史熱度不因牆上時間過期、review不請求即時串流。
+- 全日/多日摘要、計畫抽屜與圖形視覺驗收仍屬後續階段，不把本階段當完整AR交付。
