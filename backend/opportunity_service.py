@@ -147,10 +147,11 @@ class OpportunityService:
         receipts = {}
         async def fetch_market(market):
             try:
-                # Keep one scheduled request per market per minute. A 30s cache
-                # allowance avoids alternating duplicate minutes after a slow fetch.
+                # Keep one scheduled request per market per minute. A 10s cache
+                # allowance leaves room for the bounded 8s fetch within the 95s
+                # continuity limit, even if the prior sample reused a UI fetch.
                 from fubon_market_snapshot_provider import FubonMarketSnapshotProvider
-                options = {'max_age_seconds': 30} if isinstance(self.snapshot_provider, FubonMarketSnapshotProvider) else {}
+                options = {'max_age_seconds': 10} if isinstance(self.snapshot_provider, FubonMarketSnapshotProvider) else {}
                 return await asyncio.wait_for(self.snapshot_provider.fetch_snapshot(market, **options), 8)
             finally:
                 receipts[market] = (now or datetime.now(TZ)).isoformat()
