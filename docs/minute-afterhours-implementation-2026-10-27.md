@@ -121,3 +121,14 @@
 - `scripts/audit_minute_isolated_db.py` 實際獨立MySQL驗證schema重跑、transaction rollback、耐久時間不覆寫、gzip還原hash、併行配額與安全resume。265根匿名fixture raw236587 bytes、gzip28032 bytes，棒查詢25次p95=12.32ms。此數字不是全母體容量或完整API效能結論。
 - Playwright三種寬度390／1024／1440，歷史日→採樣缺口→事件→草稿→凍結3 passed（5.7s）；使用獨立fixture服務與合成API，不接正式券商／SMTP。
 - 正式遷移、受控重啟、來源認證、容量設定、完整自然交易日及策略樣本成熟仍待後續發布驗收。
+
+## 發布前最後整合：來源證據、分類與查詢
+
+- 修正 `days=3/5` HTTP query 422，加入實際 GET 參數測試。大型歷史 frame 最多快取5份，以檔案 identity/mtime/size 更新；時間與知識截止每次重新檢查，JSON 編碼移到 thread。當時已知模式使用已發布時間軸索引，未完成索引的孤立檔案不冒充已發布。
+- 商品分類優先採正式 securityType；名稱含「基金」的普通股與 REIT 題材 ETF 不再誤分類。新分類版本另記錄，跨分類版本的多日推論保留未知，舊封存不改寫。
+- 原共用限速 pool 加入白名單的除權息、資本變動、單日 ticker 交易限制。盤後每天最多一輪股務來源；盤中每個已准入股票每天一次交易限制，仍共用 1 倍、至少 1.1 秒間隔，無新增登入。失敗不當成「沒有股務事件」。來源支援與現場回傳仍須發布後核實。
+- 新研究預設使用有日期／來源的保守普通股成本版本；一般賣出稅率、標準手續費，不套個人折扣或當沖優惠，價差與滑價明列為假設。過期或不適用商品拒絕使用。
+- S1 區分5個可比較交易日與持續異常事件，不要求5日全部異常；新草稿不取代已凍結計畫。報告每份計畫只呈現截止時的一版並揭露最近200份範圍。
+- 全後端 `venv/Scripts/python.exe -X utf8 -m pytest backend/tests -q`：**1257 passed / 37.05s**。初次全測試揭露 Windows 同時間／同大小檔案快取失效，加入 atomic replacement identity 後再全測試通過。
+- 前端 `npm test -- --run`：**350 passed、1既有skip / 9.09s**；`npm run build`：**通過 / 4.70s**。Playwright `npx playwright test e2e/afterhours-research.spec.js`：**3 passed / 5.5s**，390/1024/1440 px，截圖位於 frontend/test-results。完整凍結→次日觸發→預覽→成熟度 fixture 已補後端整合測試；注入價格驗證資料只驗證顯示，不冒充正式報酬。
+- 正式已套用兩個 additive migration，日K固定20筆樣本 hash 不變；四個股票/ETF市場類別時間契約核實。盤後收集目前仍暫停，待最終部署及備份驗證後啟用。線上 MySQL 備份的還原列數核對曾因 sync_log 持續增加失敗，下一步將在受控停止期間重新備份，不能把失敗寫為通過。

@@ -68,10 +68,15 @@ class OpportunityService:
             started = monotonic()
             plans, _ = self._select(now)
             failures = []
-            # One request at a time, maximum 20 per cycle. This complements the
+            # At most 20 admitted stocks per cycle; new research plans add one
+            # dated metadata read per stock/day, then reuse it. This complements the
             # provider's shared quota limiter; evaluation never awaits downloads.
             for p in plans:
                 try:
+                    if self.stock_plans and p.get('schema_version','').startswith('stock-observation-plan'):
+                        # Once per admitted stock/session, within the same shared
+                        # limiter. Missing metadata prevents fictitious fills.
+                        await asyncio.wait_for(self.stock_plans.ingestion.reference.session(p['ticker'],now),8)
                     with history_context(caller='intraday_observation', timeout_seconds=8):
                         count = await asyncio.wait_for(self.fetcher.fetch_and_store(p['ticker'], period='5d', interval='1m', include_info=False), 8)
                     if count == 0: failures.append({'ticker': p['ticker'], 'reason': 'empty_response'})

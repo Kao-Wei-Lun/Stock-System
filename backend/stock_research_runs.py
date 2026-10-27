@@ -120,7 +120,8 @@ class StockResearchService:
         self.cost_path=self.folder.parent/'.runtime'/'stock-research-costs.json'
 
     def costs(self):
-        value=json.loads(self.cost_path.read_text(encoding='utf-8')) if self.cost_path.exists() else {}
+        path=self.cost_path if self.cost_path.exists() else Path(__file__).parent/'research_costs'/'stock_standard_2026.json'
+        value=json.loads(path.read_text(encoding='utf-8'))
         return value.get('versions',{})
 
     async def submit(self,parameters,key):
@@ -143,7 +144,9 @@ class StockResearchService:
             if not p or not freeze:raise ValueError('plan_revision_not_frozen')
             if p['strategy_id'] not in parameters['strategy_ids']:raise ValueError('plan_strategy_mismatch')
             trigger=next((r for r in history['events'] if r['revision']==ref['revision'] and r['lifecycle_status']=='triggered'),None)
-            plans.append({**p,'available_at':freeze['available_at'],'trigger_event':trigger})
+            reference=getattr(getattr(self.plans,'ingestion',None),'reference',None)
+            limits=await asyncio.to_thread(reference.limits,p['ticker'],p['target_session'],trigger['available_at']) if reference and trigger else {}
+            plans.append({**p,'available_at':freeze['available_at'],'trigger_event':trigger,'session_reference':limits})
         costs=self.costs();cost=costs.get(parameters['cost_version'])
         if not cost:raise ValueError('cost_version_unavailable')
         if cost.get('version')!=parameters['cost_version']:raise ValueError('cost_version_mismatch')
@@ -197,9 +200,11 @@ class StockResearchService:
                     raw=[r for r in raw if r['observation_id'] in ids]
                     if {r['observation_id'] for r in raw}!=ids:raise ValueError('dataset_evidence_missing')
                     selected=select_observations(raw,cutoff=day+'T23:59:59+08:00',mode=run['material']['datasets'][0]['mode'])
+                    admission=(p.get('trigger_event') or {}).get('available_at',p.get('available_at',day+'T00:00:00+08:00'))
+                    session_limits=p.get('session_reference')
                     for row in selected:
-                        limits=row.get('source_contract',{}).get('session_limits',{}).get(day,{})
-                        if limits.get('verified') and limits.get('evidence_ref') and limits.get('available_at') and aware(limits['available_at'])<=aware(p['available_at']):
+                        limits=session_limits if session_limits is not None else row.get('source_contract',{}).get('session_limits',{}).get(day,{})
+                        if limits.get('verified') and limits.get('evidence_ref') and limits.get('available_at') and aware(limits['available_at'])<=aware(admission):
                             row.update(limit_up=limits.get('upper'),limit_down=limits.get('lower'),tradability='verified')
                     loop=asyncio.get_running_loop()
                     results=await loop.run_in_executor(self.executor,evaluate_one,p,selected,run['material']['cost'])

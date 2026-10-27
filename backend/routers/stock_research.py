@@ -34,6 +34,7 @@ class Run(BaseModel):
 @router.get('/strategies')
 async def strategies():
     return {'items':registry(),'cost_versions':[k for k,v in service.costs().items() if v.get('verified')],
+            'cost_models':[{k:v.get(k) for k in ('version','effective_from','effective_through','assumptions')} for v in service.costs().values() if v.get('verified')],
             'notice':'成本版本需有商品、生效日、稅費與交易單位證據；不沿用期貨費率。'}
 
 

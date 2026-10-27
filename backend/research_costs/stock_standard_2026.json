@@ -1,0 +1,35 @@
+{
+  "versions": {
+    "tw-stock-standard-conservative-20261027-v1": {
+      "version": "tw-stock-standard-conservative-20261027-v1",
+      "verified": true,
+      "instrument_type": "stock",
+      "effective_from": "2026-10-27",
+      "effective_through": "2026-12-31",
+      "commission_rate": 0.001425,
+      "minimum_commission": 20,
+      "buy_tax_rate": 0,
+      "sell_tax_rate": 0.003,
+      "slippage_bps": 5,
+      "spread_bps": 10,
+      "lot_shares": 1000,
+      "tick_bands": [
+        {"below": 10, "tick": 0.01},
+        {"below": 50, "tick": 0.05},
+        {"below": 100, "tick": 0.1},
+        {"below": 500, "tick": 0.5},
+        {"below": 1000, "tick": 1},
+        {"below": 1000000000000, "tick": 5}
+      ],
+      "evidence_refs": [
+        "https://www.fbs.com.tw/DomesticStocks/DomesticStocks",
+        "https://www.etax.nat.gov.tw/etwmain/tax-info/understanding/tax-q-and-a/national/securities-transaction-tax/filing/mM8n39b",
+        "https://www.etax.nat.gov.tw/etwmain/tax-info/understanding/tax-saving-manual/national/securities-transaction-tax/mbo7V96",
+        "https://www.twse.com.tw/zh/products/system/trading.html",
+        "https://www.tpex.org.tw/zh-tw/mainboard/trading/rules/system.html"
+      ],
+      "checked_on": "2026-10-27",
+      "assumptions": "研究保守假設：使用公開標準手續費，未套個人折扣；賣出採一般股票稅率，不假設符合當沖優惠。價差10bp與單邊滑價5bp是固定研究假設，並非實測或券商保證。金額保留小數計算，非實際對帳。僅普通股整股，ETF、特別股及存託憑證不適用。"
+    }
+  }
+}

@@ -40,6 +40,12 @@ def test_corrections_missing_and_trial_do_not_become_zero(tmp_path):
     assert window_delta(service._frames['TSE'],1)['items']==[]
     assert instrument({'symbol':'1234','sector':'未分類'})=='stock'
     assert instrument({'symbol':'0050','sector':'電子'})=='etf'
+    assert instrument({'symbol':'2883','name':'凱基金'})=='stock'
+    assert instrument({'symbol':'00908','name':'富邦入息REIT','is_etf':True})=='etf'
+    assert instrument({'symbol':'01001T','name':'受益證券'})=='reit'
+    assert instrument({'symbol':'2883B','name':'凱基金乙特'})=='other'
+    assert instrument({'symbol':'1234','securityType':'18'})=='fund'
+    assert instrument({'symbol':'1234','securityType':'04'})=='other'
 
 
 def test_sector_change_requires_identical_members_and_shows_concentration():

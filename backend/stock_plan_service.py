@@ -81,13 +81,15 @@ class StockPlanService:
         # Daily corporate actions must be reviewed before comparing unadjusted
         # prices; a missing events feed is not evidence of no split/dividend.
         actions=contract.get('corporate_action_checks',{})
+        reference=getattr(self.ingestion,'reference',None)
+        if reference and dates:actions=await asyncio.to_thread(reference.corporate_status,ticker,dates[0],str(target),now)
         if not dates or actions.get('from','9999')>dates[0] or actions.get('through','')<str(target) or not actions.get('evidence_ref') or actions.get('has_adjustment') is not False:reasons.append('corporate_action_basis_unverified')
         from afterhours_review import daily_review
         review=await asyncio.to_thread(daily_review,self.folder,str(source_day),now.replace(year=source_day.year,month=source_day.month,day=source_day.day),basis='as_observed')
         sample=next((r for r in review['comparison'] if r['ticker']==ticker),{})
         samples=sample.get('samples',[])
         features['activity_days']=len([r for r in samples if r['quality']=='available'])
-        features['persistent_activity']=len(samples)>=5 and all(r['quality']=='available' and r.get('ratio',0)>=2 for r in samples)
+        features['persistent_activity']=len(samples)>=5 and all(r['quality']=='available' for r in samples) and any(r.get('confirmed') for r in samples)
         if identity in ('baseline_opening_retest','heat_breakout_retest','sector_broadening'):
             from stock_sector_evidence import load_sector_features
             sector,missing=await asyncio.to_thread(load_sector_features,self.folder,dates,now,member.get('sector'))
@@ -107,7 +109,7 @@ class StockPlanService:
                  'dataset_ids':dataset_ids,'features':features,'evidence_status':'verified' if not reasons else 'unavailable',
                  'evidence_reasons':sorted(set(reasons)),'evidence_available_at':now.isoformat(),
                  'evidence_hash':digest([rows,index,review['data_revision'],dataset_ids,contract]),
-                 'source_evidence':{'daily_rows':rows,'benchmark_rows':index,'review_revision':review['data_revision']},
+                 'source_evidence':{'daily_rows':rows,'benchmark_rows':index,'review_revision':review['data_revision'],'corporate_actions':actions},
                  'watchlist_only':True,'actionable_observation':False}
         # Normalize DB Decimal/date values without modifying the durable source.
         from fastapi.encoders import jsonable_encoder

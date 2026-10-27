@@ -21,6 +21,8 @@ def isolate_paper_checkpoints(monkeypatch, tmp_path):
     monkeypatch.setattr(calendar_monitor,'DIRECTORY',tmp_path/'calendar-maintenance')
     monkeypatch.setattr(asset_benchmark,'ROOT',tmp_path/'benchmarks')
     monkeypatch.setattr(strategy_ledger,'LEDGER_PATH',tmp_path/'ledger.sqlite3')
+    import stock_research_settings
+    monkeypatch.setattr(stock_research_settings,'PATH',tmp_path/'research-settings.json')
 
 
 @asynccontextmanager

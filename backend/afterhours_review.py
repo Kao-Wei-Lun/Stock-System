@@ -90,13 +90,14 @@ def daily_review(folder,day,cutoff,*,basis='as_observed',days=5,instrument_type=
         frame=service.snapshot(d,point,basis)
         items={r['ticker']:r for r in frame.get('windows',{}).get('5',{}).get('items',[]) if r.get('instrument_type')==instrument_type}
         confirmed={r['ticker'] for r in events(folder,d,point,basis)} if instrument_type=='stock' else set()
-        samples.append((d,items,confirmed,frame.get('review_valid',False)))
-    tickers=sorted({t for _,items,_,_ in samples for t in items});comparison=[]
+        samples.append((d,items,confirmed,frame.get('review_valid',False),frame.get('classification_version','legacy-v1')))
+    versions={v for _,items,_,_,v in samples if items}
+    tickers=sorted({t for _,items,_,_,_ in samples for t in items});comparison=[]
     for ticker in tickers:
         values=[]
-        for d,items,confirmed,valid in samples:
+        for d,items,confirmed,valid,version in samples:
             row=items.get(ticker,{});h=row.get('same_time_history',{})
-            values.append({'date':d,'ratio':h.get('ratio'),'quality':'available' if valid and h.get('status')=='available' and h.get('ratio') is not None and h.get('sample_count',0)>=5 and (h.get('median_amount') or 0)>=200000 else 'unknown',
+            values.append({'date':d,'ratio':h.get('ratio'),'classification_version':version,'quality':'available' if len(versions)==1 and valid and h.get('status')=='available' and h.get('ratio') is not None and h.get('sample_count',0)>=5 and (h.get('median_amount') or 0)>=200000 else 'unknown',
                            'confirmed':ticker in confirmed,'price_change_pct':row.get('price_change_pct')})
         comparison.append({'ticker':ticker,'samples':values,'labels':activity_labels(values),'rule_version':'afterhours-comparison-v1'})
     result={'schema_version':'afterhours-review-v1','date':day,'cutoff':end.isoformat(),'basis':basis,'instrument_type':instrument_type,

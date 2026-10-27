@@ -1,6 +1,7 @@
 """Alert & notification routes."""
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from datetime import date
 from datetime import datetime
 import asyncio
@@ -34,7 +35,10 @@ async def get_capital_flow(report_date: date | None = None, cutoff: datetime | N
     if mode=='review':
         if not report_date or not cutoff:raise HTTPException(422,'盤後研究需指定日期與時間')
         from flow_review import FlowReview
-        try:return await asyncio.to_thread(FlowReview(capital_flow_service.folder).snapshot,str(report_date),cutoff,basis)
+        # Frames are already JSON-native. Encode off the event loop and avoid
+        # FastAPI recursively re-encoding several MB of unchanged market data.
+        def render():return JSONResponse(FlowReview(capital_flow_service.folder).snapshot(str(report_date),cutoff,basis))
+        try:return await asyncio.to_thread(render)
         except ValueError as exc:raise HTTPException(422,str(exc)) from exc
     return await asyncio.to_thread(capital_flow_service.snapshot,str(report_date) if report_date else None,cutoff)
 
@@ -55,7 +59,8 @@ async def flow_timeline(report_date:date,basis:Literal['as_observed','research_r
 @router.get('/capital-flow/daily')
 async def get_daily_capital_flow(report_date: date, cutoff: datetime,
                                  basis:Literal['as_observed','research_reconstructed']|None=None,
-                                 days:Literal[3,5]=5,type:Literal['stock','etf','etn','fund','reit']='stock'):
+                                 days:int=Query(5,ge=3,le=5),type:Literal['stock','etf','etn','fund','reit']='stock'):
+    if days not in (3,5):raise HTTPException(422,'比較天數必須為3或5')
     if cutoff.tzinfo is None or cutoff.astimezone(TZ).date()!=report_date:
         raise HTTPException(400,'截止時間需帶時區且與報告日期一致')
     if basis is not None:

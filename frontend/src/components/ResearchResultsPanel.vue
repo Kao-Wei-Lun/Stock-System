@@ -6,6 +6,7 @@
     <p v-if="!registry.cost_versions?.length" class="warning">尚無經核對的股票成本版本。需先確認稅費、適用日期、交易單位與價格跳動規則，才能排入研究。</p>
     <form @submit.prevent="submit">
       <label>成本版本<select v-model="cost" required><option value="" disabled>選擇已核對版本</option><option v-for="v in registry.cost_versions || []" :key="v" :value="v">{{ v }}</option></select></label>
+      <p v-if="cost">{{ registry.cost_models?.find(v=>v.version===cost)?.assumptions }} 適用 {{ registry.cost_models?.find(v=>v.version===cost)?.effective_from }} 至 {{ registry.cost_models?.find(v=>v.version===cost)?.effective_through }}。</p>
       <label>分鐘資料集編號（包含觸發日，以逗號分隔）<textarea v-model="datasets" rows="2" required /></label>
       <fieldset><legend>凍結計畫版本</legend><label v-for="p in plans" :key="p.plan_id"><input type="checkbox" v-model="selected" :value="p.plan_id" />{{ p.ticker }} · {{ p.target_session }} · 第 {{ p.revision }} 版</label><p v-if="!plans.length">尚無可研究的已凍結版本。</p></fieldset>
       <button :disabled="busy || !cost || !selected.length">排入離線研究</button>
@@ -18,7 +19,7 @@
       <p v-if="run.error_code" role="alert">研究未完成：{{ run.error_code }}</p>
       <template v-if="run.result">
         <p>{{ run.result.notice }}</p><p>候選 {{ run.result.candidate_count }} · 已記錄觸發 {{ run.result.trigger_count }} · 資料 {{ run.result.splits?.provided_sessions }}／{{ run.result.splits?.required_sessions }} 個交易日</p>
-        <p v-if="run.result.splits?.status==='insufficient_history'" class="warning">歷史長度不足，未形成固定 120／20／20 日切分。以下僅為初步觀察。</p>
+        <p v-if="run.result.splits?.status!=='available'" class="warning">歷史長度不足或日期缺漏，未形成固定 120／20／20 日切分。以下僅為初步觀察。</p>
         <section v-for="(group,key) in run.result.strategies" :key="key"><h4>{{ ruleName(key) }}</h4>
           <div class="stats"><div>有效封閉交易<strong>{{ group['1'].closed_trades }}</strong></div><div>淨勝率<strong>{{ percent(group['1'].net_win_rate) }}</strong></div><div>平均淨損益<strong>{{ amount(group['1'].mean_net_pnl) }}</strong></div></div>
           <p>95% 勝率區間：{{ interval(group['1'].win_rate_95_wilson) }} · 獨立日期 {{ group['1'].distinct_dates }} · 打平 {{ group['1'].breakeven_count }}</p>

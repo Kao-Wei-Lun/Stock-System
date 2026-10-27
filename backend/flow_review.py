@@ -1,12 +1,20 @@
 """Read-only historical heatmap projection with explicit knowledge clocks."""
 from datetime import date, datetime, timedelta
 import json
+from functools import lru_cache
 from pathlib import Path
 from stock_bar_time import TZ
 from stock_minute_dataset import aware
 from research_clock import default_review,review_eligible
 from opportunity_queue import save_json
 from tw_trading_calendar import calendar
+
+
+@lru_cache(maxsize=5)
+def _read_frame(path, modified_ns, size, inode):
+    # Bounded immutable source cache; publication changes invalidate the key.
+    # Callers must not mutate nested data. Knowledge-clock checks run every time.
+    return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
 def archive_frame(folder, day, name, value, *, category='capital_flow'):
@@ -55,9 +63,18 @@ class FlowReview:
     def snapshot(self,day,cutoff,basis):
         at=aware(cutoff)
         if str(at.date())!=day or at>datetime.now(TZ):raise ValueError('invalid_cutoff')
+        # Observed mode uses the same published index as the timeline. An orphan
+        # frame is not yet published evidence; never scan old legacy files to
+        # infer availability or block a request parsing an entire trading day.
+        observed=None
+        if basis=='as_observed':
+            index=self.folder/'flow_review_index'/f'{day}.json'
+            observed=json.loads(index.read_text(encoding='utf-8')).get('points',{}) if index.exists() else {}
         for path in sorted((self.folder/'capital_flow'/day).glob('[0-9][0-9][0-9][0-9].json'),reverse=True):
             if path.stem>at.strftime('%H%M'):continue
-            value=json.loads(path.read_text(encoding='utf-8'))
+            if observed is not None and (path.name not in observed or aware(observed[path.name]['cutoff'])>at):continue
+            stat=path.stat()
+            value=_read_frame(str(path.resolve()),stat.st_mtime_ns,stat.st_size,stat.st_ino)
             if not review_eligible(value,at,basis):continue
             times=value.get('source_cutoffs',{})
             valid=bool(times) and all(0<=(at-aware(t)).total_seconds()<=180 for t in times.values())

@@ -9,6 +9,7 @@ from stock_bar_time import instant
 from opportunity_queue import save_json
 
 VERSION = 'stock-capital-activity-v1'
+CLASSIFICATION_VERSION = 'tw-security-type-v2'
 WINDOWS = (1, 5, 15)
 NOTICE = '成交額代表交易活躍度，不是淨流入；買賣力道為來源統計或推估，無法識別法人身份。僅供觀察，不保證獲利。'
 
@@ -22,12 +23,20 @@ def instrument(row):
     """Do not classify unlabelled ordinary stocks as indices or funds."""
     symbol=str(row.get('symbol') or row.get('ticker','').split('.')[0])
     name=str(row.get('name') or '').upper()
-    kind=str(row.get('security_type') or row.get('type') or '').upper()
+    kind=str(row.get('security_type') or row.get('securityType') or row.get('type') or '').upper()
     if kind in ('INDEX','INDICES') or symbol.startswith('^'):return 'index'
-    if 'REIT' in name or '受益' in name:return 'reit'
-    if 'ETN' in name or symbol.startswith('020'):return 'etn'
+    if kind=='01':return 'stock'
+    if kind=='18':return 'fund'
+    if kind in ('35','36'):return 'reit'
+    if kind in ('37','38','39','40','41'):return 'etn'
+    if kind in ('24','25','26','27','28','29','30','31','32','33','45','46','47'):return 'etf'
+    if kind.isdigit() and kind!='00':return 'other'
+    # Product names describe exposure, not legal instrument class: e.g. a
+    # REIT-themed ETF remains an ETF; a financial stock may contain「基金」.
+    if kind in ('REIT','REITS') or re.fullmatch(r'010\d{2}T',symbol):return 'reit'
+    if kind=='ETN' or symbol.startswith('020'):return 'etn'
     if row.get('is_etf') in (True,1,'1') or kind=='ETF' or symbol.startswith('00'):return 'etf'
-    if '基金' in name or kind=='FUND':return 'fund'
+    if kind=='FUND':return 'fund'
     if re.fullmatch(r'\d{4}',symbol) and '存託' not in name and '特別' not in name:return 'stock'
     return 'other'
 
@@ -177,7 +186,7 @@ class CapitalFlowService:
                 'valid':len(items),'expected':sum(p.get('expected',0) for p in parts.values()),
                 'unknown_sector_amount':sum(r['amount'] for r in items if r['sector']=='未分類'),
                 'cross_market_aligned':aligned}
-        result={'version':VERSION,'date':day,'as_of':now.isoformat(),'source_cutoffs':{m:f[-1]['event_time'] for m,f in healthy.items()},
+        result={'version':VERSION,'classification_version':CLASSIFICATION_VERSION,'date':day,'as_of':now.isoformat(),'source_cutoffs':{m:f[-1]['event_time'] for m,f in healthy.items()},
                 'status':'available' if windows['1']['status']=='available' else 'partial', 'windows':windows,'source_errors':errors,'notice':NOTICE}
         self._baselines(result)
         self.latest=result
@@ -186,7 +195,7 @@ class CapitalFlowService:
         save_json(self.folder/'capital_flow'/'latest.json',result)
         # Compact dated summaries keep report reads bounded; full constituent
         # observations remain separate evidence, never replaced by a narrative.
-        review={'as_of':result['as_of'],'source_cutoffs':result['source_cutoffs'],'windows':{}}
+        review={'as_of':result['as_of'],'source_cutoffs':result['source_cutoffs'],'classification_version':CLASSIFICATION_VERSION,'windows':{}}
         for window,data in windows.items():
             review['windows'][window]={k:data[k] for k in ('status','valid','expected','cross_market_aligned')}
             review['windows'][window]['sectors']=[r for r in data['sectors'] if r['instrument_type']=='stock']

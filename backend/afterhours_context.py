@@ -26,6 +26,20 @@ def public_plan(p,cutoff):
             'state':pick(p.get('latest_event',{}),('lifecycle_status','signal_status','quality','reason_code','observed_at','bar_end'))}
 
 
+def plan_at_cutoff(history,cutoff):
+    """One actionable revision per plan; a later draft cannot replace a freeze."""
+    at=aware(cutoff);candidates=[]
+    for p in history['revisions']:
+        if aware(p['created_at'])>at:continue
+        events=[e for e in history['events'] if e.get('revision')==p['revision'] and
+                all(aware(e[k])<=at for k in ('observed_at','available_at') if e.get(k))]
+        freeze=next((e for e in events if e['lifecycle_status']=='frozen'),None)
+        if freeze:p={**p,'available_at':freeze['available_at']}
+        if events:p={**p,'latest_event':events[-1]}
+        candidates.append((bool(freeze),p['revision'],p))
+    return max(candidates,key=lambda c:(c[0],c[1]))[2] if candidates else None
+
+
 def build_context(day,cutoff,reviews,plans,quality,source_quality,validation):
     types={}
     for kind in KINDS:
@@ -106,16 +120,11 @@ class AfterhoursContextService:
             reviews={kind:daily_review(self.folder,day,at,instrument_type=kind) for kind in KINDS}
             # Read immutable revisions/events as of cutoff, never today's overlay.
             plans=[]
-            for current in self.plans.store.list(limit=200):
+            heads=self.plans.store.list(limit=200)
+            for current in heads:
                 history=self.plans.store.history(current['plan_id'])
-                eligible=[p for p in history['revisions'] if aware(p['created_at'])<=at]
-                if not eligible:continue
-                for p in eligible:
-                    events=[e for e in history['events'] if e.get('revision')==p['revision'] and aware(e.get('observed_at') or e.get('available_at'))<=at]
-                    freeze=next((e for e in events if e['lifecycle_status']=='frozen'),None)
-                    if freeze:p={**p,'available_at':freeze['available_at']}
-                    if events:p={**p,'latest_event':events[-1]}
-                    plans.append(p)
-            value=build_context(day,at,reviews,plans,q,source_quality,validation)
+                p=plan_at_cutoff(history,at)
+                if p:plans.append(p)
+            value=build_context(day,at,reviews,plans,{**q,'plan_scope':{'limit':200,'at_limit':len(heads)==200,'notice':'最近200份計畫，每份依截止時間選一個凍結版本；尚未凍結時使用草稿。完整歷史保留於觀察計畫。'}},source_quality,validation)
             return self.store.save(value)
         return await asyncio.to_thread(load)

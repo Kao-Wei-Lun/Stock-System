@@ -54,6 +54,8 @@ class MinuteIngestion:
         from minute_archive import MinuteArchive
         self.archive=MinuteArchive(self.folder/'minute_evidence')
         self.db.minute_archive=self.archive
+        from stock_reference_evidence import StockReferenceEvidence
+        self.reference=StockReferenceEvidence(self.folder,self.provider)
 
     def contracts(self):
         if not self.contract_path.exists():return {}
@@ -150,6 +152,8 @@ class MinuteIngestion:
                 activity=self.budget.activity()
                 if activity['queued_requests'] or activity['inflight_requests']:
                     self.last_status={'version':VERSION,'state':'waiting','reason_code':'yield_to_existing_candle_work'};return 0
+            if hasattr(self.provider,'fetch_stock_research_reference') and calendar.session(now.date())['status']=='open' and now.hour>=16:
+                await self.reference.corporate(now)
             allow_history=dispatch_allowed(now,3) and await self.db.minute_history_requests(str(now.date()))<300
             job=await self.db.claim_minute_job(self.owner,now.isoformat(),allow_history=allow_history)
             if not job:return 0

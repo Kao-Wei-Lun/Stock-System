@@ -69,7 +69,8 @@ def select_observations(rows, *, cutoff, mode):
         groups[(row['ticker'],row['bar_start'])].append(row)
     selected = []
     for key, values in sorted(groups.items()):
-        signatures = {digest({k:r.get(k) for k in ('open','high','low','close','raw_volume','source')}) for r in values}
+        closed=[r for r in values if r.get('finality')=='closed']
+        signatures = {digest({k:r.get(k) for k in ('open','high','low','close','raw_volume','source')}) for r in closed or values}
         verified=[r for r in values if r.get('timestamp_verified') and r.get('volume_shares') is not None and r.get('finality')=='closed']
         verified_units={r.get('volume_unit') for r in verified}
         # Source corrections remain quarantined until explicitly reconciled;

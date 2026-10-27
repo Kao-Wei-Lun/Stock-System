@@ -187,6 +187,13 @@ class FubonHistoryPool:
         }
 
     async def fetch_stock_historical_candles(self, symbol, **kwargs):
+        return await self._fetch('fetch_stock_historical_candles',symbol,**kwargs)
+
+    async def fetch_stock_research_reference(self,kind,**kwargs):
+        if kind not in ('ticker','dividends','capital_changes'):raise ValueError('unsupported_reference_kind')
+        return await self._fetch('fetch_stock_research_reference',kind,**kwargs)
+
+    async def _fetch(self,method,argument,**kwargs):
         from fubon_provider import classify_fubon_error
 
         # Serial admission is intentional while independent quotas are unverified.
@@ -208,8 +215,8 @@ class FubonHistoryPool:
                 manager = managers[key]
                 manager.stock_candle_budget = self.budget
                 try:
-                    result = await manager.fetch_stock_historical_candles(symbol, **kwargs)
-                    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+                    result = await getattr(manager,method)(argument, **kwargs)
+                    if not isinstance(result, dict) or ((method=='fetch_stock_historical_candles' or argument!='ticker') and not isinstance(result.get("data"), list)):
                         raise RuntimeError("Fubon history response temporarily unavailable")
                 except Exception as exc:
                     self._counts[key]["failures"] += 1

@@ -788,6 +788,16 @@ class FubonSDKManager:
 
         return await self._call_marketdata_rest(self.get_rest_stock, _fetch_sync, operation="stock quote")
 
+    async def fetch_stock_research_reference(self, kind: str, **parameters) -> Optional[dict]:
+        """Allowlisted read-only metadata, sharing the conservative candle budget."""
+        if kind not in ('ticker','dividends','capital_changes'):raise ValueError('unsupported_reference_kind')
+        def fetch(rest_stock):
+            section=getattr(rest_stock,'intraday' if kind=='ticker' else 'corporate_actions',None)
+            method=getattr(section,kind,None)
+            if not callable(method):raise ValueError('source_reference_unavailable')
+            return method(**parameters)
+        return await self._call_marketdata_rest(self.get_rest_stock,fetch,operation='stock research '+kind,candle_budget=self.stock_candle_budget)
+
     async def fetch_stock_intraday_candles(
         self,
         symbol: str,

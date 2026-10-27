@@ -40,6 +40,8 @@ def test_future_or_non_stock_plan_is_not_in_report():
 
 
 def test_final_sender_uses_same_validation_as_preview(tmp_path,monkeypatch):
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2]/'scripts'))
     from scripts import send_daily_tw_report_email as sender
     monkeypatch.setattr(sender,'PROJECT_ROOT',tmp_path);log=tmp_path/'log';log.mkdir()
     day='2026-10-27';c=context()
@@ -58,3 +60,36 @@ def test_context_api_get_is_read_only(client,monkeypatch,tmp_path):
     assert not store.path.exists()
     c=context();store.save(c)
     assert client.get('/api/reports/afterhours-context?report_date=2026-10-27&revision='+c['data_revision']).json()==c
+
+
+def test_frozen_plan_next_session_event_preview_and_maturity(tmp_path):
+    from datetime import datetime,timedelta
+    from stock_bar_time import TZ
+    from stock_observation_plans import PlanStore,evaluate_plan
+    from afterhours_context import plan_at_cutoff
+    from test_stock_observation_plans import payload,rows,now
+    store=PlanStore(tmp_path/'plans.sqlite3')
+    start=datetime(2026,10,26,17,tzinfo=TZ)
+    p=store.write_plan({**payload(),'instrument_type':'stock','features':{**payload()['features'],'atr14':3}},now=start)
+    store.freeze(p['plan_id'],1,now=start+timedelta(seconds=1))
+    # A new unadmitted draft must not hide the version actually followed.
+    store.write_plan(payload(),plan_id=p['plan_id'],expected_revision=1,now=start+timedelta(minutes=1))
+    frozen=store.list(active=True)[0]
+    result=evaluate_plan(frozen,rows([(105,102,104.5)]),now(9,16))
+    assert result['lifecycle_status']=='triggered'
+    event=store.event(frozen,result,now=now(9,16))
+    selected=plan_at_cutoff(store.history(p['plan_id']),now(16))
+    assert selected['revision']==1 and selected['latest_event']['event_id']==event['event_id']
+    assert selected['latest_event']['signal_status']=='new_breakout'
+    values=[]
+    for mature in (False,True):
+        validation={'ticker':'2330.TW','signal_date':'2026-10-26',**{f'return_{h}d':float(h) if mature else None for h in (1,3,5,10)}}
+        c=build_context('2026-10-27',now(16),{},[selected],{},[],[validation])
+        values.append(c)
+        preview='\n'.join(context_lines(c))
+        assert '2330.TW' in preview and '模擬' not in preview and '期貨' not in preview
+        assert set(c['signal_validation'][0]['horizons'].values())==({'mature'} if mature else {'pending_or_missing'})
+        ContextStore(tmp_path/'contexts.sqlite3').save(c)
+    assert values[0]['data_revision']!=values[1]['data_revision']
+    assert ContextStore(tmp_path/'contexts.sqlite3').get('2026-10-27',values[0]['data_revision'])==values[0]
+    # These injected validation values only exercise rendering, not real returns.

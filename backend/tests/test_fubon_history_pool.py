@@ -216,3 +216,19 @@ def test_production_wiring_keeps_all_daily_consumers_on_same_pool():
     assert providers.report_data_repair.fetcher is providers.fetcher
     assert providers.fubon_manager.stock_candle_budget is providers.fubon_realtime_pool.stock_candle_budget
     assert providers.fubon_history_pool.budget is providers.fubon_manager.stock_candle_budget
+
+
+@pytest.mark.anyio
+async def test_reference_and_candles_share_dispatch_budget(clock,monkeypatch):
+    manager=FubonSDKManager()
+    manager.connected=True
+    starts=[]
+    def capture(**kwargs):
+        starts.append(clock[0]);return {'data':[]}
+    monkeypatch.setattr(manager,'ensure_marketdata_ready',AsyncMock(return_value=True))
+    monkeypatch.setattr(manager,'get_rest_stock',lambda:SimpleNamespace(corporate_actions=SimpleNamespace(dividends=capture),historical=SimpleNamespace(candles=capture)))
+    pool=FubonHistoryPool(lambda:{1:manager},StockCandleBudget())
+    await pool.fetch_stock_research_reference('dividends',start_date='2026-10-01',end_date='2026-10-27')
+    await pool.fetch_stock_historical_candles('2330')
+    assert starts==pytest.approx([100,101.1])
+    with pytest.raises(ValueError):await pool.fetch_stock_research_reference('place_order')

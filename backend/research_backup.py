@@ -46,6 +46,8 @@ def create(folder,destination):
     for category in ('minute_source_contracts','stock_observation_plans'):
         for source in (folder/category).glob('*.json'):
             relative=str(source.relative_to(folder)).replace('\\','/');target=destination/relative;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target);files.append(relative)
+    for source in (folder/'stock_reference').rglob('*.json'):
+        relative=str(source.relative_to(folder)).replace('\\','/');target=destination/relative;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target);files.append(relative)
     manifest={'schema_version':'research-backup-v1','created_at':datetime.now(timezone.utc).isoformat(),'files':{f:{'sha256':file_hash(destination/f),'bytes':(destination/f).stat().st_size} for f in sorted(files)},'scope':'research evidence only; MySQL backup is separate'}
     (destination/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8');return manifest
 
