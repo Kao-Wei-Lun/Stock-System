@@ -64,6 +64,9 @@ fubon_history_pool = FubonHistoryPool(
     fubon_realtime_pool.stock_candle_budget,
 )
 fetcher.configure_history_provider(fubon_history_pool)
+from stock_minute_ingestion import MinuteIngestion
+minute_ingestion = MinuteIngestion(db, fubon_history_pool, Path(__file__).resolve().parents[1]/'log',
+                                   budget=fubon_realtime_pool.stock_candle_budget)
 from history_quota_monitor import HistoryQuotaMonitor
 history_quota_monitor = HistoryQuotaMonitor(
     fubon_history_pool, Path(__file__).resolve().parents[1] / "log" / "history_quota",

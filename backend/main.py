@@ -557,6 +557,7 @@ background_scheduler = BackgroundScheduler(
     evaluate_opportunities=opportunity_service.evaluate,
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
     backfill_stock_minutes=opportunity_service.backfill_plan_history,
+    collect_minute_archive=__import__('providers').minute_ingestion.tick,
     refresh_opportunity_market=opportunity_service.refresh_market,
     collect_opportunity_minutes=opportunity_service.collect_minutes,
     refresh_company_evidence=__import__('providers').company_evidence_service.refresh,
@@ -630,6 +631,8 @@ async def lifespan(app: FastAPI):
     futopt_refresh_coordinator.startup()
     validate_runtime_environment()
     await init_db()
+    # Recorder attaches only after schema migration, outside test lifespans.
+    fetcher.minute_recorder = __import__('providers').minute_ingestion.capture
     await db.ensure_default_watchlist(DEFAULT_WATCHLIST, DEFAULT_WATCH_GROUP_NAME)
     await db.ensure_watchlist_group_items(
         MARKET_OVERVIEW_GROUP_NAME, MARKET_OVERVIEW_TICKERS, sort_order=999,

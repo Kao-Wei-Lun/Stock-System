@@ -55,7 +55,7 @@ def validated_minutes(payload, ticker, start, end):
 
 
 async def backfill_minutes(manager, db, ticker, start, end, *, today=None,
-                           intraday_manager=None, now=None, finalize=False, sessions=None):
+                           intraday_manager=None, now=None, finalize=False, sessions=None, recorder=None):
     now = now or datetime.now(TZ)
     today = today or now.date()
     start,end = date.fromisoformat(str(start)),date.fromisoformat(str(end))
@@ -86,6 +86,7 @@ async def backfill_minutes(manager, db, ticker, start, end, *, today=None,
         batch = historical[offset:offset+5]
         payload = await manager.fetch_stock_historical_candles(ticker.split('.')[0], from_date=str(batch[0]), to_date=str(batch[-1]), timeframe='1', adjusted=False, sort='asc')
         received = validated_minutes(payload, ticker, batch[0], batch[-1])
+        if recorder is not None: await recorder(payload, ticker)
         rows.extend(received)
         present = {r['date'][:10] for r in received}
         missing_dates.extend(str(d) for d in batch if str(d) not in present)
@@ -93,6 +94,7 @@ async def backfill_minutes(manager, db, ticker, start, end, *, today=None,
     if today in days and not historical_today:
         payload = await intraday_manager.fetch_stock_intraday_candles(ticker.split('.')[0], timeframe='1', sort='asc')
         received = validated_minutes(payload, ticker, today, today)
+        if recorder is not None: await recorder(payload, ticker)
         # In-progress source bars must never confirm a historical observation.
         received = [r for r in received if datetime.fromisoformat(r['date']).replace(tzinfo=TZ)+timedelta(minutes=1) <= now]
         rows.extend(received)

@@ -1,0 +1,72 @@
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import pytest
+from stock_minute_ingestion import MinuteIngestion, dispatch_allowed, jobs_for
+from stock_bar_time import TZ
+
+
+def test_windows_and_stable_jobs(monkeypatch):
+    import stock_minute_ingestion as m
+    monkeypatch.setattr(m.calendar,'session',lambda d:{'status':'open'})
+    assert not dispatch_allowed(datetime(2026,10,27,10,tzinfo=TZ),1)
+    assert dispatch_allowed(datetime(2026,10,27,16,35,tzinfo=TZ),1)
+    assert not dispatch_allowed(datetime(2026,10,27,16,35,tzinfo=TZ),3)
+    assert dispatch_allowed(datetime(2026,10,28,8,29,tzinfo=TZ),3)
+    a=jobs_for(['2330.TW','2330.TW'],'2026-10-20','2026-10-21')
+    assert len(a)==2 and a==jobs_for(['2330.TW'],'2026-10-20','2026-10-21')
+
+
+@pytest.mark.anyio
+async def test_dry_run_and_market_hours_never_download(tmp_path):
+    db=SimpleNamespace(enqueue_minute_job=AsyncMock())
+    provider=SimpleNamespace(fetch_stock_historical_candles=AsyncMock())
+    s=MinuteIngestion(db,provider,tmp_path)
+    result=await s.enqueue(['2330.TW'],'2026-10-20','2026-10-21')
+    assert result['dry_run'] and result['estimated_requests']==2
+    db.enqueue_minute_job.assert_not_awaited()
+    assert await s.tick(datetime(2026,10,27,12,tzinfo=TZ))==0
+    provider.fetch_stock_historical_candles.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_unknown_contract_blocks_and_factor_two_does_not_dispatch(tmp_path):
+    job=jobs_for(['2330.TW'],'2026-10-20','2026-10-20')[0]
+    db=SimpleNamespace(minute_history_requests=AsyncMock(return_value=0),claim_minute_job=AsyncMock(return_value={**job,'attempts':1}),finish_minute_job=AsyncMock())
+    provider=SimpleNamespace(fetch_stock_historical_candles=AsyncMock())
+    s=MinuteIngestion(db,provider,tmp_path);s.archive_today=AsyncMock()
+    await s.tick(datetime(2026,10,27,18,tzinfo=TZ))
+    assert db.finish_minute_job.call_args.args[2]['reason_code']=='source_contract_unverified'
+    provider.fetch_stock_historical_candles.assert_not_awaited()
+    s.budget=SimpleNamespace(factor=2,cooldown_seconds=0);db.claim_minute_job.reset_mock()
+    await s.tick(datetime(2026,10,27,18,tzinfo=TZ))
+    db.claim_minute_job.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_sparse_success_is_retried_and_429_is_safe(tmp_path,monkeypatch):
+    import json
+    import stock_minute_ingestion as module
+    from stock_minute_dataset import observations
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return datetime(2026,10,27,18,tzinfo=TZ)
+    monkeypatch.setattr(module,'datetime',Clock)
+    contract={'verified':True,'evidence_ref':'fixture','timestamp_label':'start','volume_unit':'lots','instrument_type':'stock'}
+    path=tmp_path/'contracts.json';path.write_text(json.dumps({'contracts':{'TSE:stock':contract}}))
+    p={'symbol':'2330','market':'TSE','timeframe':'1','data':[{'date':'2026-10-20T09:00:00+08:00','open':100,'high':101,'low':99,'close':100,'volume':2}]}
+    r=observations(p,'2330.TW',received_at='2026-10-27T18:00:00+08:00',contract=contract)[0]
+    r.update(available_at='2026-10-27T18:00:00+08:00',availability_status='known')
+    job={**jobs_for(['2330.TW'],'2026-10-20','2026-10-20')[0],'attempts':1}
+    db=SimpleNamespace(minute_history_requests=AsyncMock(return_value=0),claim_minute_job=AsyncMock(return_value=job),finish_minute_job=AsyncMock(),
+                       minute_storage_bytes=AsyncMock(return_value=0),save_minute_observations=AsyncMock(),read_minute_observations=AsyncMock(return_value=[r]),save_minute_manifest=AsyncMock())
+    provider=SimpleNamespace(fetch_stock_historical_candles=AsyncMock(return_value=p))
+    s=MinuteIngestion(db,provider,tmp_path,contract_path=path);s.archive_today=AsyncMock()
+    await s.tick(Clock.now())
+    result=db.finish_minute_job.call_args.args[2]
+    assert result['state']=='retry_wait' and result['quality']=='partial'
+    class Limited(Exception):status_code=429
+    provider.fetch_stock_historical_candles.side_effect=Limited('secret credential')
+    await s.tick(Clock.now())
+    result=db.finish_minute_job.call_args.args[2]
+    assert result['reason_code']=='rate_limited' and 'secret' not in str(result)

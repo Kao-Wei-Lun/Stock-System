@@ -7,7 +7,8 @@
 | MD0 | 基線查核完成；來源時間標記與商品能力仍待逐項證據 | 原分鐘/下載生命週期/診斷測試20 passed |
 | MD1 | 程式與隔離測試完成，未部署 | 33 passed；當日/歷史分流、完成棒、錯誤去識別 |
 | MD2 | 儲存契約與隔離測試完成；正式遷移/容量/接線待後續階段 | 25 passed；新增5表，不改原schema checksum |
-| MD3–MD5 | 待實作 | 尚未驗收 |
+| MD3 | 收集接線/持久佇列與隔離測試完成，來源契約/正式環境驗收待MD5 | 46 passed |
+| MD4–MD5 | 待實作 | 尚未驗收 |
 | AR0–AR6 | 待實作 | 尚未驗收 |
 
 ## MD0
@@ -37,3 +38,13 @@
 - 來源修正保留版本且隔離衝突；已完成棒與provisional版本分開。as_observed拒絕未來取得或legacy_unknown資料，重建模式有明確標示。
 - 隔離測試：分鐘證據、migrations、transaction、repair routing與原分鐘測試共25 passed。原遷移測試固定版本/表數已加入新migration；未刪除checksum保護。
 - 正式資料庫尚未遷移；writer/queue於MD3接線，不把基礎模組存在當成收集已啟用。
+
+## MD3
+
+- 加入DB lease佇列、120秒lease/30秒heartbeat、冪等單日工作、取消與安全錯誤、10/30/60分鐘有界重試。逾期但未知的請求blocked，不直接重派。
+- 原後端內新增stock-minute-archive工作；盤後16:35凍結母體後排隊，盤中不派送背景請求；P3受17:00–08:30與每日300次保守計數限制。
+- 共用原來源pool與1倍速guard，未知來源契約阻擋背景下載，未清除429證據；來源契約存於`.runtime/stock-minute-contracts.json`，支持逐ticker或market:instrument_type。
+- 新即時/歷史取得接入證據writer；尚未驗證契約時仍保留legacy路徑但研究quality為unknown；經驗證的證據採missing-only投影，不以新的來源版本覆寫原棒。
+- 新品質核心按分鐘解釋缺口並聚合；部分資料不是完整，成功返回稀疏資料會重試後保留partial。
+- 儲存限制同時量測新表data/index與分鐘檔案大小，保留20GiB/2GiB保護。
+- 46項隔離回歸通過（分鐘佇列/品質/證據、scheduler、fetcher、routing、history及migration）。沒有正式請求、來源能力認證或正式DB遷移；完整日驗收pending。

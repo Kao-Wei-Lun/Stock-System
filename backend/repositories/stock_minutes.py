@@ -1,5 +1,5 @@
 """MySQL-backed minute evidence. Reads do not mutate or contact providers."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from stock_bar_time import TZ, canonical
 from stock_minute_dataset import encoded, digest, aware
@@ -17,6 +17,69 @@ def unpack(row):
 
 
 class StockMinutesMixin:
+    async def minute_storage_bytes(self):
+        row=await self._fetchone('''SELECT COALESCE(SUM(DATA_LENGTH+INDEX_LENGTH),0) AS size
+            FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+            AND TABLE_NAME IN ('minute_bar_observations','minute_ingestion_jobs','minute_universe_manifests','minute_quality_daily','minute_dataset_manifests')''')
+        return int(row['size'])
+
+    async def enqueue_minute_job(self, value, now):
+        return await self._execute('''INSERT IGNORE INTO minute_ingestion_jobs
+            (job_key,ticker,state,priority,payload_json,created_at,updated_at)
+            VALUES (%s,%s,'queued',%s,%s,%s,%s)''',
+            (value['job_key'],value['ticker'],value['priority'],encoded(value),sqltime(now),sqltime(now)))
+
+    async def claim_minute_job(self, owner, now, *, allow_history=True):
+        async with self.transaction():
+            # Unknown abandoned work is blocked, never reclaimed on elapsed time alone.
+            await self._execute("UPDATE minute_ingestion_jobs SET state='blocked' WHERE state='running' AND lease_expires_at<%s",(sqltime(now),))
+            job=await self._fetchone('''SELECT * FROM minute_ingestion_jobs
+                WHERE state IN ('queued','retry_wait') AND (next_retry_at IS NULL OR next_retry_at<=%s)
+                AND priority<=%s ORDER BY priority,created_at,job_key LIMIT 1 FOR UPDATE SKIP LOCKED''',
+                (sqltime(now),3 if allow_history else 2))
+            if not job:return None
+            payload=unpack(job);days=payload.setdefault('request_days',{})
+            days[str(aware(now).date())]=days.get(str(aware(now).date()),0)+1
+            await self._execute('''UPDATE minute_ingestion_jobs SET state='running',attempts=attempts+1,
+                lease_owner=%s,lease_expires_at=%s,updated_at=%s,payload_json=%s WHERE job_key=%s''',
+                (owner,sqltime(aware(now)+timedelta(seconds=120)),sqltime(now),encoded(payload),job['job_key']))
+            return {**payload,'attempts':job['attempts']+1,'state':'running'}
+
+    async def heartbeat_minute_job(self, key, owner, now):
+        return await self._execute('''UPDATE minute_ingestion_jobs SET lease_expires_at=%s
+            WHERE job_key=%s AND lease_owner=%s AND state IN ('running','cancel_requested')''',
+            (sqltime(aware(now)+timedelta(seconds=120)),key,owner))
+
+    async def finish_minute_job(self, key, owner, result, now):
+        async with self.transaction():
+            row=await self._fetchone('SELECT * FROM minute_ingestion_jobs WHERE job_key=%s FOR UPDATE',(key,))
+            if not row or row['lease_owner']!=owner:return False
+            value=unpack(row);value['last_result']=result
+            log=value.setdefault('attempt_log',[]);log.append({'at':now,'state':result['state'],'reason_code':result.get('reason_code')})
+            state='cancelled' if row['state']=='cancel_requested' else result['state']
+            await self._execute('''UPDATE minute_ingestion_jobs SET state=%s,payload_json=%s,next_retry_at=%s,
+                updated_at=%s,lease_owner=NULL,lease_expires_at=NULL WHERE job_key=%s''',
+                (state,encoded(value),sqltime(result['next_retry_at']) if result.get('next_retry_at') else None,sqltime(now),key))
+            return True
+
+    async def minute_history_requests(self, day):
+        row=await self._fetchone('''SELECT COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(payload_json,%s)) AS UNSIGNED)),0) AS count
+            FROM minute_ingestion_jobs WHERE priority=3''',(f'$.request_days."{day}"',))
+        return int(row['count'])
+
+    async def list_minute_jobs(self, *, state=None, limit=100, offset=0, key=None):
+        terms=[];args=[]
+        for column,value in (('state',state),('job_key',key)):
+            if value is not None:terms.append(column+'=%s');args.append(value)
+        args.extend([min(max(int(limit),1),100),max(0,int(offset))])
+        rows=await self._fetchall('SELECT * FROM minute_ingestion_jobs'+(' WHERE '+' AND '.join(terms) if terms else '')+' ORDER BY created_at DESC,job_key LIMIT %s OFFSET %s',tuple(args))
+        return [{**unpack(r),'state':r['state'],'attempts':r['attempts'],'next_retry_at':str(r['next_retry_at']) if r['next_retry_at'] else None} for r in rows]
+
+    async def cancel_minute_job(self, key):
+        return await self._execute('''UPDATE minute_ingestion_jobs
+            SET state=CASE WHEN state='running' THEN 'cancel_requested' ELSE 'cancelled' END
+            WHERE job_key=%s AND state IN ('queued','retry_wait','partial','running','blocked')''',(key,))
+
     async def save_minute_observations(self, rows):
         """Evidence and missing-only legacy projection commit together.
 

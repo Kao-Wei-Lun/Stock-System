@@ -154,6 +154,7 @@ class HybridDataFetcher:
         self._fubon_manager = fubon_manager
         self._history_provider = fubon_manager
         self._empty_history_chunks = OrderedDict()
+        self.minute_recorder = None
 
     def configure_history_provider(self, provider):
         """Route history only; realtime quotes and intraday candles stay primary."""
@@ -234,7 +235,7 @@ class HybridDataFetcher:
     async def backfill_stock_minutes(self, ticker, start, end):
         from stock_minute_history import backfill_minutes
         return await backfill_minutes(self._history_provider, db, normalize_ticker(ticker), start, end,
-                                      intraday_manager=self._fubon_manager, finalize=True)
+                                      intraday_manager=self._fubon_manager, finalize=True, recorder=self.minute_recorder)
 
     def _should_use_fubon_stock_history(self, ticker: str, interval: str) -> bool:
         if not is_taiwan_stock_ticker(ticker):
@@ -274,6 +275,11 @@ class HybridDataFetcher:
             )
 
         rows = _merge_unique_rows(_rows_from_fubon_candles(response))
+        if normalized_interval == '1m' and self.minute_recorder is not None:
+            count = await self.minute_recorder(response, ticker)
+            if count is not None:
+                await db.log_sync(ticker, 'ok' if count else 'empty', count, '')
+                return count
         # A sparse or interrupted provider response must not erase valid days
         # between its first and last returned bars. The unique key handles updates.
         count = await db.upsert_ohlcv_batch(ticker, rows, normalized_interval)

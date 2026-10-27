@@ -1,0 +1,176 @@
+"""Resumable single-request stock-minute worker using the existing shared quota."""
+import asyncio
+from datetime import datetime, date, time, timedelta
+import json
+import os
+from pathlib import Path
+import shutil
+import uuid
+from time import monotonic
+from stock_bar_time import TZ
+from stock_minute_dataset import observations, digest, select_observations
+from stock_minute_history import minute_failure, MinuteDataError
+from stock_minute_coverage import assess, VERSION as QUALITY_VERSION
+from tw_trading_calendar import calendar
+
+VERSION='stock-minute-ingestion-v1'
+SUPPORTED={'stock','etf','etn','fund','reit'}
+
+
+def dispatch_allowed(now, priority):
+    t=now.time().replace(tzinfo=None)
+    if time(8,30)<=t<time(16,35):return False
+    if priority==3 and time(8,30)<=t<time(17):return False
+    return True
+
+
+def jobs_for(tickers, start, end, *, purpose='history', universe_id=None):
+    start,end=date.fromisoformat(str(start)),date.fromisoformat(str(end))
+    if start>end or (end-start).days>31 or start<date(2023,5,23):raise MinuteDataError('invalid_request_range')
+    if purpose not in ('archive','repair','history'):raise MinuteDataError('invalid_purpose')
+    import re
+    if not tickers or len(tickers)>5000 or any(not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?',t) for t in tickers):raise MinuteDataError('invalid_ticker')
+    result=[];day=start
+    while day<=end:
+        state=calendar.session(day)['status']
+        if state not in ('open','closed'):raise MinuteDataError('calendar_unavailable')
+        if state=='open':
+            for ticker in sorted(set(tickers)):
+                value={'ticker':ticker,'date':str(day),'interval':'1m','purpose':purpose,
+                       'universe_id':universe_id,'contract_version':VERSION,'priority':{'archive':1,'repair':2,'history':3}[purpose]}
+                value['job_key']=digest({k:v for k,v in value.items() if k!='universe_id'});result.append(value)
+        day+=timedelta(days=1)
+    return result
+
+
+class MinuteIngestion:
+    def __init__(self, db, provider, folder, *, contract_path=None, budget=None):
+        self.db,self.provider,self.folder=db,provider,Path(folder)
+        self.contract_path=Path(contract_path) if contract_path else self.folder.parent/'.runtime'/'stock-minute-contracts.json'
+        self.owner=f'{os.getpid()}:{uuid.uuid4().hex}'
+        self.lock=asyncio.Lock();self.budget=budget;self.last_status={'version':VERSION,'state':'not_started'}
+        self._seeded_dates=set()
+        self._storage_cache=None
+
+    def contracts(self):
+        if not self.contract_path.exists():return {}
+        data=json.loads(self.contract_path.read_text(encoding='utf-8'))
+        return data.get('contracts',{})
+
+    def capacity(self):
+        archive=self.folder/'minute_evidence'
+        used=sum(p.stat().st_size for p in archive.rglob('*') if p.is_file()) if archive.exists() else 0
+        free=shutil.disk_usage(self.folder).free
+        return {'used_bytes':used,'free_bytes':free,'budget_bytes':20*1024**3,
+                'allowed':used<20*1024**3 and free>=2*1024**3}
+
+    def contract_for(self, ticker):
+        from capital_flow import instrument
+        contracts=self.contracts();market='OTC' if ticker.endswith('.TWO') else 'TSE'
+        return contracts.get(ticker) or contracts.get(f'{market}:{instrument({"ticker":ticker})}',{})
+
+    async def storage_status(self):
+        now=monotonic()
+        if self._storage_cache and now-self._storage_cache[0]<60:return self._storage_cache[1]
+        value=await asyncio.to_thread(self.capacity)
+        value['database_bytes']=await self.db.minute_storage_bytes()
+        value['allowed']=value['allowed'] and value['database_bytes']+value['used_bytes']<value['budget_bytes']
+        self._storage_cache=(now,value)
+        return value
+
+    async def capture(self, payload, ticker, *, contract=None):
+        # Unknown contracts are still preserved as unknown evidence; they cannot
+        # silently become usable research through a UI setting.
+        if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
+        contract=contract or self.contract_for(ticker)
+        rows=observations(payload,ticker,received_at=datetime.now(TZ).isoformat(),contract=contract)
+        count=await self.db.save_minute_observations(rows)
+        # Until a source contract is verified keep the existing legacy writer,
+        # but never classify those legacy rows as research-ready evidence.
+        return count if contract.get('verified') and contract.get('evidence_ref') and contract.get('timestamp_label') in ('start','end') else None
+
+    async def enqueue(self, tickers, start, end, *, purpose='history', universe_id=None, dry_run=True, now=None):
+        now=now or datetime.now(TZ)
+        if date.fromisoformat(str(end))>now.date():raise MinuteDataError('invalid_request_range')
+        jobs=jobs_for(tickers,start,end,purpose=purpose,universe_id=universe_id)
+        if not dry_run:
+            for value in jobs:await self.db.enqueue_minute_job(value,now.isoformat())
+        return {'dry_run':dry_run,'estimated_requests':len(jobs),'minimum_spacing_seconds':1.1,
+                'minimum_spacing_duration_seconds':round(len(jobs)*1.1,1),'jobs':[j['job_key'] for j in jobs]}
+
+    async def archive_today(self, now):
+        if now.time().replace(tzinfo=None)<time(16,35) or calendar.session(now.date())['status']!='open':return
+        day=str(now.date())
+        if day in self._seeded_dates:return
+        existing=await self.db.list_minute_manifests('minute_universe_manifests',day,limit=1)
+        if existing:
+            value=existing[0]
+            await self.enqueue([r['ticker'] for r in value['members'] if r['instrument_type'] in SUPPORTED],day,day,
+                               purpose='archive',universe_id=digest(value),dry_run=False,now=now)
+            self._seeded_dates.add(day);return
+        from capital_flow import instrument
+        rows=await self.db.list_tw_equity_universe(active_only=True,include_etf=True,markets=['TSE','OTC'])
+        if not rows:return
+        members=[{'ticker':r['ticker'],'market':r.get('market'),'instrument_type':instrument(r),
+                  'universe_source_date':r.get('latest_snapshot_date'),'eligibility':'unknown'} for r in rows]
+        # Keep unknown statuses in the denominator. Dated exclusions are attached
+        # as evidence, never inferred from a failed candle request.
+        exclusions=await self.db.get_tw_day_exclusions([r['ticker'] for r in members],day,set())
+        value={'version':VERSION,'date':day,'available_at':now.isoformat(),'members':members,'dated_eligibility':exclusions,
+               'universe_basis':'current_database_registry','historical_universe_verified':False}
+        uid=digest(value)
+        # Freeze roster before seeding children. A crash resumes this SAME roster
+        # and stable per-symbol/day job keys, not a freshly selected winner set.
+        await self.db.save_minute_manifest('minute_universe_manifests',value,day=day,version=VERSION)
+        await self.enqueue([r['ticker'] for r in members if r['instrument_type'] in SUPPORTED],day,day,purpose='archive',universe_id=uid,dry_run=False,now=now)
+        self._seeded_dates.add(day)
+
+    async def tick(self, now=None):
+        if self.lock.locked():return 0
+        now=now or datetime.now(TZ)
+        if not dispatch_allowed(now,1):return 0
+        async with self.lock:
+            await self.archive_today(now)
+            if self.budget and (self.budget.factor!=1 or self.budget.cooldown_seconds>0):
+                self.last_status={'version':VERSION,'state':'blocked','reason_code':'quota_guard'};return 0
+            allow_history=dispatch_allowed(now,3) and await self.db.minute_history_requests(str(now.date()))<300
+            job=await self.db.claim_minute_job(self.owner,now.isoformat(),allow_history=allow_history)
+            if not job:return 0
+            async def heartbeat():
+                while True:
+                    await asyncio.sleep(30)
+                    await self.db.heartbeat_minute_job(job['job_key'],self.owner,datetime.now(TZ).isoformat())
+            pulse=asyncio.create_task(heartbeat())
+            try:
+                contract=self.contract_for(job['ticker'])
+                if not contract.get('verified') or not contract.get('evidence_ref') or contract.get('timestamp_label') not in ('start','end') or contract.get('volume_unit') not in ('shares','lots'):
+                    raise MinuteDataError('source_contract_unverified')
+                if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
+                if job['date']>=str(now.date()) and now.time().replace(tzinfo=None)<time(16,35):raise MinuteDataError('source_not_final')
+                payload=await self.provider.fetch_stock_historical_candles(job['ticker'].split('.')[0],
+                    from_date=job['date'],to_date=job['date'],timeframe='1',adjusted=False,sort='asc')
+                received=observations(payload,job['ticker'],received_at=datetime.now(TZ).isoformat(),contract=contract)
+                if any(r['bar_start'][:10]!=job['date'] for r in received):raise MinuteDataError('source_not_final')
+                await self.db.save_minute_observations(received)
+                cutoff=datetime.now(TZ).isoformat()
+                rows=await self.db.read_minute_observations(job['ticker'],job['date']+'T00:00:00+08:00',job['date']+'T23:59:59+08:00')
+                selected=select_observations(rows,cutoff=cutoff,mode='as_observed')
+                quality=assess(job['ticker'],job['date'],selected,cutoff=cutoff,session_status=calendar.session(job['date'])['status'])
+                await self.db.save_minute_manifest('minute_quality_daily',quality,day=job['date'],ticker=job['ticker'],version=QUALITY_VERSION)
+                result={'state':'succeeded' if quality['status']=='complete' else 'partial','reason_code':'complete' if quality['status']=='complete' else 'pending_coverage_check','quality':quality['status'],'received':len(received)}
+                if result['state']=='partial' and job['attempts']<=3:
+                    result.update(state='retry_wait',next_retry_at=(datetime.now(TZ)+timedelta(minutes=(10,30,60)[job['attempts']-1])).isoformat())
+            except asyncio.CancelledError:
+                await self.db.finish_minute_job(job['job_key'],self.owner,{'state':'blocked','reason_code':'request_lifecycle_unknown'},datetime.now(TZ).isoformat())
+                raise
+            except Exception as exc:
+                error=minute_failure(exc)
+                retry=error['reason_code'] in ('source_not_final','not_found_unknown','provider_timeout','connection_failed','rate_limited') and job['attempts']<=3
+                result={'state':'retry_wait' if retry else 'blocked',**error}
+                if retry:result['next_retry_at']=(datetime.now(TZ)+timedelta(minutes=(10,30,60)[job['attempts']-1])).isoformat()
+            finally:
+                pulse.cancel()
+                await asyncio.gather(pulse,return_exceptions=True)
+            await self.db.finish_minute_job(job['job_key'],self.owner,result,datetime.now(TZ).isoformat())
+            self.last_status={'version':VERSION,'at':datetime.now(TZ).isoformat(),**result}
+            return 1
