@@ -171,10 +171,13 @@ class PlanStore:
         key=digest([plan['plan_id'],plan['revision'],result['lifecycle_status'],result.get('reason_code'),result.get('bar_end')])
         event={**result,'event_id':key,'plan_id':plan['plan_id'],'revision':plan['revision'],'ticker':plan['ticker'],
                'strategy_id':plan['strategy_id'],'strategy_version':plan['strategy_version'],'research_only':True,'observed_at':now.isoformat()}
+        if result.get('available_at'):
+            event['source_available_at']=result['available_at']
+            event['available_at']=max(now,aware(result['available_at'])).isoformat()
         c=self.connect(True)
         try:
             c.execute('INSERT OR IGNORE INTO plan_events VALUES (?,?,?,?,?)',(key,plan['plan_id'],plan['revision'],now.isoformat(),encoded(event)));c.commit()
-            return event
+            return json.loads(c.execute('SELECT payload FROM plan_events WHERE event_id=?',(key,)).fetchone()[0])
         finally:c.close()
 
     def cancel(self,identity,*,now=None):

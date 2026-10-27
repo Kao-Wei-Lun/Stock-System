@@ -77,6 +77,8 @@ opportunity_service.flow_stream = stock_flow_stream
 from stock_plan_service import StockPlanService
 stock_plan_service = StockPlanService(db, Path(__file__).resolve().parents[1]/'log', minute_ingestion)
 opportunity_service.stock_plans = stock_plan_service
+from stock_research_runs import StockResearchService
+stock_research_service = StockResearchService(db, stock_plan_service, Path(__file__).resolve().parents[1]/'log')
 fubon_futopt_provider.configure_margin_manager_provider(fubon_realtime_pool.get_futures_manager)
 quote_provider = HybridQuoteProvider(fubon_quote_provider, yahoo_quote_provider)
 external_notifier = ExternalNotificationDispatcher.from_env()

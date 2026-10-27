@@ -631,6 +631,7 @@ async def lifespan(app: FastAPI):
     futopt_refresh_coordinator.startup()
     validate_runtime_environment()
     await init_db()
+    __import__('providers').stock_research_service.start()
     # Recorder attaches only after schema migration, outside test lifespans.
     fetcher.minute_recorder = __import__('providers').minute_ingestion.capture
     await db.ensure_default_watchlist(DEFAULT_WATCHLIST, DEFAULT_WATCH_GROUP_NAME)
@@ -655,6 +656,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         from providers import history_quota_monitor
+        await __import__('providers').stock_research_service.stop()
         await history_quota_monitor.shutdown()
         await operational_metrics_service.shutdown()
         await background_scheduler.shutdown()
@@ -815,6 +817,8 @@ from routers import stock_minutes
 app.include_router(stock_minutes.router)
 from routers import stock_plans
 app.include_router(stock_plans.router)
+from routers import stock_research
+app.include_router(stock_research.router)
 
 
 if __name__ == "__main__":
