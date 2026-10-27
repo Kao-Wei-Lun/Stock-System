@@ -1,0 +1,136 @@
+"""Bounded local research reads; GET never repairs missing data."""
+from collections import Counter
+from datetime import date, datetime, timedelta
+from typing import Literal
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+from database import db
+from providers import minute_ingestion
+from stock_bar_time import TZ
+from stock_minute_dataset import aware, select_observations, dataset_manifest, digest
+from stock_minute_coverage import assess, aggregate, VERSION
+from tw_trading_calendar import calendar
+
+router=APIRouter(prefix='/api/market-data/minutes',tags=['stock-minute-research'])
+TICKER=r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$'
+
+
+@router.get('/coverage')
+async def coverage(date:date, market:str|None=None, type:str|None=None, status:str|None=None,
+                   page:int=Query(1,ge=1),page_size:int=Query(100,ge=1,le=200)):
+    manifests=await db.list_minute_manifests('minute_universe_manifests',str(date),limit=1)
+    quality={r['ticker']:r for r in await db.minute_quality_summary(str(date))}
+    members=manifests[0]['members'] if manifests else []
+    items=[{**r,**quality.get(r['ticker'],{'status':'unknown','coverage_pct':None,'reason_codes':['not_collected']})} for r in members
+           if (market is None or r.get('market')==market) and (type is None or r.get('instrument_type')==type)]
+    counts=Counter(r['status'] for r in items);total=len(items)
+    applicable=sum(r.get('applicable_minutes',0) for r in items);resolved=sum(r.get('resolved_minutes',0) for r in items)
+    filtered=[r for r in items if status is None or r['status']==status]
+    return {'schema_version':VERSION,'date':str(date),'status':'available' if manifests else 'universe_unavailable',
+            'universe_count':total,'counts':dict(counts),'complete_instrument_pct':100*counts['complete']/total if total else None,
+            'assessed_minute_coverage_pct':100*resolved/applicable if applicable else None,
+            'notice':'分鐘比例僅含已稽核區間；未收集標的仍列未知，不能視為全市場完整。',
+            'items':filtered[(page-1)*page_size:page*page_size],'total':len(filtered),'page':page,
+            'runtime':minute_ingestion.last_status}
+
+
+@router.get('/jobs')
+async def jobs(state:str|None=None,cursor:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=100)):
+    values=await db.list_minute_jobs(state=state,limit=limit,offset=cursor)
+    return {'items':values,'next_cursor':cursor+len(values) if len(values)==limit else None}
+
+
+@router.get('/jobs/{identity}')
+async def job(identity:str):
+    values=await db.list_minute_jobs(key=identity,limit=1)
+    if not values:raise HTTPException(404,'工作不存在')
+    return values[0]
+
+
+@router.post('/jobs/{identity}/cancel')
+async def cancel(identity:str):
+    await job(identity)
+    changed=await db.cancel_minute_job(identity)
+    return {'changed':bool(changed),'notice':'只停止後續派送；已送出的來源請求待完成後結束。'}
+
+
+class Backfill(BaseModel):
+    tickers:list[str]=Field(default_factory=list,max_length=5000)
+    universe_id:str|None=None
+    start:date
+    end:date
+    purpose:Literal['archive','repair','history']='history'
+    dry_run:bool=True
+
+
+@router.post('/backfills')
+async def backfill(payload:Backfill):
+    tickers=payload.tickers
+    if payload.universe_id:
+        manifest=await db.get_minute_manifest('minute_universe_manifests',payload.universe_id)
+        if not manifest:raise HTTPException(404,'母體不存在')
+        tickers=[r['ticker'] for r in manifest['members'] if r.get('instrument_type') in ('stock','etf','etn','fund','reit')]
+    try:
+        result=await minute_ingestion.enqueue(tickers,payload.start,payload.end,purpose=payload.purpose,
+            universe_id=payload.universe_id,dry_run=payload.dry_run)
+    except ValueError as exc:raise HTTPException(422,getattr(exc,'reason_code','invalid_request')) from exc
+    from fastapi.responses import JSONResponse
+    return JSONResponse(result,status_code=200 if payload.dry_run else 202)
+
+
+async def bounded_rows(ticker,start,end,cutoff,mode):
+    low,high,at=aware(start),aware(end),aware(cutoff)
+    if low>=high or (high-low)>timedelta(days=7) or at>datetime.now(TZ):raise ValueError('invalid_range_or_cutoff')
+    days=[];day=low.date()
+    while day<=high.date():
+        if calendar.session(day)['status']=='open':days.append(day)
+        day+=timedelta(days=1)
+    if len(days)>5:raise ValueError('maximum_five_sessions')
+    rows=await db.read_minute_observations(ticker,low.isoformat(),high.isoformat(),limit=10000)
+    if len(rows)>=10000:raise ValueError('revision_limit_reduce_range')
+    return select_observations(rows,cutoff=cutoff,mode=mode),days,rows
+
+
+@router.get('/bars')
+async def bars(ticker:str=Query(pattern=TICKER),start:datetime=Query(),end:datetime=Query(),cutoff:datetime=Query(),
+               interval:Literal['1m','5m','15m']='1m',mode:Literal['as_observed','research_reconstructed']='as_observed',
+               cursor:int=Query(0,ge=0),limit:int=Query(2000,ge=1,le=2000)):
+    try:selected,days,_=await bounded_rows(ticker,start,end,cutoff,mode)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+    items=[];quality=[]
+    for day in days:
+        q=assess(ticker,str(day),selected,cutoff=cutoff,session_status='open')
+        quality.append({k:v for k,v in q.items() if k!='minutes'})
+        items.extend(aggregate(selected,q,int(interval[:-1])))
+    items=[r for r in items if aware(start)<=aware(r['bar_start'])<aware(end)]
+    return {'mode':mode,'interval':interval,'price_basis':'unadjusted','volume_unit':'shares','quality':quality,
+            'data_revision':digest([r.get('revision_ids',[]) for r in selected]),
+            'items':items[cursor:cursor+limit],'next_cursor':cursor+limit if len(items)>cursor+limit else None,
+            'notice':'事後重建不代表當時已知；缺棒不可當成無成交。'}
+
+
+class Dataset(BaseModel):
+    ticker:str=Field(pattern=TICKER)
+    start:datetime
+    end:datetime
+    cutoff:datetime
+    mode:Literal['as_observed','research_reconstructed']='as_observed'
+    universe_id:str
+
+
+@router.post('/datasets',status_code=201)
+async def dataset(payload:Dataset):
+    universe=await db.get_minute_manifest('minute_universe_manifests',payload.universe_id)
+    if not universe:raise HTTPException(404,'母體不存在')
+    if payload.ticker not in {m['ticker'] for m in universe['members']}:raise HTTPException(422,'標的不在指定母體')
+    try:
+        selected,days,raw=await bounded_rows(payload.ticker,payload.start,payload.end,payload.cutoff,payload.mode)
+        value=dataset_manifest(raw,cutoff=payload.cutoff,mode=payload.mode,universe_id=payload.universe_id,quality_version=VERSION)
+        value['range']={'start':payload.start.isoformat(),'end':payload.end.isoformat()}
+        value['quality']=[assess(payload.ticker,str(d),selected,cutoff=payload.cutoff,session_status='open') for d in days]
+        # Include range and quality in identity; different requests cannot collide.
+        from stock_minute_dataset import digest
+        value['dataset_id']=digest({k:v for k,v in value.items() if k not in ('created_at','dataset_id')})
+        await db.save_minute_manifest('minute_dataset_manifests',value,day=str(payload.start.date()),version=value['schema_version'])
+        return value
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc

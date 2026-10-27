@@ -51,5 +51,7 @@ def aggregate(rows, coverage, minutes):
                            'quality':status,'source':'local_aggregation','interval':f'{minutes}m','open':valid[0]['open'],
                            'high':max(r['high'] for r in valid),'low':min(r['low'] for r in valid),'close':valid[-1]['close'],
                            'volume_shares':sum(r['volume_shares'] for r in valid),
+                           'available_at':max((r.get('available_at') for r in valid if r.get('available_at')),default=None),
+                           'price_basis':'unadjusted', 'volume_unit':'shares',
                            'source_ids':[r['observation_id'] for r in valid]})
     return result

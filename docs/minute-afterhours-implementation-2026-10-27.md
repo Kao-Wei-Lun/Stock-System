@@ -8,7 +8,8 @@
 | MD1 | 程式與隔離測試完成，未部署 | 33 passed；當日/歷史分流、完成棒、錯誤去識別 |
 | MD2 | 儲存契約與隔離測試完成；正式遷移/容量/接線待後續階段 | 25 passed；新增5表，不改原schema checksum |
 | MD3 | 收集接線/持久佇列與隔離測試完成，來源契約/正式環境驗收待MD5 | 46 passed |
-| MD4–MD5 | 待實作 | 尚未驗收 |
+| MD4 | 品質API與健康面板完成基本測試；完整生產驗收待MD5 | backend 15 passed；frontend 344 passed/1 skipped；build通過 |
+| MD5 | 待正式驗收 | 尚未驗收 |
 | AR0–AR6 | 待實作 | 尚未驗收 |
 
 ## MD0
@@ -48,3 +49,11 @@
 - 新品質核心按分鐘解釋缺口並聚合；部分資料不是完整，成功返回稀疏資料會重試後保留partial。
 - 儲存限制同時量測新表data/index與分鐘檔案大小，保留20GiB/2GiB保護。
 - 46項隔離回歸通過（分鐘佇列/品質/證據、scheduler、fetcher、routing、history及migration）。沒有正式請求、來源能力認證或正式DB遷移；完整日驗收pending。
+
+## MD4
+
+- 新增coverage/jobs/cancel/bars/backfills/datasets API；GET不抓行情，回補預設dry-run，實際工作202排隊。查詢最多5交易日/10,000來源revision；超限要求縮小範圍，不靜默截斷。
+- 母體內未收集標的列unknown；無母體不是0機會。5/15分聚合缺棒仍partial，不補造OHLC。
+- 機會面板增加「分鐘資料健康與回補」：日期、市場/品質篩選、分頁、缺漏提示與回補預覽。來源錯誤不呈現成完整率0。
+- 基本隔離API/品質/佇列/證據15 passed；全前端344 passed、1既有skip，正式建置通過。新增API與UI未代替正式MySQL整合、來源契約與效能門檻驗收。
+- dataset建立目前為單檔最多5交易日的有界manifest；大型研究需組合多個manifest，不在GET擴大掃描。

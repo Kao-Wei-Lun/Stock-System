@@ -46,6 +46,7 @@
     <CapitalFlowPanel />
     <PortfolioBudgetPanel :snapshot-as-of="snapshot.as_of" />
     <CalendarMonitorPanel />
+    <MinuteDataHealthPanel />
     <details v-if="snapshot.market_discovery" aria-label="全市場觀察候選"><summary>全市場觀察候選（{{ snapshot.market_discovery.items?.length || 0 }}）</summary>
       <p>{{ snapshot.market_discovery.notice }}</p>
       <p>多日特徵可用 {{ snapshot.market_discovery.feature_coverage ?? '未提供' }} 檔；盤中抗跌基準為有效樣本中位數，非加權指數。</p>
@@ -82,6 +83,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import PortfolioBudgetPanel from './PortfolioBudgetPanel.vue';
 import CalendarMonitorPanel from './CalendarMonitorPanel.vue';
 import CapitalFlowPanel from './CapitalFlowPanel.vue';
+import MinuteDataHealthPanel from './MinuteDataHealthPanel.vue';
 const snapshot = ref({ items: [], events: [] });
 const loading = ref(false);
 const error = ref('');

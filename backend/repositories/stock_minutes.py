@@ -139,3 +139,14 @@ class StockMinutesMixin:
         params.extend([min(max(int(limit),1),200),max(0,int(offset))])
         return [unpack(r) for r in await self._fetchall(f'''SELECT payload_json FROM {table}
             WHERE trade_date=%s{clause} ORDER BY available_at DESC,record_id LIMIT %s OFFSET %s''',tuple(params))]
+
+    async def minute_quality_summary(self, day):
+        rows=await self._fetchall('''SELECT JSON_REMOVE(payload_json,'$.minutes') AS payload_json FROM (
+            SELECT payload_json,ROW_NUMBER() OVER(PARTITION BY ticker ORDER BY available_at DESC,record_id DESC) AS rn
+            FROM minute_quality_daily WHERE trade_date=%s) AS ranked WHERE rn=1''',(day,))
+        return [unpack(r) for r in rows]
+
+    async def get_minute_manifest(self, table, identity):
+        if table not in MANIFEST_TABLES:raise ValueError('invalid_manifest_table')
+        row=await self._fetchone(f'SELECT payload_json FROM {table} WHERE record_id=%s',(identity,))
+        return unpack(row) if row else None
