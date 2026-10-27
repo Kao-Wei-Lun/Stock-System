@@ -15,7 +15,7 @@ def test_runtime_check_requires_new_api_and_completed_warmup(monkeypatch,degrade
         if url.endswith('/api/ready'):value={'ready':True,'degraded':degraded,'status':'ready_degraded' if degraded else 'ready'}
         elif url.endswith('/api/scheduler/health'):value={'running':True,'active_count':24,'status':'running','failed_count':0,'business_failed_count':0}
         elif missing:raise HTTPError(url,404,'Not Found',{},None)
-        else:value={'runtime_version':'market-coverage-v1','status':'waiting','as_of':None}
+        else:value={'runtime_version':module.VERSION,'status':'waiting','as_of':None}
         return BytesIO(json.dumps(value).encode())
     monkeypatch.setattr(module.urllib.request,'urlopen',open_url)
     assert module.check_runtime('http://127.0.0.1:8001')['status']==expected

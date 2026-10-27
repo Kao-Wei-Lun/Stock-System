@@ -43,9 +43,12 @@ def _finite(value):
         return False
 
 
-def _quote_reason(row, now):
+def _quote_reason(row, now, *, observation_only=False):
+    # The default remains the strict trading-context rule. Observation coverage
+    # may include quiet stocks, but never supplies new signals or a fresh price.
     if (not all(_finite(row.get(k)) for k in ('price', 'volume', 'change_pct'))
-            or float(row['price']) <= 0 or float(row['volume']) <= 0):
+            or float(row['price']) <= 0 or float(row['volume']) < 0
+            or (not observation_only and float(row['volume']) == 0)):
         return 'invalid_quote'
     try:
         stamp = datetime.fromisoformat(str(row.get('quote_timestamp')).replace('Z', '+00:00'))
@@ -59,7 +62,7 @@ def _quote_reason(row, now):
     if stamp > now:
         return 'future_quote'
     cutoff = min(now, datetime.combine(now.date(), time(13, 30), TZ))
-    return 'stale_quote' if (cutoff - stamp).total_seconds() > 180 else None
+    return 'stale_quote' if not observation_only and (cutoff - stamp).total_seconds() > 180 else None
 
 
 def _stats(entries):
@@ -110,12 +113,23 @@ def build_market_breadth(universe, snapshots, now):
                        'snapshot_market' if payload.get('market') != market else
                        'snapshot_date' if str(payload.get('date')) != day else None)
         entries, sectors, dates = [], defaultdict(list), set()
+        observation_counts = Counter()
+        observation_reasons = Counter()
+        try:
+            from capital_flow import frame_time
+            source_stamp = frame_time(payload)
+            source_fresh = (source_stamp.date() == now.date()
+                            and time(9) <= source_stamp.time().replace(tzinfo=None) <= time(13, 35)
+                            and 0 <= (now-source_stamp).total_seconds() <= 180)
+        except (ValueError, TypeError, KeyError):
+            source_fresh = False
         for ticker, rows in sorted(members.items()):
             signatures = {(str(r.get('latest_snapshot_date')), str(r.get('sector') or '未分類')) for r in rows}
             dates.update(d for d, _ in signatures)
             sector = str(rows[0].get('sector') or '未分類') if len(signatures) == 1 else '未分類'
             reason = base_reason
             quote_rows = quotes.get(ticker, [])
+            identity_valid = False
             if not reason:
                 if len(signatures) != 1:
                     reason = 'universe_conflict'
@@ -128,7 +142,20 @@ def build_market_breadth(universe, snapshots, now):
                 elif not stock_candidate(quote_rows[0], market):
                     reason = 'invalid_quote'
                 else:
+                    identity_valid = True
                     reason = _quote_reason(quote_rows[0], now)
+            observation_reason = reason
+            if identity_valid:
+                row = quote_rows[0]
+                observation_reason = ('snapshot_stale' if not source_fresh else
+                                      'trial' if row.get('is_trial') else
+                                      _quote_reason(row, now, observation_only=True))
+                if observation_reason is None:
+                    category = ('zero_volume' if float(row['volume']) == 0 else
+                                'older_quote' if reason == 'stale_quote' else 'recent_quote')
+                    observation_counts[category] += 1
+            if observation_reason:
+                observation_reasons[observation_reason] += 1
             entry = (ticker, float(quote_rows[0]['change_pct']) if not reason else None, reason)
             entries.append(entry)
             sectors[sector].append(entry)
@@ -138,6 +165,10 @@ def build_market_breadth(universe, snapshots, now):
                   'partial' if stats['unavailable'] or unknown else 'available')
         markets.append({'market': market, 'status': status, 'reason': REASONS.get(base_reason, ''),
                         'received_count':sum(bool(quotes.get(ticker)) for ticker in members),
+                        'observation_count':sum(observation_counts.values()),
+                        'observation_counts':dict(observation_counts),
+                        'observation_exclusions':dict(observation_reasons),
+                        'snapshot_fresh':source_fresh,
                         'snapshot_date': payload.get('date'), 'snapshot_time': payload.get('time'),
                         'universe_dates': sorted(dates), 'unregistered_stock_count': len(unknown),
                         **stats, 'sectors': [{'sector': s, **_stats(v)} for s, v in sorted(sectors.items())]})

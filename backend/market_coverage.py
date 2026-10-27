@@ -9,12 +9,14 @@ from opportunity_queue import save_json
 from stock_bar_time import instant
 from tw_trading_calendar import calendar
 
-VERSION = 'market-coverage-v1'
+VERSION = 'market-coverage-v2'
+LEGACY_VERSION = 'market-coverage-v1'
 REASONS = {
     'missing_start': '缺少區間起點', 'snapshot_gap': '快照間隔缺漏',
     'missing_member': '區間內缺少標的', 'invalid_amount': '成交額無效',
     'amount_decreased': '累計成交額回退', 'trial': '區間含試撮資料',
     'classification_changed': '商品或產業分類改變',
+    'snapshot_stale': '市場快照過期或時間無效',
 }
 
 
@@ -64,6 +66,12 @@ def build_coverage(flow, breadth, stream, now):
             'quote_source_at':quote_time,'breadth_as_of':breadth.get('as_of'),
             'expected_stocks':b.get('universe_count') or None,
             'received_stocks':b.get('received_count'),'valid_quotes':b.get('valid_count'),
+            'received_coverage_pct':ratio(b.get('received_count'),b.get('universe_count')),
+            'observable_quotes':b.get('observation_count'),
+            'observation_coverage_pct':ratio(b.get('observation_count'),b.get('universe_count')),
+            'observation_counts':b.get('observation_counts',{}),
+            'observation_exclusions':b.get('observation_exclusions',{}),
+            'snapshot_fresh':b.get('snapshot_fresh',False),
             'quote_coverage_pct':ratio(b.get('valid_count'),b.get('universe_count')),
             'quote_exclusions':b.get('exclusions',[]),
             'unregistered_stocks':b.get('unregistered_stock_count'),
@@ -76,6 +84,10 @@ def build_coverage(flow, breadth, stream, now):
               for n in (1,5)}
     value={
         'version':VERSION,'as_of':instant(now).isoformat(),'markets':markets,
+        'collection':breadth.get('collection',{}),
+        'source_errors':breadth.get('source_errors',[]),
+        'flow_source_errors':flow.get('source_errors',[]),
+        'coverage_metric':'observable_quote_v2',
         'stream':{'as_of':stream.get('as_of'),
                   'desired':len(subscriptions['desired_tickers']) if 'desired_tickers' in subscriptions else None,
                   'assigned':len(subscriptions['assigned_tickers']) if 'assigned_tickers' in subscriptions else None,
@@ -100,7 +112,7 @@ def present_coverage(value, now):
     value['status']=('waiting' if not value.get('as_of') else
                      'historical' if value['session']!='open' else
                      'stale' if value['stale'] or not all(m['fresh'] for m in value['markets']) else
-                     'available' if all(m['quote_coverage_pct']==100 and m['windows']['5']['coverage_pct']==100 for m in value['markets']) else 'partial')
+                     'available' if all(m.get('observation_coverage_pct' if value.get('version')==VERSION else 'quote_coverage_pct')==100 and m['windows']['5']['coverage_pct']==100 for m in value['markets']) else 'partial')
     return value
 
 
@@ -108,6 +120,9 @@ def save_coverage(folder, value):
     from flow_storage import check_storage
     check_storage(Path(folder))
     stamp=instant(value['as_of'])
+    # Keep every attempt for diagnosis even when two completions share a minute.
+    # The minute summary remains compatible and never manufactures extra slots.
+    save_json(Path(folder)/'market_coverage'/str(stamp.date())/'attempts'/f'{stamp:%H%M%S_%f}.json',value)
     save_json(Path(folder)/'market_coverage'/str(stamp.date())/f'{stamp:%H%M}.json',value)
     save_json(Path(folder)/'market_coverage'/'latest.json',value)
 

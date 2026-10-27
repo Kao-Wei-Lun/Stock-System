@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 import json
 
 from coverage_audit import audit_coverage
-from market_coverage import VERSION
+from market_coverage import VERSION, LEGACY_VERSION
 
 START=datetime.fromisoformat('2026-10-21T09:15:00+08:00')
 
@@ -11,7 +11,7 @@ def write_day(folder, count=251, mutate=None):
     path=folder/'market_coverage'/'2026-10-21';path.mkdir(parents=True,exist_ok=True)
     for i in range(count):
         stamp=START+timedelta(minutes=i)
-        value={'version':VERSION,'as_of':stamp.isoformat(),'markets':[
+        value={'version':LEGACY_VERSION,'as_of':stamp.isoformat(),'markets':[
             {'market':m,'source_at':stamp.isoformat(),'quote_source_at':stamp.isoformat(),
              'breadth_as_of':stamp.isoformat(),'expected_stocks':100,'quote_coverage_pct':99,
              'windows':{'5':{'expected_stocks':100,'coverage_pct':98,'end':stamp.isoformat(),'diagnostics_available':True}}}
