@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from data_fetcher import normalize_ticker
 from fubon_symbols import fubon_market_to_ticker
+from history_diagnostics import history_context
 
 
 SUPPORTED_HISTORY_INTERVALS = {"1d", "1wk", "1mo"}
@@ -327,8 +328,9 @@ class TaiwanHistoryBackfillService:
 
         try:
             # A stalled provider must not block every later stock in the report universe.
-            fetch = self._fetch_and_store_history(normalized_ticker, period=period, interval=normalized_interval)
-            rows_synced = await asyncio.wait_for(fetch, timeout=90) if recent_only else await fetch
+            with history_context(caller='daily_gap_sync' if recent_only else 'history_backfill', force=force_full):
+                fetch = self._fetch_and_store_history(normalized_ticker, period=period, interval=normalized_interval)
+                rows_synced = await asyncio.wait_for(fetch, timeout=90) if recent_only else await fetch
             latest_row = await self.db.get_latest_ohlcv(normalized_ticker, normalized_interval)
             latest_date = _latest_row_date(latest_row)
             current = bool(latest_date and (not target_date or normalized_interval != "1d" or latest_date >= target_date))

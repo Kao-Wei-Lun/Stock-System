@@ -12,12 +12,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fubon_history_pool import HISTORY_PROBE_PHASE
+from history_diagnostics import sanitize_event
 
 TZ = ZoneInfo("Asia/Taipei")
 
 
 def summarize(events, *, started, elapsed, accounts):
-    events = [e for e in events if e["phase"] == "accelerated"
+    events = [e for e in events if e.get('event_kind','request_completed') == 'request_completed' and e["phase"] == "accelerated"
               and started <= e["started"] < started + elapsed]
     successes = [e for e in events if e["outcome"] == "success"]
     counts = Counter(e["account_id"] for e in successes)
@@ -105,10 +106,14 @@ class HistoryQuotaMonitor:
         return hashlib.sha256(json.dumps(identities).encode()).hexdigest()
 
     def record(self, event):
-        row = {**event, "at": datetime.now(TZ).isoformat()}
+        row = {**sanitize_event(event), "at": datetime.now(TZ).isoformat()}
         self.events.append(row)
-        self.totals[(row.get("account_id"), "requests")] += 1
-        self.totals[(row.get("account_id"), row["outcome"])] += 1
+        if row['event_kind'] == 'request_completed':
+            self.totals[(row.get("account_id"), "requests")] += 1
+            self.totals[(row.get("account_id"), row["outcome"])] += 1
+            self.totals[(row.get("account_id"), 'category:'+row['error_category'])] += 1
+        else:
+            self.totals[(row.get("account_id"), row['event_kind'])] += 1
         if row["outcome"] != "success":
             self.last_failure = row["at"]
             self.approved_signature = None
@@ -142,7 +147,7 @@ class HistoryQuotaMonitor:
         if self.approved_signature and signature != self.approved_signature:
             self.budget.reset()
             self.approved_signature = None
-        recent = [e for e in self.events if e["started"] >= time.monotonic()-60]
+        recent = [e for e in self.events if e['event_kind']=='request_completed' and e["started"] >= time.monotonic()-60]
         return {"running": bool(self.task and not self.task.done()), "phase": self.phase,
                 "factor": self.budget.factor, "storage_error": self.storage_error,
                 "last_failure_at": self.last_failure or None,
@@ -151,11 +156,18 @@ class HistoryQuotaMonitor:
                               "requests_since_start": self.totals[(key, "requests")],
                               "successes_since_start": self.totals[(key, "success")],
                               "rate_limits_since_start": self.totals[(key, "rate_limited")],
+                              "errors_since_start": self.totals[(key, "error")],
+                              "caller_cancellations_since_start": self.totals[(key, "caller_cancelled")],
+                              "queue_cancellations_since_start": self.totals[(key, "queue_cancelled")],
+                              "error_categories": {category.split(':',1)[1]:count for (account,category),count in self.totals.items()
+                                                   if account==key and category.startswith('category:') and category!='category:none' and count},
                               "requests_last_60s": sum(e.get("account_id") == key for e in recent)}
                              for key in self.pool._connected()],
                 "latest": self.results[-1] if self.results else None,
                 "quota_independence": "not_supported_by_test" if self._observed_limit(signature) else "unconfirmed",
                 "aggregate_limit_observed": self._observed_limit(signature),
+                "diagnostics_version": "history-download-diagnostics-v2",
+                "recent_failures": [e for e in self.events if e['outcome']!='success'][-20:],
                 "automatic_maximum_factor": 2}
 
     def start(self):

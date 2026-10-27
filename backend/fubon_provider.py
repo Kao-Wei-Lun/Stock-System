@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Optional
 
 from security_sanitizer import redact_sensitive_text, secret_values_from_account
 from fubon_history_pool import StockCandleBudget, HISTORY_PROBE_PHASE
+from history_diagnostics import history_context
 
 
 log = logging.getLogger(__name__)
@@ -797,10 +798,11 @@ class FubonSDKManager:
                 kwargs["sort"] = str(sort)
             return candles(**kwargs)
 
-        return await self._call_marketdata_rest(
-            self.get_rest_stock, _fetch_sync, operation="stock intraday candles",
-            candle_budget=self.stock_candle_budget,
-        )
+        with history_context(symbol=symbol, parameters={'kind':'intraday','timeframe':timeframe,'sort':sort}):
+            return await self._call_marketdata_rest(
+                self.get_rest_stock, _fetch_sync, operation="stock intraday candles",
+                candle_budget=self.stock_candle_budget,
+            )
 
     async def fetch_stock_historical_candles(
         self,
@@ -830,10 +832,12 @@ class FubonSDKManager:
                 kwargs["sort"] = str(sort)
             return candles(**kwargs)
 
-        return await self._call_marketdata_rest(
-            self.get_rest_stock, _fetch_sync, operation="stock historical candles",
-            candle_budget=self.stock_candle_budget,
-        )
+        with history_context(symbol=symbol, parameters={'kind':'history','from':from_date,'to':to_date,
+                                                       'timeframe':timeframe,'adjusted':adjusted,'sort':sort}):
+            return await self._call_marketdata_rest(
+                self.get_rest_stock, _fetch_sync, operation="stock historical candles",
+                candle_budget=self.stock_candle_budget,
+            )
 
     async def fetch_stock_snapshot_quotes(
         self,

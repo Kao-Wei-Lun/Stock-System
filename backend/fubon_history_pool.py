@@ -5,16 +5,13 @@ import asyncio
 import time
 from collections import defaultdict
 from contextvars import ContextVar
+from history_diagnostics import failure_details, safe_context
 
 HISTORY_PROBE_PHASE = ContextVar("history_probe_phase", default=None)
 
 
 def is_rate_limited(error: Exception) -> bool:
-    status = getattr(error, "status_code", None) or getattr(error, "status", None)
-    text = str(error).lower().replace(" ", "")
-    return str(status) == "429" or any(
-        token in text for token in ("ratelimit", "status:429", 'statuscode":429')
-    )
+    return failure_details(error)['error_category'] == 'rate_limited'
 
 
 class StockCandleBudget:
@@ -75,18 +72,22 @@ class StockCandleBudget:
             self._next_at = started + 1.1 / factor
             self._account_next[account_id] = started + 1.1
             outcome = "success"
+            details = {'error_category': 'none', 'http_status': None}
             try:
                 result = await request()
                 if result is None:
                     outcome = "unavailable"
+                    details['error_category'] = 'unavailable'
                     self.reset()
                 return result
             except asyncio.CancelledError:
                 outcome = "cancelled"
+                details['error_category'] = 'caller_cancelled'
                 self.reset()
                 raise
             except Exception as exc:
                 outcome = "error"
+                details = failure_details(exc)
                 self.reset()
                 if is_rate_limited(exc):
                     # Official guidance: wait a minute after 429. Do not evade a
@@ -101,6 +102,8 @@ class StockCandleBudget:
                     self.observer({"account_id": account_id, "operation": operation,
                                    "started": started, "elapsed_seconds": round(time.monotonic()-started, 4),
                                    "outcome": outcome, "factor": factor,
+                                   **details, **safe_context(),
+                                   'event_kind': 'request_completed',
                                    "phase": HISTORY_PROBE_PHASE.get()})
 
 
