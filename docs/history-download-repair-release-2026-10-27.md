@@ -25,7 +25,7 @@
 - 6c08531：呼叫端期限與主動取消分開，45 項相關測試通過。
 - 最終完整後端 **1186 passed**。未修改前端，沒有另行登入、實測加壓、全市場重抓、下單或寄信。
 
-## 尚待安全部署
+## 先前部署阻礙（已於 14:03 完成重啟）
 
 正式服務目前 ready、24 項排程正常、factor=1、無監測存檔錯誤，但尚未回傳新版 diagnostics_version，這次修正尚未在正式程序生效。
 
@@ -34,3 +34,15 @@
 部署後驗收：確認 ready、排程健康及 diagnostics_version，再觀察正常同步產生的分類資料；以實際日誌確認是否還有未知錯誤、逾時或來源無資料，不以合成測試宣稱券商端問題消失。兩項 Codex 追蹤仍保持暫停。
 
 本機診斷證據：log/history-download-repair-2026-10-27/；原始監測紀錄保持不變。
+
+## 2026-10-27 14:03 正式部署驗收
+
+使用者明確要求重啟，並表示不需要保留模擬交易資料。透過既有監管器執行受控重啟，未另開重複後端；PID 29676 已更換為 27672，managed=true。
+
+- API ready、非 degraded、provider ready；24 個排程 active，task／business failure 均 0。
+- 歷史下載 diagnostics_version=history-download-diagnostics-v2；factor=1，原 aggregate_limit_observed=true 保護保留。
+- 涵蓋率 runtime_version=market-coverage-v2；部署檢查結果 deployed。
+- 模擬 Bot 自動啟動完成，12 個實際 running、failed_count=0，當次檢查 checkpoint error 為 0。未宣稱還原全部重啟前未保存的模擬資料，也未清空模擬資料庫。
+- 仍需正常同步的新紀錄驗證分類效果；正式盤中完整性仍待下一個完整交易日。
+
+證據：log/restart-20261027-140239/runtime-after.json、restart-acceptance.json。已暫停的 Codex 追蹤保持暫停。

@@ -23,7 +23,7 @@ API `runtime_version=market-coverage-v2` 才代表執行新版；讀到舊封存
 - 最後快取餘裕調整後，相關 13 項測試再通過。
 - 對 10/22 正式舊封存唯讀重跑 1／5／15 分鐘稽核：仍為 failed，獨立來源率 88.05%、合格 0、最大缺口 126.41 秒，沒有改寫舊資料或藉新口徑宣稱已通過。
 
-## 正式部署尚未執行：避免遺失模擬持倉
+## 先前部署阻礙（已於 14:03 完成重啟）
 
 13:39 部署前檢查：ready、24 排程正常，但 API 仍是 v1。監管器確認現有程序 managed=true，可以識別歸屬。
 
@@ -38,3 +38,9 @@ API `runtime_version=market-coverage-v2` 才代表執行新版；讀到舊封存
 通過部署驗收仍需下一個完整交易日的實際封存，在 13:40 後對日期分別指定 `--window 1`、`--window 5`、`--window 15`，輸出至該日 log 目錄。範圍維持 09:15–13:25，排除開盤暖機及收盤集合競價；不涵蓋全市場所有商品、時段或逐筆行情。不製造缺少的歷史，不恢復已暫停的 Codex 追蹤。
 
 本次證據保存於 `log/market-coverage-repair-2026-10-27/`，不加入 Git。
+
+## 2026-10-27 14:03 部署完成
+
+使用者要求重啟，並同意模擬交易資料不需保留。既有監管器已將 PID 29676 重啟為 27672（managed=true）。API ready、provider ready、24 個排程正常；涵蓋率 runtime_version=market-coverage-v2，部署檢查 deployed。12 個模擬 Bot 實際 running，當次 checkpoint error 為 0。
+
+因已過盤中採樣時段，涵蓋率仍顯示舊封存 historical，沒有補造 v2 全天證據；下一個完整交易日才可完成新版 1／5／15 分鐘正式驗收。兩項已暫停的 Codex 追蹤保持暫停。證據保存於 log/restart-20261027-140239/。
