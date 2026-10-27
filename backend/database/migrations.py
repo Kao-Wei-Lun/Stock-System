@@ -14,6 +14,7 @@ from models.schema import (
     build_schema_plan,
 )
 from .trading_status_schema import CHECKSUM as TRADING_STATUS_CHECKSUM, plan as trading_status_plan
+from .minute_schema import CHECKSUM as MINUTE_CHECKSUM, plan as minute_plan
 
 
 MIGRATION_TABLE = "schema_migrations"
@@ -387,6 +388,10 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         description="Add dated official security lifecycle and source audit",
         checksum=TRADING_STATUS_CHECKSUM,
         planner=trading_status_plan,
+    ),
+    MigrationSpec(
+        version="20261027_0001", description="Versioned stock minute evidence and durable ingestion jobs",
+        checksum=MINUTE_CHECKSUM, planner=minute_plan,
     ),
 )
 

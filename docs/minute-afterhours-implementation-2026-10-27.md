@@ -6,7 +6,8 @@
 |---|---|---|
 | MD0 | 基線查核完成；來源時間標記與商品能力仍待逐項證據 | 原分鐘/下載生命週期/診斷測試20 passed |
 | MD1 | 程式與隔離測試完成，未部署 | 33 passed；當日/歷史分流、完成棒、錯誤去識別 |
-| MD2–MD5 | 待實作 | 尚未驗收 |
+| MD2 | 儲存契約與隔離測試完成；正式遷移/容量/接線待後續階段 | 25 passed；新增5表，不改原schema checksum |
+| MD3–MD5 | 待實作 | 尚未驗收 |
 | AR0–AR6 | 待實作 | 尚未驗收 |
 
 ## MD0
@@ -27,3 +28,12 @@
 - 空資料/來源缺日與逐分鐘完整性分開，成功下載仍是partial/pending_recheck；429/404/日期與連線錯誤只存safe reason。
 - 測試：`venv/Scripts/python.exe -m pytest backend/tests/test_minute_repair_routing.py backend/tests/test_stock_minute_history.py backend/tests/test_fubon_data_fetcher.py backend/tests/test_history_request_lifecycle.py backend/tests/test_history_download_diagnostics.py -q` → 33 passed。
 - 正式資料/部署仍pending，沒有重啟、補抓或更動原始紀錄。
+
+## MD2
+
+- additive migration 20261027_0001新增5表：分鐘證據、持久工作、母體、品質、資料集；原始schema checksum不變。
+- 新證據保存原量、明確單位、來源契約、行情/取得/耐久保存時間；未知契約不進入合格研究。
+- 行情證據與missing-only相容投影同交易，commit後才發布available_at；重複寫入不覆寫首次發布時間，存檔失敗不發布。
+- 來源修正保留版本且隔離衝突；已完成棒與provisional版本分開。as_observed拒絕未來取得或legacy_unknown資料，重建模式有明確標示。
+- 隔離測試：分鐘證據、migrations、transaction、repair routing與原分鐘測試共25 passed。原遷移測試固定版本/表數已加入新migration；未刪除checksum保護。
+- 正式資料庫尚未遷移；writer/queue於MD3接線，不把基礎模組存在當成收集已啟用。

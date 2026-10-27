@@ -15,8 +15,10 @@ from repositories.taiwan_chip import TaiwanChipMixin
 from repositories.watchlist import WatchlistMixin
 from repositories.workspace import WorkspaceMixin
 from repositories.paper_trading import PaperTradingMixin
+from repositories.stock_minutes import StockMinutesMixin
 
 class Database(
+    StockMinutesMixin,
     DatabaseCore,
     AssetMixin,
     AlertMixin,
