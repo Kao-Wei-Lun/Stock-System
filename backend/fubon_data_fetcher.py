@@ -233,7 +233,8 @@ class HybridDataFetcher:
 
     async def backfill_stock_minutes(self, ticker, start, end):
         from stock_minute_history import backfill_minutes
-        return await backfill_minutes(self._history_provider, db, normalize_ticker(ticker), start, end)
+        return await backfill_minutes(self._history_provider, db, normalize_ticker(ticker), start, end,
+                                      intraday_manager=self._fubon_manager, finalize=True)
 
     def _should_use_fubon_stock_history(self, ticker: str, interval: str) -> bool:
         if not is_taiwan_stock_ticker(ticker):

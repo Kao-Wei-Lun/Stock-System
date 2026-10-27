@@ -5,7 +5,8 @@
 | 階段 | 狀態 | 驗證 |
 |---|---|---|
 | MD0 | 基線查核完成；來源時間標記與商品能力仍待逐項證據 | 原分鐘/下載生命週期/診斷測試20 passed |
-| MD1–MD5 | 待實作 | 尚未驗收 |
+| MD1 | 程式與隔離測試完成，未部署 | 33 passed；當日/歷史分流、完成棒、錯誤去識別 |
+| MD2–MD5 | 待實作 | 尚未驗收 |
 | AR0–AR6 | 待實作 | 尚未驗收 |
 
 ## MD0
@@ -18,3 +19,11 @@
 - 測試：`venv/Scripts/python.exe -m pytest backend/tests/test_stock_minute_history.py backend/tests/test_history_request_lifecycle.py backend/tests/test_history_download_diagnostics.py -q` → 20 passed。
 - 唯讀證據：`log/minute-data-acceptance-2026-10-27/md0-baseline.json`；沒有登入、壓測、觸發全市場下載或寄信。
 - 正式交易日資料驗收與策略證據成熟：pending。
+
+## MD1
+
+- 今天與歷史日期分開請求；16:35前不能以歷史接口要求今天資料；16:35後僅受控finalize路徑允許，不直接宣稱final。
+- 歷史批次最多5個交易日；休市不請求、日曆未知阻擋。未完成分鐘棒不納入回補；既有棒與其他來源保留。
+- 空資料/來源缺日與逐分鐘完整性分開，成功下載仍是partial/pending_recheck；429/404/日期與連線錯誤只存safe reason。
+- 測試：`venv/Scripts/python.exe -m pytest backend/tests/test_minute_repair_routing.py backend/tests/test_stock_minute_history.py backend/tests/test_fubon_data_fetcher.py backend/tests/test_history_request_lifecycle.py backend/tests/test_history_download_diagnostics.py -q` → 33 passed。
+- 正式資料/部署仍pending，沒有重啟、補抓或更動原始紀錄。

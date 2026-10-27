@@ -97,7 +97,9 @@ class OpportunityService:
                     prior=json.loads(path.read_text(encoding='utf-8'))
                     if (prior.get('status') != 'unavailable' and ticker not in {p['ticker'] for p in damaged}) or prior.get('attempts',1) >= 3: continue
                 try:result=await asyncio.wait_for(backfill(ticker,str(now.date()-timedelta(days=14)),str(now.date() if ticker in {p['ticker'] for p in damaged} else now.date()-timedelta(days=1))),30)
-                except Exception as exc:result={'ticker':ticker,'status':'unavailable','error_type':type(exc).__name__}
+                except Exception as exc:
+                    from stock_minute_history import minute_failure
+                    result={'ticker':ticker,'status':'unavailable',**minute_failure(exc)}
                 result['attempts']=(prior.get('attempts',1)+1) if path.exists() else 1
                 result.update(last_attempt_at=now.isoformat(), next_retry_at=(now+timedelta(minutes=30)).isoformat() if result['attempts']<3 else None,
                               coverage_status='pending_recheck', notice='取得資料不等於缺口已解決，下一輪確認重新檢查')
