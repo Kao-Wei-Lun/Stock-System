@@ -29,6 +29,7 @@ class StockCandleBudget:
         self._lease_accounts = frozenset()
         self.observer = None
         self.acceleration_guard = None
+        self._operations = {}
 
     @property
     def factor(self):
@@ -56,6 +57,40 @@ class StockCandleBudget:
         return max(0.0, self._cooldown_until - time.monotonic())
 
     async def run(self, request, *, account_id=None, operation="stock candles"):
+        state = {'dispatched':False,'started':time.monotonic(),'caller_cancelled':False}
+        task = asyncio.create_task(self._run_request(request, state, account_id=account_id, operation=operation))
+        self._operations[task] = state
+        def finished(done):
+            self._operations.pop(done, None)
+            if not done.cancelled():
+                done.exception()  # Retrieve an abandoned caller's SDK exception.
+        task.add_done_callback(finished)
+        try:
+            # Cancelling an asyncio waiter cannot stop a synchronous SDK thread.
+            # Keep the shared lock until the actual request finishes, not until
+            # the UI/collector's timeout expires; no detached duplicate dispatch.
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            state['caller_cancelled'] = True
+            if not state['dispatched']:
+                task.cancel()  # Waiting for quota is still safely cancellable.
+            self.reset()
+            if self.observer is not None:
+                self.observer({'event_kind':'caller_cancelled' if state['dispatched'] else 'queue_cancelled',
+                               'account_id':account_id,'operation':operation,'started':state['started'],
+                               'elapsed_seconds':round(time.monotonic()-state['started'],4),
+                               'outcome':'cancelled','error_category':'caller_cancelled','http_status':None,
+                               'factor':self.factor,'phase':HISTORY_PROBE_PHASE.get(),**safe_context()})
+            raise
+
+    def activity(self):
+        active = [v for v in self._operations.values() if v['dispatched']]
+        return {'inflight_requests':len(active),
+                'queued_requests':len(self._operations)-len(active),
+                'abandoned_inflight_requests':sum(v['caller_cancelled'] for v in active),
+                'oldest_inflight_seconds':round(max((time.monotonic()-v['started'] for v in active),default=0),1)}
+
+    async def _run_request(self, request, state, *, account_id, operation):
         async with self._lock:
             if self.factor > 1 and account_id not in self._lease_accounts:
                 self.reset()
@@ -68,6 +103,7 @@ class StockCandleBudget:
                 await asyncio.sleep(delay)
             # Reserve failed calls too. Cancellation while waiting issues no request.
             started = time.monotonic()
+            state.update(dispatched=True, started=started)
             self._last_at = started
             self._next_at = started + 1.1 / factor
             self._account_next[account_id] = started + 1.1
@@ -142,6 +178,7 @@ class FubonHistoryPool:
             "quota_multiplier": self.budget.factor,
             "cooldown_seconds": round(self.budget.cooldown_seconds, 1),
             "rate_limit_count": self.budget.rate_limit_count,
+            "request_activity": self.budget.activity(),
             "accounts": [
                 {"account_id": key, **self._counts.get(key, {"requests": 0, "successes": 0, "failures": 0}),
                  "cooldown_seconds": round(max(0, self._blocked.get(key, 0) - time.monotonic()), 1)}

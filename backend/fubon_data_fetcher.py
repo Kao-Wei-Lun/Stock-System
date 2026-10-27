@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import time
+from collections import OrderedDict
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -9,6 +11,7 @@ from database import db
 from data_fetcher import DataFetcher, normalize_ticker
 from env_validation import read_float_env, read_int_env, read_text_env
 from fubon_quote_provider import build_fubon_quote_payload
+from history_diagnostics import BYPASS_EMPTY_CACHE, failure_details
 from fubon_symbols import (
     fubon_index_ticker_to_symbol,
     is_taiwan_market_index_ticker,
@@ -137,8 +140,7 @@ def _rows_from_fubon_candles(payload: Optional[dict]) -> list[dict]:
 
 
 def _is_fubon_not_found_error(exc: Exception) -> bool:
-    message = str(exc)
-    return "Resource Not Found" in message or "Status: 404" in message or "statusCode\":404" in message
+    return failure_details(exc)['error_category']=='not_found'
 
 
 def _is_fubon_rate_limit_error(exc: Exception) -> bool:
@@ -151,6 +153,7 @@ class HybridDataFetcher:
         self._yahoo = yahoo_fetcher
         self._fubon_manager = fubon_manager
         self._history_provider = fubon_manager
+        self._empty_history_chunks = OrderedDict()
 
     def configure_history_provider(self, provider):
         """Route history only; realtime quotes and intraday candles stay primary."""
@@ -322,10 +325,18 @@ class HybridDataFetcher:
         adjusted: bool,
         sort: str,
     ) -> Optional[dict]:
+        # Short-lived, exact-request negative cache. Never relabel absent bars as
+        # success or change report denominators; a new date/range bypasses it.
+        key = (symbol, from_date, to_date, timeframe, adjusted, sort)
+        now = time.monotonic()
+        for expired in [k for k, until in self._empty_history_chunks.items() if until <= now]:
+            self._empty_history_chunks.pop(expired, None)
+        if not BYPASS_EMPTY_CACHE.get() and key in self._empty_history_chunks:
+            return None
         attempt = 0
         while True:
             try:
-                return await self._history_provider.fetch_stock_historical_candles(
+                result = await self._history_provider.fetch_stock_historical_candles(
                     symbol,
                     from_date=from_date,
                     to_date=to_date,
@@ -333,8 +344,14 @@ class HybridDataFetcher:
                     adjusted=adjusted,
                     sort=sort,
                 )
+                self._empty_history_chunks.pop(key, None)
+                return result
             except Exception as exc:
                 if _is_fubon_not_found_error(exc):
+                    self._empty_history_chunks[key] = time.monotonic() + 3600
+                    self._empty_history_chunks.move_to_end(key)
+                    while len(self._empty_history_chunks) > 512:
+                        self._empty_history_chunks.popitem(last=False)
                     log.debug(
                         "Fubon historical candle chunk returned 404 for %s %s-%s; continuing",
                         symbol,

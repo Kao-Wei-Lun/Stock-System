@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Optional
 
 from security_sanitizer import redact_sensitive_text, secret_values_from_account
 from fubon_history_pool import StockCandleBudget, HISTORY_PROBE_PHASE
-from history_diagnostics import history_context
+from history_diagnostics import history_context, failure_details
 
 
 log = logging.getLogger(__name__)
@@ -23,8 +23,13 @@ class FubonMarketdataAuthenticationError(RuntimeError):
 
 def classify_fubon_error(error: Any) -> str:
     """Classify provider failures so permanent errors do not enter retry loops."""
+    detail = failure_details(error)['error_category']
+    if detail == 'authentication':
+        return 'session_invalid'
+    if detail == 'configuration':
+        return 'configuration_error'
     text = str(error or "").strip().lower()
-    if not text:
+    if not text and detail not in ('timeout','network','server_error','rate_limited'):
         return "unknown"
     if _is_marketdata_auth_error(error if isinstance(error, Exception) else RuntimeError(text)):
         return "session_invalid"
@@ -44,6 +49,8 @@ def classify_fubon_error(error: Any) -> str:
         return "configuration_error"
     if "heartbeat" in text or "ping timeout" in text or "pong timeout" in text:
         return "heartbeat_timeout"
+    if detail in ('timeout','network','server_error','rate_limited'):
+        return 'transient'
     if any(
         token in text
         for token in (
@@ -78,6 +85,8 @@ def _error_code(error: Any) -> str | None:
 
 
 def _is_marketdata_auth_error(exc: Exception) -> bool:
+    if failure_details(exc)['error_category']=='authentication':
+        return True
     status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
     response = getattr(exc, "response", None)
     response_status = getattr(response, "status", None) or getattr(response, "status_code", None)

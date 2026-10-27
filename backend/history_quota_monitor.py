@@ -167,6 +167,7 @@ class HistoryQuotaMonitor:
                 "quota_independence": "not_supported_by_test" if self._observed_limit(signature) else "unconfirmed",
                 "aggregate_limit_observed": self._observed_limit(signature),
                 "diagnostics_version": "history-download-diagnostics-v2",
+                "request_activity": self.budget.activity(),
                 "recent_failures": [e for e in self.events if e['outcome']!='success'][-20:],
                 "automatic_maximum_factor": 2}
 
