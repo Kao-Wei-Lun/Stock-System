@@ -316,12 +316,28 @@ async def create_paper_trading_bot(payload: PaperTradingBotCreate):
 async def list_paper_trading_bots(
     account_id: int | None = Query(None),
 ):
-    return {
-        "items": await db.list_paper_trading_bots(
-            owner_id=DEFAULT_OWNER_ID,
-            account_id=account_id,
-        )
-    }
+    records = await db.list_paper_trading_bots(owner_id=DEFAULT_OWNER_ID, account_id=account_id)
+    return {"items": [await _sync_bot_runtime(record) for record in records]}
+
+
+async def _sync_bot_runtime(record, state=None):
+    """A successful start is not evidence that a restored bot remains healthy.
+
+    Persist runtime failures when polled so list/detail/status agree. Never
+    repair missing-price evidence by marking the bot running or resetting funds.
+    """
+    instance = _active_bots.get(record['id'])
+    if state is None and instance is not None:
+        state = instance.get_state()
+    if state is None:
+        return record
+    patch = {'status': state['status'], 'bar_count': state.get('bar_count', 0),
+             'error_message': ((state.get('checkpoint') or {}).get('error') or '模擬執行失敗，請查看狀態')
+                              if state['status'] == 'error' else None}
+    changed = {key: value for key, value in patch.items() if record.get(key) != value}
+    if changed:
+        await db.update_paper_trading_bot(record['id'], changed, owner_id=DEFAULT_OWNER_ID)
+    return {**record, **patch}
 
 
 @router.get("/bots/{bot_id}")
@@ -329,7 +345,7 @@ async def get_paper_trading_bot(bot_id: int):
     bot = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
     if not bot:
         raise HTTPException(404, "Paper trading bot not found")
-    return bot
+    return await _sync_bot_runtime(bot)
 
 
 @router.patch("/bots/{bot_id}")
@@ -795,7 +811,11 @@ async def get_paper_trading_bot_state(bot_id: int):
     bot_instance = _active_bots.get(bot_id)
     if not bot_instance:
         return {"status": "not_running", "bot_id": bot_id}
-    return bot_instance.get_state()
+    state = bot_instance.get_state()
+    record = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
+    if record:
+        await _sync_bot_runtime(record, state)
+    return state
 
 
 # ─── Positions / Orders / Fills ───────────────────────────────

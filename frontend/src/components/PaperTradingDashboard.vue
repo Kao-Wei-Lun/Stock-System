@@ -304,6 +304,7 @@
                 <td>{{ strategyConfigLabel(bot.strategy_config) }}</td>
                 <td>
                   <span class="pt-status-badge" :class="bot.status">{{ botStatusLabel(bot.status) }}</span>
+                  <p v-if="bot.status === 'error' && bot.error_message" class="pt-inline-state error" role="status">{{ bot.error_message }}</p>
                 </td>
                 <td>{{ bot.bar_count }}</td>
                 <td>

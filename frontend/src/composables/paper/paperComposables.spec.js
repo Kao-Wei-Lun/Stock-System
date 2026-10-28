@@ -20,6 +20,23 @@ afterEach(() => {
 });
 
 describe("paper trading composable contracts", () => {
+  it("shows the checkpoint reason when a running bot enters error", async () => {
+    vi.useFakeTimers();
+    const { loading, errors } = state();
+    const apiFetch = vi.fn(async (path) => path === "/bots"
+      ? { items: [{ id: 4, status: "running" }] }
+      : { status: "error", bar_count: 1409, checkpoint: { error: "離線期間持倉／委託存在缺棒" } });
+    const bots = usePaperBots({ apiFetch, notify: vi.fn(), sectionLoading: loading, sectionErrors: errors });
+    try {
+      await bots.loadBots();
+      bots.startPolling();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(bots.bots.value[0]).toMatchObject({ status: "error", error_message: "離線期間持倉／委託存在缺棒" });
+    } finally {
+      bots.stopPolling();
+      vi.useRealTimers();
+    }
+  });
   it("blocks new research strategies on an old backend", async () => {
     const { loading, errors } = state();
     const apiFetch = vi.fn().mockResolvedValue({});

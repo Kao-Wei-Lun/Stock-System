@@ -158,6 +158,9 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
         if (bot) {
           bot.bar_count = state.bar_count;
           bot.status = state.status;
+          bot.error_message = state.status === "error"
+            ? (state.checkpoint?.error || state.error_message || "模擬執行失敗，請查看狀態")
+            : null;
           bot.strategy_config = state.strategy_config || bot.strategy_config;
         }
         if (liveBotState.value?.bot_id === id || ids.length === 1) {
