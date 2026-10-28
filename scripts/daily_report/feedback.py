@@ -109,6 +109,7 @@ def build_feedback(log_dir, context):
 
 
 def feedback_lines(context):
+    from .security_names import security_label
     feedback = context.get('decision_feedback') or {}
     intraday = feedback.get('intraday') or {}
     lines = ['### 今日盤中計畫追蹤', '',
@@ -119,12 +120,12 @@ def feedback_lines(context):
     lines += ['', '| 股票 | 狀態變化時間 | 事件 | 說明 |', '|---|---|---|---|']
     for event in intraday.get('events', [])[-20:]:
         delayed = '（回補辨識）' if event.get('delayed_observation') else ''
-        lines.append(f"| {event.get('ticker', '—')} | {event.get('bar_time', '—')} | {event.get('label', '觀察')}{delayed} | {event.get('reason', '—')} |")
+        lines.append(f"| {security_label(event, context)} | {event.get('bar_time', '—')} | {event.get('label', '觀察')}{delayed} | {event.get('reason', '—')} |")
     if not intraday.get('events'):
         lines.append('| — | — | 尚無可核實事件 | 不將缺資料計為失敗 |')
     for item in intraday.get('items', []):
         if item.get('quality') != 'current':
-            lines.append(f"- {item.get('ticker')}：{'；'.join(item.get('reasons') or ['資料未驗證'])}。")
+            lines.append(f"- {security_label(item, context)}：{'；'.join(item.get('reasons') or ['資料未驗證'])}。")
     breadth = intraday.get('watchlist_breadth') or {}
     lines += ['', '### 盤中量能與觀察名單廣度', '']
     if breadth:
@@ -147,7 +148,7 @@ def feedback_lines(context):
         if volume.get('status') != 'available' and volume.get('reason'):
             detail = f"{detail}；{volume['reason']}" if volume.get('cutoff') else volume['reason']
         count = volume.get('sample_count')
-        lines.append(f"| {item.get('ticker')} | {text} | {count if count is not None else '未計算'} | {detail} |")
+        lines.append(f"| {security_label(item, context)} | {text} | {count if count is not None else '未計算'} | {detail} |")
     if not seen:
         lines.append('| — | 未提供 | — | 尚無盤中量能快照 |')
     lines.append('- 量比使用前五個有日K交易日中至少三天完整、同來源同時段資料；僅供觀察，不改寫原觸發條件，也不是獲利或勝率證據。')
@@ -177,6 +178,6 @@ def feedback_lines(context):
         lines.append('- 歷史快照不足三次，暫不宣稱已有跨日確認。')
     lines += ['', '### 不追價觀察名單', '']
     for item in feedback.get('rejected_plans', [])[:10]:
-        lines.append(f"- {item.get('ticker')} 暫不建立進場計畫：{'；'.join(item.get('reasons') or ['條件未完整'])}。")
+        lines.append(f"- {security_label(item, context)} 暫不建立進場計畫：{'；'.join(item.get('reasons') or ['條件未完整'])}。")
     lines.extend(f'- 資料警示：{warning}' for warning in feedback.get('warnings', []))
     return lines + ['']

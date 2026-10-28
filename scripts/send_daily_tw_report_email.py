@@ -395,13 +395,14 @@ def _report_from_context_preview(report_date: str, *, require_snapshot=False) ->
     analysis, _removed_sections = _sanitize_codex_analysis_text(raw_analysis)
     context_path=PROJECT_ROOT/'log'/f'codex_report_context_{report_date}.json'
     if context_path.exists():
-        context=json.loads(context_path.read_text(encoding='utf-8')).get('afterhours_research_context',{})
+        report_context=json.loads(context_path.read_text(encoding='utf-8'))
+        context=report_context.get('afterhours_research_context',{})
         if context.get('schema_version')=='afterhours_research_context_v1':
             try:
                 from daily_report.afterhours import validated_memo
             except ImportError:
                 from scripts.daily_report.afterhours import validated_memo
-            analysis=validated_memo(raw_analysis,context)
+            analysis=validated_memo(raw_analysis,context,name_context=report_context)
     if not analysis:
         if require_snapshot or _snapshot_manifest(report_date).exists():
             raise RuntimeError('AI分析內容為空，拒絕重新生成不同版本的報告。')

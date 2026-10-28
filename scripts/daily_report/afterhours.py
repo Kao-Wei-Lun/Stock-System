@@ -1,12 +1,14 @@
 """Render evidence facts without allowing model-authored prices or conditions."""
 import json
 import re
+from .security_names import security_label, fact_line
 
 
-def context_lines(context):
+def context_lines(context, *, name_context=None):
     if context.get('schema_version')!='afterhours_research_context_v1':return ['### 盤後研究資料','- 研究證據尚未建立，保留既有日報資料判斷。','']
     lines=['### 盤後研究資料與次日條件','',f"- 證據版本：`{context['data_revision']}`。"]
-    lines += [f"- {f['text']}（證據 `{f['evidence_id']}`）" for f in context.get('facts',[])]
+    labels_context = name_context or context
+    lines += [fact_line(f, context, labels_context) for f in context.get('facts',[])]
     scope=context.get('quality_summary',{}).get('plan_scope',{})
     if scope.get('notice'):lines.append('- '+scope['notice'])
     if scope.get('at_limit'):lines.append('- 本次已達計畫清單上限；更早紀錄請至觀察計畫版本歷史查看。')
@@ -17,26 +19,26 @@ def context_lines(context):
         states={'frozen':'已凍結','watching':'待觀察','triggered':'已確認條件','cancelled':'已失效／取消','expired':'已到期'}
         signals={'confirmed_uptrend':'已確認上升','new_breakout':'新突破','watch_only':'持續觀察','failed_breakout':'突破失敗','invalidated':'已失效'}
         for p in values[:200]:
-            state=p.get('state',{});lines.append(f"| {p['ticker']} | {p['revision']} | {p['target_session']} | {states.get(state.get('lifecycle_status'),'草稿')} | {signals.get(state.get('signal_status'),'持續觀察')} | {'可核對' if p['evidence_status']=='verified' and state.get('quality','current')=='current' else '資料不足'} |")
+            state=p.get('state',{});lines.append(f"| {security_label(p, labels_context)} | {p['revision']} | {p['target_session']} | {states.get(state.get('lifecycle_status'),'草稿')} | {signals.get(state.get('signal_status'),'持續觀察')} | {'可核對' if p['evidence_status']=='verified' and state.get('quality','current')=='current' else '資料不足'} |")
     signals=context.get('signal_validation',[])
     if signals:
         lines+=['','#### 1／3／5／10 日價格觀察','', '| 標的 | 訊號日 | 1日 | 3日 | 5日 | 10日 |','|---|---|---:|---:|---:|---:|']
         for row in signals[:200]:
             values=[f"{row[f'return_{h}d']:.2f}%" if row.get(f'return_{h}d') is not None else '未成熟／缺資料' for h in (1,3,5,10)]
-            lines.append('| '+' | '.join([row['ticker'],row.get('signal_date','未提供'),*values])+' |')
+            lines.append('| '+' | '.join([security_label(row, labels_context),row.get('signal_date','未提供'),*values])+' |')
         lines+=['','- 價格觀察不是可成交收益，未成熟樣本不列為失敗。']
     return lines+['']
 
 
-def validated_memo(text,context):
+def validated_memo(text,context, *, name_context=None):
     """AI may select fact IDs; unsupported free text falls back as a whole."""
-    facts={r['evidence_id']:r['text'] for r in context.get('facts',[])}
+    facts={r['evidence_id']:r for r in context.get('facts',[])}
     stripped=re.sub(r'<!--.*?-->','',text or '',flags=re.S).strip()
     if stripped.startswith('```'):
         stripped=re.sub(r'^```(?:json)?\s*|\s*```$','',stripped).strip()
     try:
         payload=json.loads(stripped);ids=payload['evidence_ids']
         if set(payload)!={'evidence_ids'} or not isinstance(ids,list) or not ids or len(ids)>20 or any(not isinstance(k,str) or k not in facts for k in ids):raise ValueError('invalid_evidence')
-        return '\n'.join(f'- {facts[key]}（證據 `{key}`）' for key in dict.fromkeys(ids))
+        return '\n'.join(fact_line(facts[key], context, name_context) for key in dict.fromkeys(ids))
     except (ValueError,TypeError,KeyError):
-        return '- AI 文字未通過證據引用檢查，以下採用固定事實摘要。\n'+'\n'.join(f'- {value}（證據 `{key}`）' for key,value in facts.items())
+        return '- AI 文字未通過證據引用檢查，以下採用固定事實摘要。\n'+'\n'.join(fact_line(value, context, name_context) for value in facts.values())

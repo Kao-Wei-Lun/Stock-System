@@ -3,6 +3,7 @@ import hashlib
 import json
 from .feedback import feedback_lines
 from .evidence import lines as evidence_lines
+from .security_names import security_label
 
 
 def snapshot_id(context):
@@ -21,7 +22,7 @@ def decision_lines(context, *, degraded=False):
         "|---|---|---:|---:|---:|---|"]
     labels = {"stock_compression_breakout": "收斂突破", "stock_trend_pullback": "趨勢拉回再轉強"}
     for plan in plans[:5]:
-        lines.append(f"| {plan['ticker']} | {labels.get(plan['strategy_id'], '研究')} | {plan['entry_trigger']:.2f} | {plan['max_entry_price']:.2f} | {plan['stop_price']:.2f} | 後續{plan['expiry_trading_bars']}根交易日K |")
+        lines.append(f"| {security_label(plan, context)} | {labels.get(plan['strategy_id'], '研究')} | {plan['entry_trigger']:.2f} | {plan['max_entry_price']:.2f} | {plan['stop_price']:.2f} | 後續{plan['expiry_trading_bars']}根交易日K |")
     if not plans:
         lines.append("| — | 尚無合格計畫 | — | — | — | 等待資料或條件成立 |")
     lines += ["", "- 強勢：觸及已記錄觸發價且未超過追價上限才列入後續觀察。震盪：未觸發續等，期限到即失效。轉弱：先觸及失效價即取消。未建立計畫者不推算價格。",
@@ -32,6 +33,6 @@ def decision_lines(context, *, degraded=False):
         lines.extend(evidence_lines(context))
     if context.get('afterhours_research_context'):
         from .afterhours import context_lines
-        lines.extend(context_lines(context['afterhours_research_context']))
+        lines.extend(context_lines(context['afterhours_research_context'], name_context=context))
     lines += ["- 風險提醒：所有候選是觀察清單，歷史表現不保證未來收益；資料缺漏、跳空與流動性可能擴大損失。", ""]
     return lines

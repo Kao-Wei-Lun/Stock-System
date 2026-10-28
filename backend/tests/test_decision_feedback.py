@@ -66,7 +66,7 @@ def test_volume_and_breadth_use_saved_evidence_without_zero_filling(tmp_path):
     context['decision_feedback'] = build_feedback(tmp_path, context)
     text = '\n'.join(feedback_lines(context))
     assert '非全市場：可用 1／2 檔' in text and '1.50 倍' in text
-    assert '| 2317.TW | 未提供 | 0 | 缺少歷史分鐘 |' in text
+    assert '| 名稱待補（2317.TW） | 未提供 | 0 | 缺少歷史分鐘 |' in text
     assert '期貨' not in text
 
 

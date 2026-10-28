@@ -35,6 +35,7 @@ try:
     from daily_report.decision import decision_lines, snapshot_id
     from daily_report import evidence as report_evidence
     from daily_report.feedback import build_feedback
+    from daily_report.security_names import freeze_names
     from daily_report.scope import REPORT_SCOPE, stock_only_markdown, public_report_context
 except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily_report_tw
     from scripts.daily_report import classification as report_classification
@@ -46,6 +47,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report.decision import decision_lines, snapshot_id
     from scripts.daily_report import evidence as report_evidence
     from scripts.daily_report.feedback import build_feedback
+    from scripts.daily_report.security_names import freeze_names
     from scripts.daily_report.scope import REPORT_SCOPE, stock_only_markdown, public_report_context
 
 
@@ -2305,6 +2307,7 @@ def _build_codex_analysis_context(
             "must_explain": ["為什麼列入", "如果判斷錯了看什麼反證", "隔日只觀察哪些價格或條件"],
             "feedback_rule": "優先解釋 decision_feedback 中昨日計畫的觸發／失效與近3至5次快照變化；盤中事件不是成交，未成熟或缺資料不推算勝率。",
             "watchlist_only": "候選標的是觀察清單，不是買賣建議。",
+            "security_name_rule": "標的請顯示名稱（完整代碼）；缺名稱時使用 security_names 的對照，仍缺少則註明名稱待補，不可猜測公司名稱。",
             "kline_rule": "K線型態只能根據 kline_structure、technical_profile 與 daily_bars_1m 判讀，不可自行補價格；輸出時優先使用 *_label 與 risk_flag_labels，不要把工程 enum 直接寫進報告。",
         },
         "coverage": coverage,
@@ -2504,7 +2507,7 @@ def _codex_analysis_section(context: dict) -> list[str]:
         text=automation_text
         if not text and _env_flag_auto('DAILY_REPORT_AI_ANALYSIS_ENABLED',default='auto')!='false' and os.environ.get('OPENAI_API_KEY'):
             text,_error=_call_openai_for_codex_analysis(context)
-        return ['## 1A) Codex/AI 綜合分析',validated_memo(text or '',afterhours),'']
+        return ['## 1A) Codex/AI 綜合分析',validated_memo(text or '',afterhours,name_context=context),'']
     if automation_text and not automation_text.startswith("Codex analysis file read failed:"):
         sanitized_text, _removed = _sanitize_codex_analysis_text(automation_text)
         return [
@@ -4194,7 +4197,12 @@ def _build_report(*, base_url: str, report_date: str) -> str:
                                'signal_validation':list(latest_backtests_by_ticker.values())[:1000]})
             except Exception as exc:
                 codex_context['afterhours_research_context']={'status':'unavailable','reason_code':type(exc).__name__}
+        # One local DB-backed registry read, including delisted prior signals.
+        # Freeze labels outside immutable research evidence, before snapshot hashing.
+        registry = _fetch_optional_json(
+            f'{base_url}/api/tw/universe?active_only=false&include_etf=true&limit=5000', timeout=15)
         codex_context = public_report_context(codex_context)
+        codex_context['security_names'] = freeze_names(codex_context, registry.get('items') or [])
         plans_by_ticker = {p["ticker"]: p for p in codex_context["observation_plans"]}
         for signal in daily_signals:
             signal["observation_plan"] = plans_by_ticker.get(signal["ticker"])

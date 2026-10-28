@@ -7,6 +7,10 @@ import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
+try:
+    from .security_names import security_label
+except ImportError:  # Standalone diagnostic loaders.
+    from scripts.daily_report.security_names import security_label
 
 RUN = ContextVar('daily_report_evidence', default=None)
 TZ = ZoneInfo('Asia/Taipei')
@@ -125,7 +129,7 @@ def lines(context):
     relevant=[r for r in company.get('items',[]) if r.get('ticker') in candidates]
     for row in relevant[:30]:
         title=str(row.get('title','')).replace('\n',' ').replace('|','／')
-        rows.append(f"- {row['ticker']}：{title}；來源 {row['source']}；發布 {row.get('published_at') or '時刻未提供'}；首次取得 {row.get('available_at','未提供')}。")
+        rows.append(f"- {security_label(row, context)}：{title}；來源 {row['source']}；發布 {row.get('published_at') or '時刻未提供'}；首次取得 {row.get('available_at','未提供')}。")
     if not relevant:rows.append('- 尚無截止前已封存且可對應候選的官方公司資料，不代表沒有重大事件。')
     summary=(context.get('signal_backtest_summary') or {}).get('independent_events') or {}
     if summary:rows.append(f"- 獨立型態事件 {summary.get('count')} 筆；重複型態觀察 {summary.get('duplicates')} 筆，分組價格驗證另列結構化資料。")
@@ -140,7 +144,7 @@ def lines(context):
     for r in activity.get('leaders',[])[:15]:
         change=r.get('observed_price_change_pct')
         text=f"採樣首見後價格變化 {change:+.2f}%（價格截止 {r.get('latest_price_at') or '舊版未提供'}）" if isinstance(change,(int,float)) else '後續價格比較未提供'
-        rows.append(f"- {r['ticker']} {r.get('name') or ''}：首次列入成交額前十名 {r['first_seen_at']}；{r['status']}；{text}。")
+        rows.append(f"- {security_label(r, context)}：首次列入成交額前十名 {r['first_seen_at']}；{r['status']}；{text}。")
     session=activity.get('session_summary') or {}
     rows += ['', '### 全天股票熱度與異常事件', '']
     if session.get('status')=='available':
@@ -154,7 +158,7 @@ def lines(context):
     abnormal=activity.get('abnormal_activity') or {}
     for row in abnormal.get('events',[])[:30]:
         change=row.get('observed_price_change_pct');change_text=f'{change:+.2f}%' if isinstance(change,(int,float)) else '未提供'
-        rows.append(f"- {row['ticker']} {row.get('name') or ''}：首次異常 {row['first_seen_at']}，三次確認 {row['confirmed_at']}；{row['label']}。確認後價格變化 {change_text}，價格截止 {row.get('latest_price_at') or '未提供'}；觀測熱度 {row['observed_hot_minutes']:.2f} 分鐘、最長連續 {row['longest_continuous_minutes']:.2f} 分鐘；後續缺採樣 {row['missing_followup_samples']} 次。僅列觀察。")
+        rows.append(f"- {security_label(row, context)}：首次異常 {row['first_seen_at']}，三次確認 {row['confirmed_at']}；{row['label']}。確認後價格變化 {change_text}，價格截止 {row.get('latest_price_at') or '未提供'}；觀測熱度 {row['observed_hot_minutes']:.2f} 分鐘、最長連續 {row['longest_continuous_minutes']:.2f} 分鐘；後續缺採樣 {row['missing_followup_samples']} 次。僅列觀察。")
     if not abnormal.get('events'):rows.append('- 尚無符合五日歷史、流動性及三次連續條件的已封存異常事件；不代表沒有交易機會。')
     if len(abnormal.get('events',[]))>30:rows.append(f"- 本節列出前 30 件；完整 {len(abnormal['events'])} 件保留於結構化報告資料。")
     rows += [f"- {activity.get('reason') or activity.get('scope_note','沒有截止前封存，不能推斷當時成交熱度。')}",
