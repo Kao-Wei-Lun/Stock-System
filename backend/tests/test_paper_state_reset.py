@@ -76,3 +76,17 @@ def test_invalid_ids_and_directory_in_place_of_checkpoint_fail(tmp_path):
     (tmp_path / '4.json').mkdir()
     with pytest.raises(ValueError):
         checkpoint_files(tmp_path, [4])
+
+
+def test_real_guard_requires_supervisor_shutdown_not_just_free_port(monkeypatch):
+    from scripts.reset_paper_bot_state import assert_service_stopped
+    import service_supervisor
+    state = {'status': 'free', 'state': {}}
+    monkeypatch.setattr(service_supervisor.LocalServiceSupervisor, 'status', lambda self: state)
+    assert_service_stopped()
+    state['state'] = {'status': 'running'}
+    with pytest.raises(RuntimeError, match='尚未完全結束'):
+        assert_service_stopped()
+    state.update(status='collision', state={})
+    with pytest.raises(RuntimeError, match='歸屬未確認'):
+        assert_service_stopped()

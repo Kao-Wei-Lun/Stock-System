@@ -26,7 +26,6 @@ def normalize_ids(values):
 
 
 def assert_service_stopped():
-    import psutil
     from service_supervisor import LocalServiceSupervisor, SupervisorSettings
     supervisor = LocalServiceSupervisor(SupervisorSettings(
         python_path=ROOT / 'venv/Scripts/python.exe', working_directory=ROOT / 'backend'),
@@ -34,10 +33,10 @@ def assert_service_stopped():
     status = supervisor.status()
     if status['status'] != 'free':
         raise RuntimeError('後端仍在執行或歸屬未確認；請先使用 start.bat stop')
-    for key in ('supervisor_pid', 'process_pid'):
-        pid = (status.get('state') or {}).get(key)
-        if pid and psutil.pid_exists(int(pid)):
-            raise RuntimeError('監管程序尚未完全結束，拒絕清除仍可能被寫入的續接資料')
+    # The supervisor removes its running state after its child has exited.
+    # A free port alone is insufficient during shutdown or a restart backoff.
+    if (status.get('state') or {}).get('status') == 'running':
+        raise RuntimeError('監管程序尚未完全結束，拒絕清除仍可能被寫入的續接資料')
 
 
 def checkpoint_files(folder, ids):
