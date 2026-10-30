@@ -558,6 +558,7 @@ background_scheduler = BackgroundScheduler(
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
     backfill_stock_minutes=opportunity_service.backfill_plan_history,
     collect_minute_archive=__import__('providers').minute_ingestion.tick,
+    run_stock_research_pipeline=__import__('providers').stock_research_pipeline.tick,
     refresh_opportunity_market=opportunity_service.refresh_market,
     collect_opportunity_minutes=opportunity_service.collect_minutes,
     refresh_company_evidence=__import__('providers').company_evidence_service.refresh,

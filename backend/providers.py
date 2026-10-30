@@ -79,6 +79,9 @@ stock_plan_service = StockPlanService(db, Path(__file__).resolve().parents[1]/'l
 opportunity_service.stock_plans = stock_plan_service
 from stock_research_runs import StockResearchService
 stock_research_service = StockResearchService(db, stock_plan_service, Path(__file__).resolve().parents[1]/'log')
+
+from stock_research_pipeline import ResearchPipeline
+stock_research_pipeline = ResearchPipeline(db, stock_plan_service, stock_research_service, Path(__file__).resolve().parents[1]/'log')
 from afterhours_context import AfterhoursContextService
 afterhours_context_service = AfterhoursContextService(db, stock_plan_service, Path(__file__).resolve().parents[1]/'log')
 fubon_futopt_provider.configure_margin_manager_provider(fubon_realtime_pool.get_futures_manager)

@@ -94,6 +94,7 @@ class SchedulerDependencies:
     refresh_opportunity_market: Any = None
     collect_opportunity_minutes: Any = None
     collect_minute_archive: Any = None
+    run_stock_research_pipeline: Any = None
     refresh_company_evidence: Any = None
     repair_report_data: Any = None
     sync_security_status: Any = None
@@ -1393,6 +1394,11 @@ class BackgroundScheduler:
             self._create_task('stock-minute-archive', alert_evaluator_loop(
                 evaluate_active_alerts=self._job_callback('stock-minute-archive', self._deps.collect_minute_archive),
                 poll_interval_seconds=2, startup_delay_seconds=50, logger=self._log))
+
+        if self._deps.run_stock_research_pipeline is not None:
+            self._create_task('stock-research-pipeline', alert_evaluator_loop(
+                evaluate_active_alerts=self._job_callback('stock-research-pipeline', self._deps.run_stock_research_pipeline),
+                poll_interval_seconds=900, startup_delay_seconds=90, logger=self._log))
 
         if self._settings.alert_evaluator_enabled:
             self._create_task(

@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-DEFAULTS={'minute_capture':True,'minute_collection':True,'review_ui':True,'observation_plans':True,'execution_research':True,
+DEFAULTS={'minute_capture':True,'minute_collection':True,'review_ui':True,'observation_plans':True,'execution_research':True,'research_pipeline':True,
           'minute_budget_bytes':20*1024**3,'minimum_free_bytes':2*1024**3,'archive_hot_days':90}
 PATH=Path(__file__).resolve().parents[1]/'.runtime'/'stock-research-settings.json'
 

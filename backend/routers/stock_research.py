@@ -15,6 +15,12 @@ async def capabilities():
     return {'version':'stock-minute-afterhours-v1','features':settings(),'strategy_version':VERSION}
 
 
+@router.get('/pipeline')
+async def pipeline_status():
+    from providers import stock_research_pipeline
+    return await asyncio.to_thread(stock_research_pipeline.status)
+
+
 class PlanRef(BaseModel):
     plan_id:str=Field(pattern=r'^[a-f0-9]{32}$')
     revision:int=Field(ge=1)

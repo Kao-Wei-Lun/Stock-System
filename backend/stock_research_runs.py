@@ -42,6 +42,13 @@ class RunStore:
         if c is None:return []
         try:return [json.loads(r[0]) for r in c.execute("SELECT payload FROM runs WHERE state IN ('queued','running') ORDER BY rowid LIMIT 1")]
         finally:c.close()
+    def by_key(self,key):
+        c=self.connect()
+        if c is None:return None
+        try:
+            row=c.execute('SELECT payload FROM runs WHERE idempotency_key=?',(key,)).fetchone()
+            return json.loads(row[0]) if row else None
+        finally:c.close()
     def submit(self,parameters,material,key):
         fingerprint=digest(parameters);c=self.connect(True)
         try:
