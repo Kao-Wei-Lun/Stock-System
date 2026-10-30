@@ -93,6 +93,23 @@ class Backfill(BaseModel):
     dry_run:bool=True
 
 
+class RepairCheck(BaseModel):
+    ticker:str=Field(pattern=TICKER)
+    date:date
+    dry_run:bool=True
+    refresh_source:bool=False
+
+
+@router.post('/repair-check')
+async def repair_check(payload:RepairCheck):
+    from stock_minute_repair import repair
+    try:return await repair(minute_ingestion,payload.ticker,str(payload.date),dry_run=payload.dry_run,refresh_source=payload.refresh_source)
+    except ValueError as exc:raise HTTPException(409,getattr(exc,'reason_code','repair_failed')) from exc
+    except Exception as exc:
+        from stock_minute_history import minute_failure
+        raise HTTPException(503,minute_failure(exc)['reason_code']) from exc
+
+
 @router.post('/backfills')
 async def backfill(payload:Backfill):
     tickers=payload.tickers
