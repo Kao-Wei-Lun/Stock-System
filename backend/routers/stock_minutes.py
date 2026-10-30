@@ -18,12 +18,13 @@ TICKER=r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$'
 class VerifySource(BaseModel):
     ticker:str=Field(pattern=TICKER)
     date:date
+    method:Literal['dense','sparse_v1']='dense'
 
 
 @router.post('/verify-source')
 async def verify_source(payload:VerifySource):
     from stock_minute_capability import verify
-    try:return await verify(minute_ingestion,payload.ticker,str(payload.date))
+    try:return await verify(minute_ingestion,payload.ticker,str(payload.date),method=payload.method)
     except ValueError as exc:raise HTTPException(409,getattr(exc,'reason_code','source_verification_failed')) from exc
 
 
@@ -136,6 +137,25 @@ async def bars(ticker:str=Query(pattern=TICKER),start:datetime=Query(),end:datet
             'data_revision':digest([r.get('revision_ids',[]) for r in selected]),
             'items':items[cursor:cursor+limit],'next_cursor':cursor+limit if len(items)>cursor+limit else None,
             'notice':'事後重建不代表當時已知；缺棒不可當成無成交。'}
+
+
+@router.get('/diagnostics')
+async def diagnostics(ticker:str=Query(pattern=TICKER), date:date=Query(), cutoff:datetime=Query()):
+    """One ticker/day, local evidence only; repairs require an explicit POST."""
+    low=datetime.combine(date,datetime.min.time(),TZ).replace(hour=9)
+    high=low.replace(hour=13,minute=25)
+    try:
+        selected,_,_=await bounded_rows(ticker,low,high,cutoff,'as_observed')
+        manifests=await db.list_minute_manifests('minute_universe_manifests',str(date),limit=1)
+        from minute_eligibility import evidence
+        excluded,no_trade,conflicts=evidence(manifests[0] if manifests else {},ticker,str(date),selected)
+        value=assess(ticker,str(date),selected,cutoff=cutoff,session_status=calendar.session(date)['status'],exclusions=excluded,no_trade=no_trade)
+        value['eligibility_reasons']=conflicts
+        value['issues']=[r for r in selected if r.get('quality') in ('conflict','unknown')]
+        value['repair_preview']={'tickers':[ticker],'start':str(date),'end':str(date),'purpose':'repair','dry_run':True}
+        value['notice']='先預覽指定標的及日期的回補；來源仍無資料或衝突時不自動判定完整。'
+        return value
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
 
 
 class Dataset(BaseModel):
