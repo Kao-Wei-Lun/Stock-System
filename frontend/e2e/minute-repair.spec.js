@@ -8,6 +8,10 @@ for(const width of [390,1440]){
    const url=new URL(route.request().url());let value={items:[],total:0};
    if(url.pathname.endsWith('/health'))value={runtime:{state:'waiting',reason_code:'outside_dispatch_window'},jobs:{counts:{}},quota:{factor:1}};
    if(url.pathname.endsWith('/coverage'))value={items:[],counts:{partial:1},universe_count:1};
+   if(url.pathname.endsWith('/source-gaps')){
+    expect(route.request().method()).toBe('GET');
+    value={status:'checked',requests:0,counts:{source_absent_aggregate_consistent:1},issues:[{start:'2026-10-29T10:28:00+08:00',reason_code:'source_absent_aggregate_consistent'}],notice:'不判定缺棒為無成交'};
+   }
    if(url.pathname.endsWith('/resume-verified')){
     const body=route.request().postDataJSON();value=body.dry_run ? {...body,eligible_count:1} : {resumed:1,blocked:[]};
    }
@@ -24,6 +28,8 @@ for(const width of [390,1440]){
   const health=page.locator('.minute-health');await health.locator(':scope > summary').click();
   const panel=health.locator('.inspector');await panel.locator(':scope > summary').click();
   await panel.getByLabel('診斷標的').fill('2330.TW');
+  await panel.getByRole('button',{name:'讀取來源缺口診斷',exact:true}).click();
+  await expect(panel).toContainText('10:28');await expect(panel).toContainText('仍未確認無成交');expect(writes).toBe(0);
   await panel.getByRole('button',{name:'預覽單檔修復',exact:true}).click();
   await expect(panel).toContainText('預估 0 次請求');expect(writes).toBe(0);
   await panel.getByRole('button',{name:'執行這一檔修復',exact:true}).click();
