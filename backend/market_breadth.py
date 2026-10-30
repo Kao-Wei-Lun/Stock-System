@@ -77,6 +77,20 @@ def _stats(entries):
             'exclusions': [{'code': k, 'reason': REASONS[k], 'count': v} for k, v in sorted(reasons.items())]}
 
 
+def quote_diagnostic(ticker, member, rows, reason, strict_reason):
+    """Explain failed evidence without redefining eligibility or inventing trades."""
+    row = rows[0] if rows else {}
+    fields = [k for k in ('price', 'volume', 'change_pct') if not _finite(row.get(k))]
+    if _finite(row.get('price')) and float(row['price']) <= 0: fields.append('price')
+    if _finite(row.get('volume')) and float(row['volume']) < 0: fields.append('volume')
+    return {'ticker': ticker, 'name': member.get('name') or ticker,
+            'reason': reason, 'strict_reason': strict_reason, 'invalid_fields': fields,
+            'received': bool(rows), 'quote_timestamp': row.get('quote_timestamp'),
+            'zero_volume_reported': _finite(row.get('volume')) and float(row['volume']) == 0,
+            'is_trial': bool(row.get('is_trial')), 'denominator_excluded': False,
+            'notice': '零成交量僅為來源回報，不等同已驗證無成交或停牌。'}
+
+
 def build_market_breadth(universe, snapshots, now):
     """One vote per dated stock; missing markets and conflicting data stay visible.
 
@@ -115,6 +129,7 @@ def build_market_breadth(universe, snapshots, now):
         entries, sectors, dates = [], defaultdict(list), set()
         observation_counts = Counter()
         observation_reasons = Counter()
+        diagnostics = []
         try:
             from capital_flow import frame_time
             source_stamp = frame_time(payload)
@@ -156,6 +171,8 @@ def build_market_breadth(universe, snapshots, now):
                     observation_counts[category] += 1
             if observation_reason:
                 observation_reasons[observation_reason] += 1
+            if observation_reason or reason:
+                diagnostics.append(quote_diagnostic(ticker, rows[0], quote_rows, observation_reason, reason))
             entry = (ticker, float(quote_rows[0]['change_pct']) if not reason else None, reason)
             entries.append(entry)
             sectors[sector].append(entry)
@@ -168,6 +185,7 @@ def build_market_breadth(universe, snapshots, now):
                         'observation_count':sum(observation_counts.values()),
                         'observation_counts':dict(observation_counts),
                         'observation_exclusions':dict(observation_reasons),
+                        'diagnostics':diagnostics[:200], 'diagnostic_count':len(diagnostics),
                         'snapshot_fresh':source_fresh,
                         'snapshot_date': payload.get('date'), 'snapshot_time': payload.get('time'),
                         'universe_dates': sorted(dates), 'unregistered_stock_count': len(unknown),

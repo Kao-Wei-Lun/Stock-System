@@ -71,6 +71,8 @@ def build_coverage(flow, breadth, stream, now):
             'observation_coverage_pct':ratio(b.get('observation_count'),b.get('universe_count')),
             'observation_counts':b.get('observation_counts',{}),
             'observation_exclusions':b.get('observation_exclusions',{}),
+            'diagnostics':b.get('diagnostics',[]), 'diagnostic_count':b.get('diagnostic_count',0),
+            'dated_exclusions':exclusions[:200],
             'snapshot_fresh':b.get('snapshot_fresh',False),
             'quote_coverage_pct':ratio(b.get('valid_count'),b.get('universe_count')),
             'quote_exclusions':b.get('exclusions',[]),
