@@ -12,10 +12,11 @@
     <p v-if="data.status === 'universe_unavailable'" role="status">該日尚未建立研究母體，不能推定沒有缺漏。</p>
     <p>{{ data.notice || '有資料不代表完整；無成交與漏收必須分開驗證。' }}</p>
     <MinuteQueueStatus v-if="expanded" :day="day" />
+    <MinuteEvidenceInspector v-if="expanded" :day="day" @repair="selectRepair" />
     <div class="table-wrap"><table v-if="data.items?.length"><thead><tr><th>標的</th><th>品質</th><th>已解釋分鐘</th><th>涵蓋率</th><th>研究資料集</th></tr></thead><tbody><tr v-for="row in data.items" :key="row.ticker"><td>{{ row.ticker }}</td><td>{{ labels[row.status] || '待查核' }}</td><td>{{ row.resolved_minutes ?? '未知' }} / {{ row.applicable_minutes ?? '未知' }}</td><td>{{ row.coverage_pct == null ? '未知' : `${row.coverage_pct.toFixed(1)}%` }}</td><td><button :disabled="busy || !data.universe_id" @click="freezeDataset(row.ticker)">保存資料集</button></td></tr></tbody></table></div>
     <p v-if="datasetId" role="status">資料集編號（供次日計畫與研究引用）：<code style="overflow-wrap:anywhere">{{ datasetId }}</code>。此編號固定保存當下版本，不代表資料完整。</p>
     <div v-if="data.total > 100" class="controls"><button :disabled="page <= 1 || busy" @click="page--; load(false)">上一頁</button><span>第 {{ page }} 頁</span><button :disabled="page*100 >= data.total || busy" @click="page++; load(false)">下一頁</button></div>
-    <details><summary>安排缺漏回補</summary><p>使用既有共用限速，先預覽範圍與請求數；不會提高下載速率。</p>
+    <details ref="repairDetails"><summary>安排缺漏回補</summary><p>使用既有共用限速，先預覽範圍與請求數；不會提高下載速率。</p>
       <div class="controls"><label>標的（以逗號分隔）<input v-model="tickers" placeholder="2330.TW, 0050.TW"></label><label>開始<input v-model="start" type="date"></label><label>結束<input v-model="end" type="date"></label><button :disabled="busy || !tickers" @click="preview">預覽回補</button></div>
       <p v-if="estimate">預估 {{ estimate.estimated_requests }} 次請求；僅請求間隔至少 {{ estimate.minimum_spacing_duration_seconds }} 秒，尚未包含來源等待與重試。<button :disabled="busy" @click="submit">加入回補佇列</button></p>
       <p v-if="submitted" role="status">已加入佇列，將依時段與來源保護條件處理。</p>
@@ -25,8 +26,11 @@
 <script setup>
 import {ref,watch,onUnmounted} from 'vue';
 import MinuteQueueStatus from './MinuteQueueStatus.vue';
+import MinuteEvidenceInspector from './MinuteEvidenceInspector.vue';
 import {secureFetch} from '../utils/lanAccess';
 const expanded=ref(false);
+const repairDetails=ref(null);
+function selectRepair(value){if(!value)return;tickers.value=value.tickers.join(',');start.value=value.start;end.value=value.end;if(repairDetails.value)repairDetails.value.open=true;}
 const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Taipei'});
 const day=ref(today),market=ref(''),status=ref(''),page=ref(1),data=ref({}),error=ref(''),busy=ref(false);
 const tickers=ref(''),start=ref(today),end=ref(today),estimate=ref(null),submitted=ref(false);

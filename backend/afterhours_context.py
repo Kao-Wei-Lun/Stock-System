@@ -22,6 +22,7 @@ def public_plan(p,cutoff):
     if p.get('instrument_type')!='stock' or not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?',p.get('ticker','')):return None
     if not p.get('available_at') or aware(p['available_at'])>aware(cutoff):return None
     return {**pick(p,('plan_id','revision','ticker','instrument_type','strategy_id','target_session','report_date','created_at','available_at','evidence_status','evidence_reasons')),
+            'admission':'frozen' if p.get('freeze_event') else 'draft',
             'conditions':pick(p.get('conditions',{}),('status','reference_price','invalidation_price','max_entry_price','opening_range_required','reasons')),
             'state':pick(p.get('latest_event',{}),('lifecycle_status','signal_status','quality','reason_code','observed_at','bar_end'))}
 
@@ -34,7 +35,7 @@ def plan_at_cutoff(history,cutoff):
         events=[e for e in history['events'] if e.get('revision')==p['revision'] and
                 all(aware(e[k])<=at for k in ('observed_at','available_at') if e.get(k))]
         freeze=next((e for e in events if e['lifecycle_status']=='frozen'),None)
-        if freeze:p={**p,'available_at':freeze['available_at']}
+        if freeze:p={**p,'available_at':freeze['available_at'],'freeze_event':freeze}
         if events:p={**p,'latest_event':events[-1]}
         candidates.append((bool(freeze),p['revision'],p))
     return max(candidates,key=lambda c:(c[0],c[1]))[2] if candidates else None
@@ -60,11 +61,20 @@ def build_context(day,cutoff,reviews,plans,quality,source_quality,validation):
             'quality_summary':quality,'source_times':[pick(s,('name','target_date','valid','expected','status','reason','cutoff')) for s in source_quality if s.get('name') in ('日K','籌碼','新聞／事件','官方營收／公告','現貨／宏觀')],
             'market_sector_review':types,'watch_plans':[p for p in visible if p['report_date']==day],
             'prior_plan_feedback':[p for p in visible if p['report_date']<day],'signal_validation':signals,'risk_notice':RISK}
+    # Observation counts are not strategy trades or win-rate estimates.
+    result['observation_progress']={'drafts':sum(p['admission']=='draft' for p in result['watch_plans']),
+        'frozen':sum(p['admission']=='frozen' for p in result['watch_plans']),
+        'blocked_reasons':dict(Counter(r for p in result['watch_plans'] for r in p.get('evidence_reasons',[]))),
+        'price_horizons':{str(h):{'mature':sum(r.get(f'return_{h}d') is not None for r in signals),
+                                'pending_or_missing':sum(r.get(f'return_{h}d') is None for r in signals)} for h in (1,3,5,10)},
+        'notice':'價格觀察成熟度與策略交易樣本不同；草稿不代表已有可執行機會。'}
     facts=[]
     def fact(text,refs):facts.append({'evidence_id':digest([text,refs])[:24],'text':text,'references':refs})
     fact(f"資料截止 {result['cutoff']}；日報可產生不等於分鐘研究完整。",['quality_summary'])
     counts=quality.get('counts',{})
     fact(f"分鐘母體 {quality.get('universe_count','未知')} 檔；完整 {counts.get('complete','未知')} 檔；未知 {counts.get('unknown','未知')} 檔。",['quality_summary'])
+    progress=result['observation_progress']
+    fact(f"次日計畫：草稿 {progress['drafts']} 份、已凍結 {progress['frozen']} 份；沒有凍結計畫時，應先確認資料與條件，不推定市場沒有機會。",['observation_progress'])
     labels={'stock':'股票','etf':'ETF','etn':'ETN','fund':'基金','reit':'REIT'}
     for kind,value in types.items():
         summary=value['session_summary']

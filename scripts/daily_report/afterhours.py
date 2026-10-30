@@ -12,6 +12,16 @@ def context_lines(context, *, name_context=None):
     scope=context.get('quality_summary',{}).get('plan_scope',{})
     if scope.get('notice'):lines.append('- '+scope['notice'])
     if scope.get('at_limit'):lines.append('- 本次已達計畫清單上限；更早紀錄請至觀察計畫版本歷史查看。')
+    progress=context.get('observation_progress',{})
+    if progress:
+        lines.append('- '+progress['notice'])
+        for horizon,value in progress.get('price_horizons',{}).items():
+            lines.append(f"- {horizon} 日價格觀察：成熟 {value['mature']} 筆，未成熟／缺資料 {value['pending_or_missing']} 筆。")
+        reasons={'minute_dataset_incomplete':'分鐘資料有缺漏','corporate_action_basis_unverified':'除權息／分割基準未確認',
+                 'daily_history_incomplete':'日 K 歷史不足','benchmark_missing':'指數比較資料不足',
+                 'baseline_features_unavailable':'原版策略對照證據不足','daily_source_contract_unverified':'日 K 單位或來源未確認'}
+        for reason,count in progress.get('blocked_reasons',{}).items():
+            lines.append(f"- 計畫待補證據：{reasons.get(reason,'其他來源證據待確認')}，{count} 份。")
     for label,key in [('前次計畫狀態','prior_plan_feedback'),('次日計畫附表','watch_plans')]:
         values=context.get(key,[])
         if not values:continue

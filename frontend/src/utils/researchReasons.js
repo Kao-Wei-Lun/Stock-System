@@ -1,0 +1,18 @@
+export const researchReason = code => ({
+  not_run:'尚未執行研究準備', outside_preparation_window:'目前不在盤前／盤後準備時段',
+  candidate_source_missing:'尚無當日候選封存', candidate_source_unavailable:'候選日期或來源尚未通過檢查',
+  no_candidates:'已檢查來源，目前沒有符合篩選條件的候選', evidence_pending:'候選已有，等待逐檔證據檢查',
+  universe_missing:'尚未建立當日研究母體', universe_not_available_at_cutoff:'母體晚於資料截止時間',
+  minute_evidence_missing:'尚無可用分鐘證據', minute_dataset_incomplete:'分鐘資料仍有缺漏',
+  incomplete_evidence:'資料或固定策略條件尚未達標', daily_history_incomplete:'日 K 歷史不足',
+  daily_prices_invalid:'日 K 價格無效', daily_volume_unknown:'日 K 成交量待確認', benchmark_missing:'指數比較資料不足',
+  corporate_action_basis_unverified:'除權息／分割基準尚未確認', daily_source_contract_unverified:'日 K 單位與來源尚未確認',
+  daily_source_unverified:'日 K 來源待確認', baseline_features_unavailable:'原版對照策略的日期證據不足',
+  stock_only_plan:'此策略僅適用普通股', reconstructed_dataset:'事後重建資料不能作為當時已知證據',
+  no_frozen_completed_plans:'尚無完成交易日的凍結計畫', execution_datasets_missing:'缺少觸發日研究資料集',
+  research_worker_busy:'既有研究仍在執行', cost_version_unavailable:'缺少適用期間的成本版本',
+  local_work_time_budget:'本輪工作達時間上限，保留進度待續', calendar_or_target_unavailable:'目標交易日尚未確認',
+  submitted:'已排入研究', already_submitted:'已恢復既有研究紀錄',
+  collector_busy:'分鐘收集器忙碌，請稍後驗證', existing_downloads_active:'既有下載進行中，維持共用額度',
+  completed_prior_session_required:'請選已完成的先前交易日', quota_guard:'來源限速保護中',
+}[code] || (code ? `尚待核對（${code}）` : '未提供原因'));

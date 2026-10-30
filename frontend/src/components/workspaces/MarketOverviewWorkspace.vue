@@ -115,6 +115,7 @@
       </div>
     </div>
 
+    <SystemResearchStatus />
     <MarketCoveragePanel />
 
     <div ref="heatmapSectionRef" class="overview-grid widgets-grid">
@@ -298,6 +299,7 @@ import { defineAsyncComponent, ref } from "vue";
 import EventCenter from "../EventCenter.vue";
 import MacroDashboard from "../MacroDashboard.vue";
 import MarketCoveragePanel from "../MarketCoveragePanel.vue";
+import SystemResearchStatus from "../SystemResearchStatus.vue";
 import ScreenerWorkspace from "../ScreenerWorkspace.vue";
 import TradingViewWidgetEmbed from "../TradingViewWidgetEmbed.vue";
 import WatchlistPanel from "../WatchlistPanel.vue";

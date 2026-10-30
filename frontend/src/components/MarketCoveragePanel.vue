@@ -46,6 +46,11 @@
             <p v-if="market.observation_coverage_pct == null">舊資料未提供。</p>
             <ul v-else-if="Object.keys(market.observation_exclusions || {}).length"><li v-for="(n,code) in market.observation_exclusions" :key="code">{{ reasonLabel(code) }} <b>{{ count(n) }}</b></li></ul>
             <p v-else>無已記錄的可觀測資料排除。</p>
+            <h4>逐檔待確認 · {{ count(market.diagnostic_count) }} 檔</h4>
+            <p v-if="!market.diagnostics?.length">此份採樣未提供逐檔明細。</p>
+            <div v-else class="issue-list"><p v-for="row in market.diagnostics" :key="row.ticker"><strong>{{ row.name }} {{ row.ticker }}</strong><br>{{ reasonLabel(row.reason || row.strict_reason) }}<span v-if="row.invalid_fields?.length"> · {{ row.invalid_fields.map(fieldLabel).join('、') }}待確認</span><span v-if="row.zero_volume_reported"> · 來源回報零成交，非停牌證據</span></p></div>
+            <p v-if="market.diagnostic_count > 200">顯示前 200 檔，統計仍包含全部標的。</p>
+            <p v-if="market.dated_exclusions?.length">已確認排除：{{ market.dated_exclusions.map(r=>r.ticker).join('、') }}。依當日交易狀態證據，不依缺報價推定。</p>
             <p>請求 {{ clockTime(data.collection?.requested_at) }} · 接收 {{ clockTime(data.collection?.received_at?.[market.market]) }}</p>
             <p>取得及封存前處理耗時 {{ data.collection?.duration_seconds == null ? '未知' : data.collection.duration_seconds + ' 秒' }}</p>
           </details>
@@ -79,6 +84,7 @@ const clockTime=value=>value && Number.isFinite(Date.parse(value)) ? new Date(va
 const intervalStatus=value=>({available:'區間完整',partial:'部分可用',gap:'區間缺口',warming_up:'區間建立中',unavailable:'尚無資料'})[value] || '未知';
 const reasonLabel=code=>({snapshot_stale:'市場快照過期或時間無效',trial:'試撮資料',invalid_quote:'報價欄位無效',invalid_timestamp:'個股時間無效',quote_session:'個股資料非當日交易時段',future_quote:'個股時間在未來',missing_quote:'缺少標的資料',duplicate_conflict:'重複報價衝突',universe_stale:'名冊日期未驗證',universe_conflict:'名冊紀錄衝突',market_closed:'非已確認交易時段',universe_unavailable:'尚無有效名冊',source_unavailable:'行情來源不可用',snapshot_market:'行情市場不符',snapshot_date:'行情快照非當日'})[code] || '其他資料檢查未通過';
 const componentLabel=code=>({TSE:'上市',OTC:'上櫃',universe:'股票名冊',dated_eligibility:'當日交易狀態',provider:'行情連線'})[code] || '資料來源';
+const fieldLabel=code=>({price:'價格',volume:'成交量',change_pct:'漲跌幅'})[code] || code;
 const errorLabel=code=>({TimeoutError:'取得資料逾時',NotConfigured:'尚未設定',ConnectionError:'連線失敗'})[code] || '取得或檢查資料失敗';
 let controller,timer,clockTimer,alive=true;
 async function load(){
@@ -99,6 +105,7 @@ onUnmounted(()=>{alive=false;clearInterval(timer);clearInterval(clockTimer);cont
 </script>
 
 <style scoped>
+.issue-list{max-height:240px;overflow:auto;padding:0 10px;border-left:2px solid #916d41}.issue-list strong{color:#cbdbeb}.issue-list p{border-bottom:1px solid #2a3b4d;padding-bottom:9px}
 .coverage-note{color:#a4b5ca;font-size:11px;line-height:1.8;margin:10px 0 16px}.coverage-ratio small{font-size:10px;color:#8fa4bd;margin-left:6px}.observation-breakdown{display:flex;flex-wrap:wrap;gap:8px;margin:-6px 0 18px}.observation-breakdown span{padding:5px 8px;border:1px solid #314154;border-radius:6px;color:#9db2c7;font-size:11px}.observation-breakdown b{color:#c9dce9;margin-left:5px}
 .coverage-panel{margin-top:18px;padding:22px;border:1px solid #26364a;border-radius:18px;background:linear-gradient(120deg,#111c2a,#0b121c);color:#dbe7f5;font-family:"Segoe UI","Microsoft JhengHei",sans-serif}
 header,.coverage-actions,.coverage-toolbar,.market-title,.coverage-ratio,.interval-coverage,.stream-coverage{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}

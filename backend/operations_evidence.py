@@ -24,6 +24,7 @@ def snapshot(root=ROOT):
     state = read_json(runtime / 'backend-service.json')
     events = read_json(runtime / 'backend-service-events.json').get('events', [])
     return {'process_started_at': STARTED_AT, 'code_revision': CODE_REVISION,
+            'last_market_sample_at': read_json(root/'log'/'market_coverage'/'latest.json').get('as_of'),
             'supervisor': {k: state.get(k) for k in ('started_at', 'restart_count', 'health')},
             'events': events[-20:], 'breaker': read_json(runtime / 'backend-service-breaker.json'),
             'notice': '就緒不代表採樣完整；未留下退出事件時原因保持未知，需核對Windows事件。'}

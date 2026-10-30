@@ -16,6 +16,9 @@ def test_context_has_distinct_quality_and_whitelisted_price_observations():
     assert set(c['market_sector_review'])=={'stock','etf','etn','fund','reit'}
     lines='\n'.join(context_lines(c));assert '日報可產生不等於分鐘研究完整' in lines and '未成熟／缺資料' in lines
     assert '期貨' not in lines and '模擬' not in lines and '淨勝率' not in lines
+    assert c['observation_progress']['price_horizons']['1']['mature']==1
+    assert c['observation_progress']['price_horizons']['3']['pending_or_missing']==1
+    assert '成熟 1 筆' in lines and c['observation_progress']['frozen']==0
 
 
 def test_unknown_ai_number_ticker_and_revision_fall_back_to_fixed_facts():
