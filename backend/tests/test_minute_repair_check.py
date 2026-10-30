@@ -79,3 +79,19 @@ async def test_unknown_contract_and_quota_guard_do_not_dispatch(tmp_path):
     s.contract_for=lambda _:CONTRACT;s.budget=SimpleNamespace(factor=2,cooldown_seconds=0)
     with pytest.raises(ValueError,match='quota_guard'):await repair(s,'2330.TW','2026-10-29',dry_run=False)
     s.provider.fetch_stock_historical_candles.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_resume_filters_failure_reason_and_preserves_ownership_guard(tmp_path):
+    from stock_minute_repair import resume_verified
+    s,_,_=fixture(tmp_path)
+    jobs=[{'ticker':'2330.TW','job_key':str(i),'attempts':3,'last_result':{'reason_code':reason}} for i,reason in enumerate(['source_contract_unverified','request_lifecycle_unknown','source_contract_unverified'])]
+    s.db.list_minute_jobs=AsyncMock(return_value=jobs)
+    s.db.resume_minute_job=AsyncMock(side_effect=[True,ValueError('request_ownership_unresolved')])
+    preview=await resume_verified(s,'2026-10-29')
+    assert preview['eligible_count']==2 and all(j['attempts']==3 for j in preview['items'])
+    s.db.resume_minute_job.assert_not_awaited()
+    result=await resume_verified(s,'2026-10-29',dry_run=False)
+    assert result['resumed']==1 and len(result['blocked'])==1
+    assert [c.args[0] for c in s.db.resume_minute_job.call_args_list]==['0','2']
+    s.provider.fetch_stock_historical_candles.assert_not_awaited()

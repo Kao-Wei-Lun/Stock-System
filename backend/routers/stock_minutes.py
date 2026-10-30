@@ -123,6 +123,19 @@ async def repair_check(payload:RepairCheck):
         raise HTTPException(503,minute_failure(exc)['reason_code']) from exc
 
 
+class ResumeVerified(BaseModel):
+    date:date
+    dry_run:bool=True
+    limit:int=Field(default=20,ge=1,le=20)
+
+
+@router.post('/resume-verified')
+async def resume_verified_jobs(payload:ResumeVerified):
+    from stock_minute_repair import resume_verified
+    try:return await resume_verified(minute_ingestion,str(payload.date),dry_run=payload.dry_run,limit=payload.limit)
+    except ValueError as exc:raise HTTPException(409,getattr(exc,'reason_code','resume_failed')) from exc
+
+
 @router.post('/backfills')
 async def backfill(payload:Backfill):
     tickers=payload.tickers

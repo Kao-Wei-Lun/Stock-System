@@ -78,3 +78,35 @@ async def repair(ingestion,ticker,day,*,dry_run=True,refresh_source=False,now=No
             audit.update(state='failed',failure=minute_failure(exc));await asyncio.to_thread(save_json,path,audit);raise
         await asyncio.to_thread(save_json,path,audit)
         return {**audit,'evidence_ref':str(path.relative_to(ingestion.folder))}
+
+
+async def resume_verified(ingestion,day,*,dry_run=True,limit=20,now=None):
+    """Resume only known contract failures; never reclaim uncertain live ownership."""
+    now=now or datetime.now(TZ)
+    if date.fromisoformat(day)>=now.date() or calendar.session(day)['status']!='open':raise MinuteDataError('completed_prior_session_required')
+    if not 1<=limit<=20:raise MinuteDataError('repair_batch_limit')
+    candidates=[]
+    for offset in range(0,5000,100):
+        jobs=await ingestion.db.list_minute_jobs(state='blocked',day=day,limit=100,offset=offset)
+        for job in jobs:
+            if job.get('last_result',{}).get('reason_code')!='source_contract_unverified':continue
+            c=ingestion.contract_for(job['ticker'])
+            if c.get('verified') and c.get('evidence_ref') and c.get('timestamp_label') in ('start','end') and c.get('volume_unit') in ('lots','shares'):
+                candidates.append({'ticker':job['ticker'],'job_key':job['job_key'],'attempts':job['attempts']})
+            if len(candidates)==limit:break
+        if len(candidates)==limit or len(jobs)<100:break
+    result={'date':day,'dry_run':dry_run,'items':candidates,'eligible_count':len(candidates),'resumed':0,'blocked':[],
+            'notice':'每批最多20個既有來源契約阻擋工作；保留嘗試次數，交由原排程在盤後派送。'}
+    if dry_run:return result
+    if ingestion.lock.locked():raise MinuteDataError('collector_busy')
+    async with ingestion.lock:
+        for job in candidates:
+            try:
+                changed=await ingestion.db.resume_minute_job(job['job_key'],now.isoformat())
+                result['resumed']+=bool(changed)
+            except ValueError:
+                result['blocked'].append({'ticker':job['ticker'],'reason':'request_ownership_unresolved'})
+        path=ingestion.folder/'minute_repairs'/'resume_batches'/(digest([day,now.isoformat(),candidates])+'.json')
+        result['evidence_ref']=str(path.relative_to(ingestion.folder))
+        await asyncio.to_thread(save_json,path,result)
+    return result
