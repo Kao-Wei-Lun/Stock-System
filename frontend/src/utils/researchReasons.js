@@ -1,4 +1,6 @@
 export const researchReason = code => ({
+  source_not_final:'當日歷史資料待16:35後再檢查', before_source_start:'日期早於來源提供歷史分鐘的起點',
+  future_session:'尚未到達該交易日', non_trading_date:'非交易日，不需要補抓', calendar_unavailable:'交易日曆無法確認，暫停補抓',
   source_contract_unverified:'分鐘來源契約尚未通過驗證', source_unchanged_unresolved:'來源回應相同，停止無效重試；缺口仍待確認',
   outside_dispatch_window:'盤中保護時段，歷史下載待盤後處理', no_dispatchable_jobs:'目前沒有可派送工作',
   request_already_attempted_today:'今天已送出過此請求；保留失敗或中斷紀錄，不自動重送',

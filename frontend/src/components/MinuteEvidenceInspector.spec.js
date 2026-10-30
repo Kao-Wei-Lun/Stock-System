@@ -2,6 +2,13 @@ import {mount,flushPromises} from '@vue/test-utils';
 import {test,expect,vi,afterEach} from 'vitest';
 import Panel from './MinuteEvidenceInspector.vue';
 afterEach(()=>vi.unstubAllGlobals());
+test('unpublished history cannot execute even with a verified contract',async()=>{
+ const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({ticker:'2330.TW',date:'2026-10-30',contract_verified:true,can_execute:false,estimated_requests:0,availability:{ready:false,available_at:'2026-10-30T16:35:00+08:00',reason_code:'source_not_final'}})});vi.stubGlobal('fetch',fetch);
+ const w=mount(Panel,{props:{day:'2026-10-30'}});await w.get('input').setValue('2330.TW');
+ await w.findAll('button').find(b=>b.text()==='預覽單檔修復').trigger('click');await flushPromises();
+ expect(w.findAll('button').find(b=>b.text()==='執行這一檔修復').attributes('disabled')).toBeDefined();
+ expect(w.text()).toContain('16:35');expect(fetch).toHaveBeenCalledTimes(1);w.unmount();
+});
 test('source repair requires a matching preview and preserves unresolved wording',async()=>{
  const fetch=vi.fn(async(url,opt)=>{const body=JSON.parse(opt.body);return {ok:true,json:async()=>body.dry_run ? {...body,contract_verified:true,estimated_requests:0} : {counts:{repaired:1,source_not_returned:2,conflict:0},after:{status:'partial'},notice:'來源未提供不等於已驗證無成交'}};});vi.stubGlobal('fetch',fetch);
  const w=mount(Panel,{props:{day:'2026-10-29'}});await w.get('input[aria-label="診斷標的"]').setValue('2330.TW');

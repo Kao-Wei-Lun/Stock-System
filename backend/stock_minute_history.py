@@ -17,6 +17,26 @@ class MinuteDataError(ValueError):
         super().__init__(reason_code)
 
 
+def historical_availability(day, *, now=None, sessions=None):
+    """Source publication time is an eligibility gate, never proof of completeness."""
+    now = (now or datetime.now(TZ)).astimezone(TZ)
+    day = date.fromisoformat(str(day))
+    if sessions is None:
+        from tw_trading_calendar import calendar
+        sessions = calendar.session
+    available_at = datetime.combine(day, time(16,35), TZ)
+    reason = 'ready'
+    if day < date(2023,5,23):reason = 'before_source_start'
+    elif day > now.date():reason = 'future_session'
+    else:
+        state = sessions(day)['status']
+        if state == 'closed':reason = 'non_trading_date'
+        elif state != 'open':reason = 'calendar_unavailable'
+        elif now < available_at:reason = 'source_not_final'
+    return {'ready':reason == 'ready','reason_code':reason,'available_at':available_at.isoformat(),
+            'route':'historical/candles','earliest_date':'2023-05-23','documentation':SOURCE}
+
+
 def minute_failure(error):
     detail = failure_details(error)
     reason = getattr(error, 'reason_code', None) or {

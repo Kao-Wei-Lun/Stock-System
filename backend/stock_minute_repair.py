@@ -6,7 +6,7 @@ import re
 from stock_bar_time import TZ
 from stock_minute_dataset import observations,select_observations,digest
 from stock_minute_coverage import assess,VERSION
-from stock_minute_history import MinuteDataError,minute_failure
+from stock_minute_history import MinuteDataError,minute_failure,historical_availability
 from stock_minute_source_cache import cached,fetch
 from minute_eligibility import evidence
 from opportunity_queue import save_json
@@ -45,12 +45,20 @@ def classify(before,after,source):
 
 
 async def repair(ingestion,ticker,day,*,dry_run=True,refresh_source=False,now=None):
-    now=now or datetime.now(TZ);validate(ticker,day,now)
+    now=now or datetime.now(TZ)
+    if not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?',ticker):raise MinuteDataError('invalid_ticker')
+    availability=historical_availability(day,now=now)
     contract=ingestion.contract_for(ticker)
     ready=contract.get('verified') and contract.get('evidence_ref') and contract.get('timestamp_label') in ('start','end') and contract.get('volume_unit') in ('shares','lots')
+    if not availability['ready']:
+        if not dry_run:raise MinuteDataError(availability['reason_code'])
+        return {'ticker':ticker,'date':day,'dry_run':True,'contract_verified':bool(ready),
+                'can_execute':False,'availability':availability,'estimated_requests':0,
+                'reason':availability['reason_code'],'notice':'尚不符合歷史修復條件；當日須等16:35後，時間到仍需驗證資料完整性。'}
     before=await quality(ingestion,ticker,day,now)
     old=await asyncio.to_thread(cached,ingestion,ticker,day,'1')
     preview={'ticker':ticker,'date':day,'dry_run':dry_run,'contract_verified':bool(ready),
+             'can_execute':bool(ready),'availability':availability,
              'estimated_requests':0 if old and not refresh_source else 1,'before':{k:v for k,v in before.items() if k!='minutes'},
              'reason':'source_contract_unverified' if not ready else 'ready',
              'notice':'只修復這個標的／日期；新資料依本次保存時間發布，不能冒充盤中已知。'}
