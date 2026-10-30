@@ -66,8 +66,12 @@ class ResearchPipeline:
             state['reason']='candidate_source_unavailable';return
         # Preserve the dated discovery order, deduplicate, and never pick by future returns.
         candidates=list(dict.fromkeys(r['ticker'] for r in signals.get('items',[]) if r.get('ticker')))[:20]
+        names={r['ticker']:r.get('name') or r['ticker'] for r in signals.get('items',[]) if r.get('ticker')}
         state.update(candidate_count=len(candidates),candidate_source_hash=digest(signals),reason='evidence_pending' if candidates else 'no_candidates')
         existing=await asyncio.to_thread(self.plans.store.list,target_session=target,limit=200)
+        # Unvisited candidates go first; repeated failures must not starve later rows.
+        checked={r['ticker']:r['checked_at'] for r in state['items']}
+        candidates.sort(key=lambda ticker:checked.get(ticker,''))
         work=0
         for ticker in candidates:
             previous=[r for r in state['items'] if r['ticker']==ticker]
@@ -78,22 +82,24 @@ class ResearchPipeline:
             state['items']=[r for r in state['items'] if r['ticker']!=ticker]
             try:dataset=await freeze_day(self.db,ticker,source,now)
             except ValueError as exc:
-                state['items'].append(dict(ticker=ticker,status='blocked',reason=str(exc),checked_at=now.isoformat()));continue
+                state['items'].append(dict(ticker=ticker,name=names[ticker],status='blocked',reason=str(exc),checked_at=now.isoformat()));continue
             for rule in registry():
-                identity=rule['strategy_id'];old=next((p for p in existing if p['ticker']==ticker and p['strategy_id']==identity),None)
-                item=dict(ticker=ticker,strategy_id=identity,checked_at=now.isoformat())
+                identity=rule['strategy_id'];old=next((p for p in existing if p['ticker']==ticker and p['strategy_id']==identity
+                    and (p.get('origin')=='pipeline_v1' or p.get('freeze_event') or p.get('latest_event',{}).get('lifecycle_status')=='cancelled')),None)
+                item=dict(ticker=ticker,name=names[ticker],strategy_id=identity,checked_at=now.isoformat())
                 try:
                     # A manual cancellation or existing freeze is never undone.
                     if old and (old.get('freeze_event') or old.get('latest_event',{}).get('lifecycle_status')=='cancelled'):
                         item.update(status='frozen' if old.get('active_revision') else 'cancelled',plan_id=old['plan_id'],revision=old['revision'])
                     else:
-                        plan=await self.plans.draft(ticker,identity,source,target,[dataset['dataset_id']],now=now,
+                        plan=await self.plans.draft(ticker,identity,source,target,[dataset['dataset_id']],now=now,origin='pipeline_v1',
                             **({'plan_id':old['plan_id'],'expected_revision':old['revision']} if old else {}))
                         item.update(plan_id=plan['plan_id'],revision=plan['revision'],status='blocked',
                             reasons=plan.get('evidence_reasons',[])+plan.get('conditions',{}).get('reasons',[]))
                         # Admission uses existing quality/strategy gates, before 08:45 only.
                         if target>str(now.date()) or now.time().replace(tzinfo=None)<time(8,45):
                             await asyncio.to_thread(self.plans.store.freeze,plan['plan_id'],plan['revision'],now=now)
+                            await asyncio.to_thread(self.plans.store.export_signals,self.folder,str(now.date()))
                             item.update(status='frozen',reasons=[])
                 except ValueError as exc:item.update(status='blocked',reason=str(exc))
                 state['items'].append(item)

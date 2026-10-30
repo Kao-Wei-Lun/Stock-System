@@ -39,7 +39,7 @@ class StockPlanService:
         self.db,self.folder,self.ingestion=db,Path(folder),ingestion
         self.store=PlanStore(self.folder/'stock_observation_plans'/'plans.sqlite3')
 
-    async def draft(self,ticker,identity,report_date,target_session,dataset_ids,*,now=None,plan_id=None,expected_revision=None):
+    async def draft(self,ticker,identity,report_date,target_session,dataset_ids,*,now=None,plan_id=None,expected_revision=None,origin='manual'):
         from stock_research_settings import enabled
         if not enabled('observation_plans'):raise ValueError('feature_disabled')
         now=now or datetime.now(TZ);strategy(identity)
@@ -85,7 +85,14 @@ class StockPlanService:
         if reference and dates:actions=await asyncio.to_thread(reference.corporate_status,ticker,dates[0],str(target),now)
         if not dates or actions.get('from','9999')>dates[0] or actions.get('through','')<str(target) or not actions.get('evidence_ref') or actions.get('has_adjustment') is not False:reasons.append('corporate_action_basis_unverified')
         from afterhours_review import daily_review
-        review=await asyncio.to_thread(daily_review,self.folder,str(source_day),now.replace(year=source_day.year,month=source_day.month,day=source_day.day),basis='as_observed')
+        # A next-morning retry reviews the completed source session, not 08:00 of
+        # that source day. Never extend a same-day cutoff beyond what is known.
+        review_cutoff=min(now,datetime.combine(source_day,datetime.max.time(),TZ))
+        review_key=(str(source_day),review_cutoff.isoformat())
+        if getattr(self,'_review_key',None)==review_key:review=self._review_value
+        else:
+            review=await asyncio.to_thread(daily_review,self.folder,str(source_day),review_cutoff,basis='as_observed')
+            self._review_key,self._review_value=review_key,review
         sample=next((r for r in review['comparison'] if r['ticker']==ticker),{})
         samples=sample.get('samples',[])
         features['activity_days']=len([r for r in samples if r['quality']=='available'])
@@ -105,6 +112,7 @@ class StockPlanService:
             if not valid:reasons.append('baseline_features_unavailable')
             features['baseline_relative_sector_confirmed']=bool(valid and all(number(old.get(k)) and old[k]>0 for k in ('relative_5d_pp','relative_20d_pp','sector_relative_5d_pp')) and features.get('sector_up_pct',0)>=60 and features.get('sector_count',0)>=5)
         payload={'ticker':ticker,'instrument_type':'stock','sector':member.get('sector'),'strategy_id':identity,
+                 'origin':origin,
                  'report_date':str(source_day),'target_session':str(target),'signal_date':str(source_day),'expiry_trading_bars':1,
                  'dataset_ids':dataset_ids,'features':features,'evidence_status':'verified' if not reasons else 'unavailable',
                  'evidence_reasons':sorted(set(reasons)),'evidence_available_at':now.isoformat(),

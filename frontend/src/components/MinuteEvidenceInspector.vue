@@ -18,8 +18,8 @@ const state=v=>({missing:'缺少分鐘',unknown:'來源契約未確認',conflict
 let serial=0,controller;
 watch([()=>props.day,ticker,method],()=>{serial++;controller?.abort();busy.value=false;diagnostic.value=null;contract.value=null;error.value='';});
 async function request(url,options={}){controller?.abort();controller=new AbortController();const id=++serial;busy.value=true;error.value='';const timer=setTimeout(()=>controller.abort(),30000);try{const r=await secureFetch(url,{...options,signal:controller.signal});const value=await r.json();if(!r.ok)throw Error(typeof value.detail==='string'?researchReason(value.detail):'資料檢查未通過');return id===serial?value:null;}catch(e){if(id===serial)error.value=e.name==='AbortError'?'請求逾時，請稍後查核既有結果。':e.message;return null;}finally{clearTimeout(timer);if(id===serial)busy.value=false;}}
-async function inspect(){const q=new URLSearchParams({ticker:ticker.value.trim(),date:props.day,cutoff:new Date().toISOString()});diagnostic.value=await request(`/api/market-data/minutes/diagnostics?${q}`);}
-async function verify(){contract.value=await request('/api/market-data/minutes/verify-source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticker:ticker.value.trim(),date:props.day,method:method.value})});}
+async function inspect(){diagnostic.value=null;const q=new URLSearchParams({ticker:ticker.value.trim(),date:props.day,cutoff:new Date().toISOString()});const value=await request(`/api/market-data/minutes/diagnostics?${q}`);if(value)diagnostic.value=value;}
+async function verify(){contract.value=null;const value=await request('/api/market-data/minutes/verify-source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticker:ticker.value.trim(),date:props.day,method:method.value})});if(value)contract.value=value;}
 onUnmounted(()=>{serial++;controller?.abort();});
 </script>
 <style scoped>

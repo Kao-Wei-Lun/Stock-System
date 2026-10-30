@@ -13,9 +13,9 @@ def fixture(tmp_path, monkeypatch, *, verified=True):
     monkeypatch.setattr('stock_research_settings.enabled',lambda _:True)
     monkeypatch.setattr(module,'freeze_day',AsyncMock(return_value={'dataset_id':'dataset'}))
     store=PlanStore(tmp_path/'plans.sqlite3')
-    async def draft(ticker,identity,source,target,datasets,*,now,**kwargs):
+    async def draft(ticker,identity,source,target,datasets,*,now,origin='manual',**kwargs):
         return store.write_plan(dict(ticker=ticker,strategy_id=identity,report_date=source,target_session=target,
-            dataset_ids=datasets,features=features(),evidence_status='verified' if verified else 'unavailable',
+            dataset_ids=datasets,origin=origin,features=features(),evidence_status='verified' if verified else 'unavailable',
             evidence_reasons=[] if verified else ['minute_dataset_incomplete']),now=now,**kwargs)
     plans=SimpleNamespace(store=store,draft=AsyncMock(side_effect=draft))
     research=SimpleNamespace(store=SimpleNamespace(pending=lambda:[],by_key=lambda _:None),submit=AsyncMock(),costs=lambda:{})
@@ -38,6 +38,7 @@ def test_bounded_admission_restart_idempotence_and_next_batch(tmp_path,monkeypat
         await restarted.tick(now+timedelta(minutes=30))
         assert p.plans.draft.await_count==12
         assert all(v['freeze_event']['late_plan'] is False for v in p.plans.store.list())
+        assert (tmp_path/'stock_observation_plans'/'signals_2026-10-29.json').exists()
     asyncio.run(scenario())
 
 
@@ -97,4 +98,35 @@ def test_dataset_preserves_missing_and_rejects_future_roster():
         value=await freeze_day(db,'2330.TW','2026-10-27','2026-10-27T17:00:00+08:00')
         assert value['quality'][0]['counts']=={'valid_bar':1,'missing':264}
         assert value['mode']=='as_observed' and len(value['selected'])==1
+    asyncio.run(scenario())
+
+
+def test_repeated_failures_do_not_starve_last_candidates(tmp_path,monkeypatch):
+    async def scenario():
+        p=fixture(tmp_path,monkeypatch,verified=False)
+        path=tmp_path/'market_discovery'/'signals_2026-10-29.json'
+        signals=json.loads(path.read_text());signals['items']=[{'ticker':f'{2000+i}.TW'} for i in range(20)]
+        path.write_text(json.dumps(signals));now=datetime.fromisoformat('2026-10-29T16:35:00+08:00')
+        for i in range(10):state=await p.tick(now+timedelta(minutes=15*i))
+        assert len({r['ticker'] for r in state['items']})==20
+        assert p.plans.draft.await_count==80
+    asyncio.run(scenario())
+
+
+def test_next_morning_plan_uses_finished_source_day_and_reuses_review(tmp_path,monkeypatch):
+    from stock_plan_service import StockPlanService
+    from unittest.mock import Mock
+    async def scenario():
+        monkeypatch.setattr('stock_research_settings.enabled',lambda _:True)
+        dataset={'selected':[{'ticker':'2330.TW','bar_start':'2026-10-28T09:00:00+08:00'}],
+            'cutoff':'2026-10-28T17:00:00+08:00','quality':[{'status':'complete'}],'mode':'as_observed','universe_id':'u'}
+        universe={'members':[{'ticker':'2330.TW','instrument_type':'stock'}]}
+        db=SimpleNamespace(get_minute_manifest=AsyncMock(side_effect=lambda table,key:dataset if key=='d' else universe),get_recent_ohlcv_rows=AsyncMock(return_value=[]))
+        review=Mock(return_value={'comparison':[],'data_revision':'fixture'})
+        monkeypatch.setattr('afterhours_review.daily_review',review)
+        service=StockPlanService(db,tmp_path,SimpleNamespace(contract_for=lambda _:{}))
+        now=datetime.fromisoformat('2026-10-29T08:00:00+08:00')
+        for _ in range(2):await service.draft('2330.TW','trend_pullback_recovery','2026-10-28','2026-10-29',['d'],now=now)
+        assert review.call_count==1
+        assert review.call_args.args[2].isoformat()=='2026-10-28T23:59:59.999999+08:00'
     asyncio.run(scenario())
