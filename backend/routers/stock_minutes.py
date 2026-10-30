@@ -33,8 +33,21 @@ async def health():
     from stock_research_settings import settings
     return {'schema_version':VERSION,'runtime':minute_ingestion.last_status,'storage':await minute_ingestion.storage_status(),
             'jobs':await db.minute_job_summary(),'settings':settings(),
-            'source_contracts':{k:{f:v.get(f) for f in ('verified','instrument_type','volume_unit','timestamp_label','evidence_ref')} for k,v in minute_ingestion.contracts().items()},
+            'source_contracts':{k:{f:v.get(f) for f in ('verified','instrument_type','volume_unit','timestamp_label','evidence_ref','verification_method','qualified_dates')} for k,v in minute_ingestion.contracts().items()},
             'quota':{'factor':getattr(minute_ingestion.budget,'factor',1),'minimum_spacing_seconds':1.1}}
+
+
+class VerifyHistory(BaseModel):
+    ticker:str=Field(pattern=TICKER)
+    dates:list[date]=Field(min_length=3,max_length=3)
+    dry_run:bool=True
+
+
+@router.post('/verify-source-history')
+async def verify_source_history(payload:VerifyHistory):
+    from stock_minute_capability import verify_history
+    try:return await verify_history(minute_ingestion,payload.ticker,[str(d) for d in payload.dates],dry_run=payload.dry_run)
+    except ValueError as exc:raise HTTPException(409,getattr(exc,'reason_code','source_verification_failed')) from exc
 
 
 @router.get('/coverage')
