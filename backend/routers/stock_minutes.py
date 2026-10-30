@@ -201,6 +201,14 @@ async def diagnostics(ticker:str=Query(pattern=TICKER), date:date=Query(), cutof
     except ValueError as exc:raise HTTPException(422,str(exc)) from exc
 
 
+@router.get('/source-gaps')
+async def source_gaps(ticker:str=Query(pattern=TICKER),date:date=Query()):
+    from stock_minute_gap_audit import audit
+    try:return await audit(minute_ingestion,ticker,str(date))
+    except (ValueError,KeyError,TypeError,OSError) as exc:
+        raise HTTPException(409,getattr(exc,'reason_code','source_evidence_invalid')) from exc
+
+
 class Dataset(BaseModel):
     ticker:str=Field(pattern=TICKER)
     start:datetime

@@ -2,6 +2,14 @@ import {mount,flushPromises} from '@vue/test-utils';
 import {test,expect,vi,afterEach} from 'vitest';
 import Panel from './MinuteEvidenceInspector.vue';
 afterEach(()=>vi.unstubAllGlobals());
+test('source gap diagnosis is read-only and never labels aggregation as no-trade',async()=>{
+ const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'checked',requests:0,counts:{source_absent_aggregate_consistent:1},issues:[{start:'2026-10-29T10:28:00+08:00',reason_code:'source_absent_aggregate_consistent'}],notice:'不判定缺棒為無成交'})});vi.stubGlobal('fetch',fetch);
+ const w=mount(Panel,{props:{day:'2026-10-29'}});await w.get('input').setValue('2330.TW');
+ await w.findAll('button').find(b=>b.text()==='讀取來源缺口診斷').trigger('click');await flushPromises();
+ expect(fetch.mock.calls[0][0]).toContain('/source-gaps?');expect(fetch.mock.calls[0][1].method).toBeUndefined();
+ expect(w.text()).toContain('10:28');expect(w.text()).toContain('仍未確認無成交');
+ await w.setProps({day:'2026-10-28'});expect(w.text()).not.toContain('10:28');w.unmount();
+});
 test('unpublished history cannot execute even with a verified contract',async()=>{
  const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({ticker:'2330.TW',date:'2026-10-30',contract_verified:true,can_execute:false,estimated_requests:0,availability:{ready:false,available_at:'2026-10-30T16:35:00+08:00',reason_code:'source_not_final'}})});vi.stubGlobal('fetch',fetch);
  const w=mount(Panel,{props:{day:'2026-10-30'}});await w.get('input').setValue('2330.TW');

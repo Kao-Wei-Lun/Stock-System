@@ -1,4 +1,9 @@
 export const researchReason = code => ({
+  source_not_archived:'沒有該日來源封存，尚無法比較', local_evidence_missing:'來源有棒但本機缺少，可定點修復',
+  local_evidence_unverified:'來源有棒，本機品質仍待驗證', local_conflict:'本機版本衝突，保留原始資料待核對',
+  source_absent_aggregate_consistent:'來源缺棒、五分聚合相符，仍未確認無成交',
+  source_absent_unconfirmed:'來源缺棒，沒有足夠五分證據', source_aggregation_mismatch:'來源一分與五分聚合不一致',
+  source_evidence_invalid:'來源封存無效，請核對原始證據', duplicate_source_timestamp:'來源存在重複時間，停止判定', source_grid_mismatch:'來源時間未對齊五分區間',
   source_not_final:'當日歷史資料待16:35後再檢查', before_source_start:'日期早於來源提供歷史分鐘的起點',
   future_session:'尚未到達該交易日', non_trading_date:'非交易日，不需要補抓', calendar_unavailable:'交易日曆無法確認，暫停補抓',
   source_contract_unverified:'分鐘來源契約尚未通過驗證', source_unchanged_unresolved:'來源回應相同，停止無效重試；缺口仍待確認',
