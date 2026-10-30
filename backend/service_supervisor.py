@@ -48,6 +48,7 @@ class SupervisorSettings:
     health_check_interval_seconds: float = 10
     health_timeout_seconds: float = 3
     health_failure_threshold: int = 3
+    restart_clean_exit: bool = False
 
 
 def probe_ready_endpoint(host: str, port: int, timeout_seconds: float) -> tuple[bool, str]:
@@ -223,6 +224,18 @@ class LocalServiceSupervisor:
         self._popen_factory = popen_factory
         self._clock = clock
         self._sleep = sleep
+
+    def _record_event(self, event, **fields):
+        """Bounded lifecycle evidence survives removal of the live PID state."""
+        path = self.runtime_dir / 'backend-service-events.json'
+        value = _read_json(path)
+        events = value.get('events', []) if isinstance(value.get('events', []), list) else []
+        events.append({'at': datetime.now(timezone.utc).isoformat(), 'event': event, **fields})
+        try:
+            _atomic_json_write(path, {'version': 1, 'events': events[-200:]})
+        except OSError:
+            # A full disk must not interrupt process ownership or cleanup.
+            print('[WARNING] Lifecycle evidence could not be saved.')
 
     def _command_matches_expected_process(self, pid: int) -> bool:
         command_line = self._command_line_probe(pid).lower()
@@ -461,6 +474,10 @@ class LocalServiceSupervisor:
                 f"Port {self.settings.port} is occupied by an unconfirmed process; no process was stopped."
             )
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        previous = _read_json(self.state_path)
+        if previous.get('status') == 'running':
+            self._record_event('previous_session_unclosed', started_at=previous.get('started_at'),
+                               last_health=previous.get('health'), reason='unknown_process_or_host_exit')
         for marker in (self.stop_marker, self.restart_marker, self.breaker_path):
             try:
                 marker.unlink()
@@ -484,6 +501,7 @@ class LocalServiceSupervisor:
                 ),
             )
             self._write_running_state(process.pid, restart_count)
+            self._record_event('started', process_pid=process.pid, restart_count=restart_count)
             if pending_restart_result is not None:
                 _atomic_json_write(
                     self.last_restart_path,
@@ -504,6 +522,7 @@ class LocalServiceSupervisor:
                 pending_restart_result = None
             started_at = self._clock()
             exit_reason = "exited"
+            exit_code = None
             restart_request = None
             try:
                 exit_code, exit_reason, restart_request = self._wait_for_child(process)
@@ -513,6 +532,9 @@ class LocalServiceSupervisor:
                 exit_code = 0
                 exit_reason = "stop"
             finally:
+                self._record_event('exited', process_pid=process.pid, exit_code=exit_code,
+                                   reason=exit_reason, planned=self._planned_stop_requested() or exit_reason in ('stop', 'restart'),
+                                   last_health=_read_json(self.state_path).get('health'))
                 self._clear_state_for(process.pid)
 
             runtime = max(0.0, self._clock() - started_at)
@@ -520,7 +542,7 @@ class LocalServiceSupervisor:
                 pending_restart_result = restart_request
                 restart_count = 0
                 continue
-            if self._planned_stop_requested() or exit_reason == "stop" or exit_code == 0:
+            if self._planned_stop_requested() or exit_reason == "stop" or (exit_code == 0 and not self.settings.restart_clean_exit):
                 self._clear_restart_marker()
                 try:
                     self.stop_marker.unlink()
@@ -535,6 +557,7 @@ class LocalServiceSupervisor:
             while crash_times and now - crash_times[0] > self.settings.crash_window_seconds:
                 crash_times.popleft()
             if len(crash_times) >= self.settings.max_crashes:
+                self._record_event('restart_breaker_open', crash_count=len(crash_times))
                 _atomic_json_write(
                     self.breaker_path,
                     {
@@ -556,6 +579,7 @@ class LocalServiceSupervisor:
                 self.settings.initial_backoff_seconds * (2 ** restart_count),
             )
             restart_count += 1
+            self._record_event('restart_scheduled', delay_seconds=delay, exit_code=exit_code)
             print(
                 f"[WARNING] Backend exited with code {exit_code}; "
                 f"retrying in {delay:g} seconds ({restart_count}/{self.settings.max_crashes})."
@@ -655,6 +679,7 @@ class LocalServiceSupervisor:
             "planned_restart_pending": self._read_restart_request() is not None,
             "last_planned_restart": _read_json(self.last_restart_path),
             "last_health_recycle": _read_json(self.last_health_recycle_path),
+            "lifecycle": _read_json(self.runtime_dir / 'backend-service-events.json'),
         }
 
 
@@ -667,6 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--max-crashes", type=int, default=5)
+    parser.add_argument('--restart-clean-exit', action='store_true')
     parser.add_argument(
         "--health-check",
         action=argparse.BooleanOptionalAction,
@@ -690,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
             host=args.host,
             port=max(1, min(65535, args.port)),
             max_crashes=max(1, args.max_crashes),
+            restart_clean_exit=args.restart_clean_exit,
             health_check_enabled=bool(args.health_check),
             health_startup_grace_seconds=max(0.0, args.health_startup_grace),
             health_check_interval_seconds=max(0.5, args.health_check_interval),

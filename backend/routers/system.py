@@ -13,6 +13,7 @@ from data_fetcher import normalize_ticker
 from performance_timing import http_performance_metrics
 from providers import ws_manager
 from realtime_performance import realtime_performance_metrics
+from operations_evidence import snapshot as operations_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +124,11 @@ async def scheduler_health():
     if summary["running"] and summary["active_count"] == 0:
         status = "idle"
     return {"status": status, **summary, "time": datetime.now(timezone.utc).isoformat()}
+
+
+@router.get('/api/system/operations')
+async def operations():
+    return await asyncio.to_thread(operations_snapshot)
 
 
 @router.get("/api/system/data-quality")

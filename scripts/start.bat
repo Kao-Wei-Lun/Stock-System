@@ -108,7 +108,7 @@ cd /d "%PROJECT_ROOT%"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "QUANTVISION_RUNTIME_PROFILE=production"
-"%VENV_PYTHON%" -X utf8 "%SUPERVISOR%" run --python "%VENV_PYTHON%" --working-directory "%PROJECT_ROOT%\backend" --runtime-dir "%RUNTIME_DIR%" --host "%APP_BIND_HOST%" --port %BACKEND_PORT%
+"%VENV_PYTHON%" -X utf8 "%SUPERVISOR%" run --restart-clean-exit --python "%VENV_PYTHON%" --working-directory "%PROJECT_ROOT%\backend" --runtime-dir "%RUNTIME_DIR%" --host "%APP_BIND_HOST%" --port %BACKEND_PORT%
 set "SERVICE_RESULT=%ERRORLEVEL%"
 if "%SERVICE_RESULT%"=="70" (
     echo [ERROR] Restart breaker is open after repeated backend crashes.
