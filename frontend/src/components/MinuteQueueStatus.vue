@@ -2,6 +2,7 @@
   <header><strong>收集與儲存狀態</strong><button :disabled="busy" @click="load">更新工作狀態</button></header>
   <p v-if="error" role="alert">{{ error }}</p>
   <div class="stats"><span>收集：{{ health.settings?.minute_collection === false ? '已停用' : names[health.runtime?.state] || '待查核' }}</span><span>最近成功日：{{ health.jobs?.last_succeeded_date || '尚無' }}</span><span>共用速率：{{ health.quota?.factor ?? '未知' }} 倍</span></div>
+  <p v-if="health.runtime?.reason_code">{{ researchReason(health.runtime.reason_code) }} · {{ health.runtime.at || '未提供檢查時間' }}</p>
   <p v-if="health.storage">已用 {{ gib(health.storage.used_bytes + health.storage.database_bytes) }} / {{ gib(health.storage.budget_bytes) }} GiB · 磁碟剩餘 {{ gib(health.storage.free_bytes) }} GiB。{{ health.storage.warning ? '容量超過 80%，請安排備份與容量調整。' : '不會自動刪除研究證據。' }}</p>
   <p v-if="health.source_contracts && !Object.values(health.source_contracts).some(v=>v.verified)">來源單位與時間契約尚未驗證，背景下載會保留阻擋原因。</p>
   <label>工作狀態<select v-model="filter" @change="cursor=0;load()"><option value="">全部</option><option v-for="s in states" :key="s" :value="s">{{ names[s] }}</option></select></label>
@@ -12,10 +13,11 @@
 <script setup>
 import {ref,watch,onUnmounted} from 'vue';
 import {secureFetch} from '../utils/lanAccess';
+import {researchReason} from '../utils/researchReasons';
 const props=defineProps({day:String});const health=ref({}),jobs=ref([]),filter=ref(''),cursor=ref(0),next=ref(null),busy=ref(false),error=ref('');
-const names={not_started:'尚未啟動',disabled:'已停用',waiting:'等待來源',queued:'排隊中',running:'執行中',retry_wait:'等待重試',blocked:'需要處理',partial:'部分完成',succeeded:'完成',cancelled:'已停止',cancel_requested:'等待目前請求結束'};
+const names={idle:'目前無可派送工作',not_started:'尚未啟動',disabled:'已停用',waiting:'等待來源',queued:'排隊中',running:'執行中',retry_wait:'等待重試',blocked:'需要處理',partial:'部分完成',succeeded:'完成',cancelled:'已停止',cancel_requested:'等待目前請求結束'};
 const states=['queued','running','retry_wait','blocked','partial','succeeded','cancelled'];
-const reasons={source_contract_unverified:'來源契約未驗證',request_lifecycle_unknown:'前次請求歸屬尚未確認',capacity_reached:'儲存容量不足',pending_coverage_check:'仍有缺漏',rate_limited:'來源限流，保持原速',provider_timeout:'來源逾時'};
+const reasons={source_unchanged_unresolved:'來源回應相同，停止無效重試；缺口仍待確認',source_contract_unverified:'來源契約未驗證',request_lifecycle_unknown:'前次請求歸屬尚未確認',capacity_reached:'儲存容量不足',pending_coverage_check:'仍有缺漏',rate_limited:'來源限流，保持原速',provider_timeout:'來源逾時'};
 const gib=v=>((v || 0)/1024**3).toFixed(2);let serial=0,controller;
 async function get(url,options={}){const r=await secureFetch(url,options);if(!r.ok)throw Error(r.status===409?'前次請求歸屬尚未確認，無法重新派送。':'狀態讀取或操作失敗。');return r.json();}
 async function load(){controller?.abort();controller=new AbortController();const n=++serial;busy.value=true;error.value='';try{const q=new URLSearchParams({date:props.day,cursor:String(cursor.value),limit:'20'});if(filter.value)q.set('state',filter.value);const [h,j]=await Promise.all([get('/api/market-data/minutes/health',{signal:controller.signal}),get(`/api/market-data/minutes/jobs?${q}`,{signal:controller.signal})]);if(n===serial){health.value=h;jobs.value=j.items || [];next.value=j.next_cursor ?? null;}}catch(e){if(n===serial && e.name!=='AbortError')error.value=e.message;}finally{if(n===serial)busy.value=false;}}

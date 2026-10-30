@@ -1,4 +1,10 @@
 export const researchReason = code => ({
+  source_contract_unverified:'分鐘來源契約尚未通過驗證', source_unchanged_unresolved:'來源回應相同，停止無效重試；缺口仍待確認',
+  outside_dispatch_window:'盤中保護時段，歷史下載待盤後處理', no_dispatchable_jobs:'目前沒有可派送工作',
+  request_already_attempted_today:'今天已送出過此請求；保留失敗或中斷紀錄，不自動重送',
+  ambiguous_or_inconsistent_source:'來源無法唯一對齊，保持未驗證', timestamp_convention_changed:'不同日期的時間標記不一致',
+  rate_limited:'來源限流，本次已停止', three_distinct_dates_required:'請選三個不同的已完成交易日',
+  capacity_reached:'證據儲存空間不足，已停止新增請求', source_hash_mismatch:'封存雜湊不符，需檢查來源檔案',
   not_run:'尚未執行研究準備', outside_preparation_window:'目前不在盤前／盤後準備時段',
   candidate_source_missing:'尚無當日候選封存', candidate_source_unavailable:'候選日期或來源尚未通過檢查',
   no_candidates:'已檢查來源，目前沒有符合篩選條件的候選', evidence_pending:'候選已有，等待逐檔證據檢查',

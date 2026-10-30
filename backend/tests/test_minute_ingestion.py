@@ -26,6 +26,7 @@ async def test_dry_run_and_market_hours_never_download(tmp_path):
     assert result['dry_run'] and result['estimated_requests']==2
     db.enqueue_minute_job.assert_not_awaited()
     assert await s.tick(datetime(2026,10,27,12,tzinfo=TZ))==0
+    assert s.last_status['reason_code']=='outside_dispatch_window'
     provider.fetch_stock_historical_candles.assert_not_awaited()
 
 
@@ -85,6 +86,12 @@ async def test_sparse_success_is_retried_and_429_is_safe(tmp_path,monkeypatch):
     await s.tick(Clock.now())
     result=db.finish_minute_job.call_args.args[2]
     assert result['state']=='retry_wait' and result['quality']=='partial'
+    assert (tmp_path/result['source_evidence_ref']).exists()
+    job.update(attempts=2,last_result=result)
+    await s.tick(Clock.now())
+    repeated=db.finish_minute_job.call_args.args[2]
+    assert repeated['state']=='partial' and repeated['reason_code']=='source_unchanged_unresolved'
+    assert repeated['counts']['missing']==264 and 'next_retry_at' not in repeated
     class Limited(Exception):status_code=429
     provider.fetch_stock_historical_candles.side_effect=Limited('secret credential')
     await s.tick(Clock.now())

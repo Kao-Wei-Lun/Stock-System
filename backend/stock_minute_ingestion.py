@@ -66,7 +66,8 @@ class MinuteIngestion:
         from stock_research_settings import settings
         config=settings()
         archive=self.folder/'minute_evidence'
-        used=sum(p.stat().st_size for p in archive.rglob('*') if p.is_file()) if archive.exists() else 0
+        evidence_folders=[archive]+[self.folder/name for name in ('minute_source_requests','minute_ingestion_sources','minute_repairs','minute_source_contracts','minute_source_batches')]
+        used=sum(p.stat().st_size for folder in evidence_folders if folder.exists() for p in folder.rglob('*') if p.is_file())
         free=shutil.disk_usage(self.folder).free
         budget=config['minute_budget_bytes'];minimum=max(2*1024**3,config['minimum_free_bytes'])
         return {'used_bytes':used,'free_bytes':free,'budget_bytes':budget,'minimum_free_bytes':minimum,
@@ -148,7 +149,8 @@ class MinuteIngestion:
             self.last_status={'version':VERSION,'state':'disabled'};return 0
         if self.lock.locked():return 0
         now=now or datetime.now(TZ)
-        if not dispatch_allowed(now,1):return 0
+        if not dispatch_allowed(now,1):
+            self.last_status={'version':VERSION,'state':'waiting','at':now.isoformat(),'reason_code':'outside_dispatch_window'};return 0
         async with self.lock:
             await self.archive_today(now)
             if self.budget and (self.budget.factor!=1 or self.budget.cooldown_seconds>0):
@@ -156,12 +158,13 @@ class MinuteIngestion:
             if self.budget and hasattr(self.budget,'activity'):
                 activity=self.budget.activity()
                 if activity['queued_requests'] or activity['inflight_requests']:
-                    self.last_status={'version':VERSION,'state':'waiting','reason_code':'yield_to_existing_candle_work'};return 0
+                    self.last_status={'version':VERSION,'state':'waiting','at':now.isoformat(),'reason_code':'yield_to_existing_candle_work'};return 0
             if hasattr(self.provider,'fetch_stock_research_reference') and calendar.session(now.date())['status']=='open' and now.hour>=16:
                 await self.reference.corporate(now)
             allow_history=dispatch_allowed(now,3) and await self.db.minute_history_requests(str(now.date()))<300
             job=await self.db.claim_minute_job(self.owner,now.isoformat(),allow_history=allow_history)
-            if not job:return 0
+            if not job:
+                self.last_status={'version':VERSION,'state':'idle','at':now.isoformat(),'reason_code':'no_dispatchable_jobs'};return 0
             async def heartbeat():
                 while True:
                     await asyncio.sleep(30)
@@ -173,7 +176,7 @@ class MinuteIngestion:
                 manifest=await self.db.get_minute_manifest('minute_universe_manifests',job['universe_id']) if job.get('universe_id') else None
                 from minute_eligibility import evidence
                 exclusions,no_trade,conflicts=evidence(manifest,job['ticker'],job['date'])
-                received=[]
+                received=[];source_hash=None;source_ref=None
                 if not exclusions and not no_trade:
                     if not contract.get('verified') or not contract.get('evidence_ref') or contract.get('timestamp_label') not in ('start','end') or contract.get('volume_unit') not in ('shares','lots'):
                         raise MinuteDataError('source_contract_unverified')
@@ -182,6 +185,15 @@ class MinuteIngestion:
                         from_date=job['date'],to_date=job['date'],timeframe='1',adjusted=False,sort='asc')
                     received=observations(payload,job['ticker'],received_at=datetime.now(TZ).isoformat(),contract=contract)
                     if any(r['bar_start'][:10]!=job['date'] for r in received):raise MinuteDataError('source_not_final')
+                    from stock_minute_source_cache import check_payload
+                    check_payload(payload,job['ticker'],job['date'],'1')
+                    from opportunity_queue import save_json
+                    source_hash=digest(payload['data'])
+                    source_ref=f"minute_ingestion_sources/{job['date']}/{job['job_key']}-{job['attempts']}.json"
+                    record={'state':'received','ticker':job['ticker'],'date':job['date'],'timeframe':'1',
+                            'received_at':datetime.now(TZ).isoformat(),'payload':payload,'payload_hash':digest(payload),'evidence_ref':source_ref}
+                    await asyncio.to_thread(save_json,self.folder/source_ref,record)
+                    await asyncio.to_thread(save_json,self.folder/'minute_source_requests'/(digest([job['ticker'],job['date'],'1'])+'.json'),record)
                     await self.db.save_minute_observations(received)
                 cutoff=datetime.now(TZ).isoformat()
                 rows=await self.db.read_minute_observations(job['ticker'],job['date']+'T00:00:00+08:00',job['date']+'T23:59:59+08:00')
@@ -192,7 +204,13 @@ class MinuteIngestion:
                 quality['eligibility_reasons']=conflicts
                 await self.db.save_minute_manifest('minute_quality_daily',quality,day=job['date'],ticker=job['ticker'],version=QUALITY_VERSION)
                 result={'state':'succeeded' if quality['status'] in ('complete','not_applicable') else 'partial','reason_code':quality['status'] if quality['status'] in ('complete','not_applicable') else 'pending_coverage_check','quality':quality['status'],'received':len(received)}
-                if result['state']=='partial' and job['attempts']<=3:
+                result.update(source_hash=source_hash,source_evidence_ref=source_ref,counts=quality['counts'])
+                unchanged=bool(source_hash and source_hash==job.get('last_result',{}).get('source_hash'))
+                if result['state']=='partial' and unchanged:
+                    # Repeating the same response cannot repair absent source bars.
+                    # This stops downloads, NOT the unresolved quality assessment.
+                    result['reason_code']='source_unchanged_unresolved'
+                elif result['state']=='partial' and job['attempts']<=3:
                     result.update(state='retry_wait',next_retry_at=(datetime.now(TZ)+timedelta(minutes=(10,30,60)[job['attempts']-1])).isoformat())
             except asyncio.CancelledError:
                 await self.db.finish_minute_job(job['job_key'],self.owner,{'state':'blocked','reason_code':'request_lifecycle_unknown'},datetime.now(TZ).isoformat())
