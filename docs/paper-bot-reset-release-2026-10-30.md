@@ -14,4 +14,13 @@
 
 ## 正式結果
 
-待執行後更新；此處不能視為已恢復。
+1. 依原監管指令停止後端，確認8001沒有監聽、監管服務紀錄已清除。
+2. 預覽顯示指定五個Bot在六個模擬交易資料表的筆數皆0，舊模擬曝險保存在5個續接檔。執行明確限定4–8的重設，移除這5個檔案，將Bot狀態／棒數重設。再次預覽確認續接檔為空、六表指定Bot筆數仍皆0。
+3. 設定SHA-256前後相同：`b41b65e86ea37cfeae1f19fa1cf6d81edbefbc41f8ddc35a9aed46c4d86f40de`。帳戶初始資金、Bot名稱與策略設定保留；沒有刪除行情、其他Bot或另存舊模擬持倉備份。
+4. 使用原啟動程序重新啟動，後端啟動時間 **2026-10-30 10:22:01 +08:00**。自動啟動12個Bot完成，failed_count=0。
+5. 10:22:57、10:23:50、10:24:28連續檢查，Bot 4–8均running，bar_count由0→1→2，checkpoint.restored=false、error=null。最後最新即時行情時間10:24；未重新載入舊10/29持倉。
+6. 最後驗收ready=true、degraded=false；26／26排程active、failed與business_failed均0；12個Bot全部running、error=0。
+
+執行證據：`log/paper-reset-2026-10-30/preview.json`、`applied.json`、`after-reset.json`、`first-live-check.json`、`acceptance.json`。正式資料重設無須修改既有程式；測試及本次操作結果以Git文件紀錄。
+
+本次是使用者授權下捨棄指定Bot舊模擬狀態後重新開始，並未修復離線時段行情或取消缺棒保護。未來若又有曝險跨過未知行情間斷，保護仍可能停止；不能靜默清空資金並把新模擬當成連續績效。
