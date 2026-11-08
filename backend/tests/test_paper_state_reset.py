@@ -4,6 +4,15 @@ import pytest
 from scripts.reset_paper_bot_state import reset_selected, normalize_ids, checkpoint_files, TABLES
 
 
+def test_reset_includes_only_selected_bots_abandoned_unique_temps(tmp_path):
+    selected = tmp_path / '.7.deadwriter.tmp'
+    other = tmp_path / '.8.activewriter.tmp'
+    selected.write_text('partial checkpoint')
+    other.write_text('another bot')
+    assert checkpoint_files(tmp_path, [7]) == [selected]
+    assert other.exists()
+
+
 class Db:
     def __init__(self, fail=False):
         self.commands = []

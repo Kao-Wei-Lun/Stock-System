@@ -44,6 +44,7 @@ def checkpoint_files(folder, ids):
     files = []
     for bot_id in ids:
         candidates = [folder / f'{bot_id}.json', folder / f'{bot_id}.tmp',
+                      *folder.glob(f'.{bot_id}.*.tmp'),
                       *folder.glob(f'{bot_id}.rollover-*.json')]
         for path in candidates:
             # Resolve every target before deletion; never follow an external link.

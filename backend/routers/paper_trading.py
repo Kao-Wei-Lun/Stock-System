@@ -13,6 +13,8 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
+from functools import wraps
+from weakref import WeakKeyDictionary
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -56,6 +58,24 @@ router = APIRouter(prefix="/api/paper-trading", tags=["paper-trading"])
 
 # 全域 bot 實例管理
 _active_bots: dict[int, "PaperTradingBot"] = {}
+_bot_lifecycle_locks = WeakKeyDictionary()
+
+
+def serialized_bot_lifecycle(method):
+    """Hold ownership across provider/DB awaits, shared by manual and auto start.
+
+    Scope locks to their event loop so test/service lifespans cannot reuse an
+    asyncio lock bound to a previous loop. Different bot IDs remain independent.
+    """
+    @wraps(method)
+    async def locked(bot_id, *args, **kwargs):
+        locks = _bot_lifecycle_locks.setdefault(asyncio.get_running_loop(), {})
+        lock = locks.setdefault(bot_id, asyncio.Lock())
+        async with lock:
+            return await method(bot_id, *args, **kwargs)
+    return locked
+
+
 _bot_autostart_task: asyncio.Task | None = None
 _bot_autostart_state: dict = {
     "enabled": False,
@@ -371,6 +391,7 @@ async def delete_paper_trading_bot(bot_id: int):
 
 # ─── Bot Start/Stop ───────────────────────────────────────────
 
+@serialized_bot_lifecycle
 async def _start_paper_trading_bot_by_id(
     bot_id: int,
     *,
@@ -385,6 +406,13 @@ async def _start_paper_trading_bot_by_id(
 
     if bot_id in _active_bots and _active_bots[bot_id].status == BotStatus.RUNNING:
         return {"status": "already_running", "bot": _active_bots[bot_id].get_state()}
+
+    previous = _active_bots.get(bot_id)
+    if previous is not None:
+        # Failed instances may still own SDK callbacks. Retire and persist them
+        # before restoring a replacement; never leave a second writer behind.
+        previous.stop()
+        _active_bots.pop(bot_id, None)
 
     # 取得帳戶設定
     account = await db.get_paper_trading_account(
@@ -770,6 +798,7 @@ async def start_paper_trading_bot(bot_id: int):
 
 
 @router.post("/bots/{bot_id}/stop")
+@serialized_bot_lifecycle
 async def stop_paper_trading_bot(bot_id: int):
     """停止即時模擬交易 Bot"""
     bot_instance = _active_bots.get(bot_id)

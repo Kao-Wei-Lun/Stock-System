@@ -149,6 +149,7 @@ class PaperTradingBot:
         self._state_lock = RLock()
         self.status = BotStatus.IDLE
         self._handler_ref = None
+        self._realtime_pool = None
         self._current_date: Optional[str] = None
         self._current_session_key: Optional[str] = None
         self._bar_count = 0
@@ -193,13 +194,21 @@ class PaperTradingBot:
         self.save_checkpoint()
 
         if realtime_pool is not None:
+            self._realtime_pool = realtime_pool
             self._handler_ref = lambda msg: self._on_ws_message(msg)
-            realtime_pool.register_message_handler(self._handler_ref)
-            
-            # 讓 realtime_pool 知道我們需要這兩檔商品的報價
-            source_id = f"paper_bot_{self.bot_id}"
-            realtime_pool.track_ticker(self.tx_symbol, source=source_id)
-            realtime_pool.track_ticker(self.tmf_symbol, source=source_id)
+            try:
+                realtime_pool.register_message_handler(self._handler_ref)
+                source_id = f"paper_bot_{self.bot_id}"
+                realtime_pool.track_ticker(self.tx_symbol, source=source_id)
+                realtime_pool.track_ticker(self.tmf_symbol, source=source_id)
+            except Exception:
+                # Failed registration must not leave an unowned callback that
+                # keeps writing the same checkpoint after the API retries.
+                try:
+                    self.stop(realtime_pool)
+                finally:
+                    self.status = BotStatus.ERROR
+                raise
             
             log.info(
                 "Paper trading bot %s started, listening for %s / %s",
@@ -278,6 +287,10 @@ class PaperTradingBot:
         self.status = BotStatus.STOPPED
         self.stopped_at = datetime.now()
 
+        # Always detach from the actual registration owner, including error
+        # recovery paths which do not have a pool argument.
+        realtime_pool = self._realtime_pool or realtime_pool
+
         if realtime_pool and self._handler_ref:
             realtime_pool.unregister_message_handler(self._handler_ref)
             self._handler_ref = None
@@ -286,6 +299,7 @@ class PaperTradingBot:
             source_id = f"paper_bot_{self.bot_id}"
             realtime_pool.untrack_ticker(self.tx_symbol, source=source_id)
             realtime_pool.untrack_ticker(self.tmf_symbol, source=source_id)
+        self._realtime_pool = None
 
         log.info("Paper trading bot %s stopped", self.bot_id)
         self.save_checkpoint()
