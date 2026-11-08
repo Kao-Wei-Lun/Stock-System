@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import wraps
+from threading import RLock
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Optional
@@ -51,6 +53,15 @@ from paper_trading.strategy_engine import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def serialized_state(method):
+    """SDK callbacks and API threads must observe one coherent simulation state."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class BotStatus(str, Enum):
@@ -135,6 +146,7 @@ class PaperTradingBot:
             self.strategy = StrategyEngine(self.strategy_config)
 
         # 狀態
+        self._state_lock = RLock()
         self.status = BotStatus.IDLE
         self._handler_ref = None
         self._current_date: Optional[str] = None
@@ -159,6 +171,7 @@ class PaperTradingBot:
         self._resume_needs_check = False
         self._resume_first_tick_minutes = {}
 
+    @serialized_state
     def start(self, realtime_pool=None) -> bool:
         """
         啟動 Bot。
@@ -195,6 +208,7 @@ class PaperTradingBot:
 
         return True
 
+    @serialized_state
     def warm_up(self, tx_bars: list[dict], tmf_bars: list[dict]) -> int:
         """Prime strategy indicators from historical bars without creating orders or fills."""
         if self._checkpoint_restored and not self._checkpoint_rollover_pending:
@@ -258,6 +272,7 @@ class PaperTradingBot:
             self._checkpoint_rollover_pending = False
         return warmed
 
+    @serialized_state
     def stop(self, realtime_pool=None) -> None:
         """停止 Bot"""
         self.status = BotStatus.STOPPED
@@ -275,6 +290,7 @@ class PaperTradingBot:
         log.info("Paper trading bot %s stopped", self.bot_id)
         self.save_checkpoint()
 
+    @serialized_state
     def save_checkpoint(self):
         if self._checkpoint_path is None:
             return
@@ -286,6 +302,7 @@ class PaperTradingBot:
             self.status = BotStatus.ERROR
             raise
 
+    @serialized_state
     def process_candle(self, symbol: str, candle_data: dict, *, is_partial: bool = False) -> None:
         """
         處理一根新的 candle。
@@ -346,6 +363,7 @@ class PaperTradingBot:
             return any(symbol.startswith(prefix) for prefix in alias_prefixes)
         return False
 
+    @serialized_state
     def get_state(self) -> dict:
         """取得 Bot 目前狀態"""
         # 最近 50 筆成交
@@ -415,8 +433,11 @@ class PaperTradingBot:
 
     # ─── Private ──────────────────────────────────────────────
 
+    @serialized_state
     def _on_ws_message(self, message: dict) -> None:
         """處理來自 FubonRealtimePool 的 WS 訊息"""
+        if self.status != BotStatus.RUNNING:
+            return
         try:
             event = str(message.get("event") or "").strip().lower()
             if event != "data":

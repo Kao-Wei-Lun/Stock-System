@@ -9,6 +9,8 @@ import json
 import math
 import os
 import re
+import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -128,6 +130,13 @@ def canonical(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,a
 
 
 def save(bot):
+    # Hold the same lock as candle processing through encoding AND publication;
+    # a valid checksum on a torn in-memory account graph is not sufficient.
+    with bot._state_lock:
+        _save_locked(bot)
+
+
+def _save_locked(bot):
     path=bot._checkpoint_path
     if path is None:return
     # Never commit a new-contract checkpoint until its strategy is warmed up.
@@ -139,10 +148,27 @@ def save(bot):
     raw=canonical(data)
     envelope=canonical({'sha256':hashlib.sha256(raw).hexdigest(),'data':data})
     path.parent.mkdir(parents=True,exist_ok=True)
-    temp=path.with_suffix('.tmp')
-    with temp.open('wb') as stream:
-        stream.write(envelope);stream.flush();os.fsync(stream.fileno())
-    temp.replace(path)
+    # Every writer owns a different file. A fixed .tmp can be renamed while a
+    # second writer still has it open, corrupting the published JSON afterwards.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wb', dir=path.parent,
+                prefix=f'.{path.stem}.', suffix='.tmp', delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(envelope);stream.flush();os.fsync(stream.fileno())
+        # Windows readers/virus scanners can briefly deny replacement. Retry
+        # only sharing/permission failures, bounded; never truncate the target.
+        for attempt in range(4):
+            try:
+                temp.replace(path)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.01 * (2 ** attempt))
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def enable(bot, folder=None):
