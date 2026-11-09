@@ -115,13 +115,17 @@ class MarketIntelligenceStore:
         return result
 
     def query(self, *, cutoff=None, days=7, future_days=30, market=None, kind=None,
-              ticker=None, instrument_type=None, sector=None, importance=None, cursor=0, limit=60):
+              ticker=None, instrument_type=None, sector=None, importance=None, cursor=0, limit=60, upcoming_only=False):
         now = datetime.fromisoformat(utc(cutoff)).astimezone(ZoneInfo('Asia/Taipei'))
         low, high = (now - timedelta(days=days)).date().isoformat(), (now + timedelta(days=future_days)).date().isoformat()
         records = []
         for item in self.records(cutoff=now):
             stamp = item.get('event_date') if item['kind'] == 'event' else datetime.fromisoformat(item.get('published_at') or item['available_at']).astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
             if not stamp or not low <= stamp <= (high if item['kind'] == 'event' else now.date().isoformat()):
+                continue
+            if item['kind'] != 'event' and datetime.fromisoformat(item.get('published_at') or item['available_at']) < now - timedelta(days=days):
+                continue
+            if upcoming_only and item['kind']=='event' and stamp < now.date().isoformat():
                 continue
             if market and market not in item.get('markets', []):
                 continue

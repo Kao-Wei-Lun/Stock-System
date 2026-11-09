@@ -68,7 +68,8 @@ def rss_page(text, url, markets, kind='news'):
                          source_id=value('guid') or value('id') or urljoin(url, link),
                          published_at=published, markets=markets, entities=[], importance='unrated',
                          publication_note='來源發布時間' if published else '來源未提供發布時間',
-                         summary='', relation='market_context'))
+                         summary='', relation='market_context',
+                         source_class='official' if urlsplit(url).hostname in ('www.twse.com.tw','www.federalreserve.gov') else 'media'))
     next_url = next((urljoin(url, n.get('href')) for n in root.iter()
                      if n.tag.split('}')[-1] == 'link' and n.get('rel') == 'next' and n.get('href')), None)
     if next_url and (urlsplit(next_url).scheme != 'https' or urlsplit(next_url).netloc != urlsplit(url).netloc):
@@ -218,6 +219,9 @@ def register_market_sources(service, evidence, futures):
                     summary='富邦實際契約到期日；未驗證的時刻不推算，最後交易規則請核對期交所。'))
         return items
     feeds = [
+        # CNA explicitly permits personal noncommercial RSS reading. Retain the
+        # required attribution; only the headline/link is stored, not full text.
+        ('cna_finance', '中央通訊社 · 產經證券', 'https://feeds.feedburner.com/rsscna/finance', ['TW','GLOBAL'], 'news'),
         ('yahoo_market', 'Yahoo 股市市場新聞', 'https://tw.stock.yahoo.com/rss?category=tw-market', ['TW','GLOBAL'], 'news'),
         ('twse_news', '證交所新聞', 'https://www.twse.com.tw/rwd/zh/news/feed?type=rss', ['TW'], 'news'),
         ('fed_press', 'Fed 官方發布', 'https://www.federalreserve.gov/feeds/press_all.xml', ['US','GLOBAL'], 'announcement'),

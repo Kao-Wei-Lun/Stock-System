@@ -252,11 +252,12 @@ def _build_tradingview_screener_wrapper_html(locale: str) -> str:
 async def market_overview(days: int = Query(7, ge=1, le=90), future_days: int = Query(30, ge=1, le=180),
         market: str | None = None, kind: str | None = None, ticker: str | None = None,
         instrument_type: str | None = None, sector: str | None = None, importance: str | None = None,
-        cursor: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=200), cutoff: str | None = None):
+        cursor: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=200), cutoff: str | None = None,
+        upcoming_only: bool = False):
     try:
         return await market_news_service.overview(days=days, future_days=future_days, market=market,
             kind=kind, ticker=ticker, instrument_type=instrument_type, sector=sector,
-            importance=importance, cursor=cursor, limit=limit, cutoff=cutoff)
+            importance=importance, cursor=cursor, limit=limit, cutoff=cutoff, upcoming_only=upcoming_only)
     except ValueError as exc:
         raise HTTPException(400, '時間需使用包含時區的ISO格式') from exc
 

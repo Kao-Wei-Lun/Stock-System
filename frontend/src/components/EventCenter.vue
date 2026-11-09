@@ -1,332 +1,52 @@
 <template>
   <div class="intel-shell">
-    <section class="intel-panel">
-      <div class="intel-head">
-        <div>
-          <div class="intel-title">事件中心</div>
-          <div class="intel-subtitle">近期市場事件與目前標的事件風險</div>
-        </div>
-        <div class="intel-head-actions">
-          <button class="intel-btn secondary" @click="$emit('create-alert', buildTickerEventAlert())">事件提醒</button>
-          <button class="intel-btn" @click="$emit('refresh-events')">重新整理</button>
-        </div>
-      </div>
-
-      <div class="intel-grid two-col">
-        <div class="intel-card">
-          <div class="card-title">市場事件日曆</div>
-          <div v-if="calendarEvents.length" class="event-list">
-            <button
-              v-for="item in calendarEvents"
-              :key="`${item.ticker || 'market'}-${item.event_type}-${item.event_date}`"
-              type="button"
-              class="event-row"
-              @click="item.ticker && $emit('open-ticker', item.ticker)"
-            >
-              <span>
-                <strong>{{ item.title }}</strong>
-                <small>{{ item.ticker || "MARKET" }} · {{ item.event_date }}</small>
-              </span>
-              <span class="event-tag" :class="item.importance || 'medium'">{{ importanceLabel(item.importance) }}</span>
-            </button>
-          </div>
-          <div v-else class="empty-state">目前沒有已同步的事件資料</div>
-        </div>
-
-        <div class="intel-card">
-          <div class="card-title">{{ currentTicker }} 事件焦點</div>
-          <div v-if="tickerEvents.length" class="event-list">
-            <div v-for="item in tickerEvents" :key="`${item.event_type}-${item.event_date}`" class="event-row static">
-              <span>
-                <strong>{{ item.title }}</strong>
-                <small>{{ item.event_date }} · {{ item.description || item.event_type }}</small>
-              </span>
-              <span class="event-tag" :class="item.importance || 'medium'">{{ importanceLabel(item.importance) }}</span>
-            </div>
-          </div>
-          <div v-else class="empty-state">目前標的尚未同步到事件資料</div>
-        </div>
-      </div>
+    <header class="market-header"><div><span class="eyebrow">MARKET INTELLIGENCE</span><h2>全市場事件中心</h2><p>先掌握市場，再查看與標的的關聯</p></div><div class="header-actions"><button class="intel-btn secondary" @click="$emit('create-alert',buildTickerEventAlert())">標的事件提醒</button><button class="intel-btn primary" :disabled="health?.refreshing" @click="refresh(filters)">{{ health?.refreshing ? '來源更新中…' : '更新市場來源' }}</button></div></header>
+    <div class="health-strip" role="status"><span class="health-dot" :class="health?.status"></span><strong>{{ statusLabel(health?.status || 'not_synced') }}</strong><span>{{ health?.healthy_sources ?? '—' }} / {{ health?.source_count ?? '—' }} 個來源正常</span><span class="health-time">台北時間 · {{ formatTime(health?.checked_at) }}</span></div>
+    <p v-if="refreshError" class="panel-error" role="alert">{{ refreshError }}</p>
+    <details class="source-panel"><summary>來源健康與涵蓋範圍 <span>更新時間、失敗原因及未涵蓋項目</span></summary><div class="source-grid"><div v-for="source in health?.sources || []" :key="source.source" class="source-card"><div><strong>{{ source.label }}</strong><span :class="{failure:['failed','stale'].includes(source.status)}">{{ statusLabel(source.status) }}</span></div><small>最近成功 {{ formatTime(source.last_success_at) }}</small><p>{{ source.coverage }}</p><small v-if="source.counts">最近一次：取得 {{ source.counts.fetched }}／新增 {{ source.counts.new }}／修訂 {{ source.counts.updated }}</small><p v-if="source.error" class="failure">{{ source.error }} · 重試不早於 {{ formatTime(source.retry_at) }}</p></div></div><p>{{ health?.notice || '尚未取得來源狀態，不能判定沒有新聞或事件。' }}</p><ul><li v-for="gap in health?.coverage_gaps || []" :key="gap">{{ gap }}</li></ul></details>
+    <div class="filter-bar"><div class="scope-tabs" aria-label="資訊範圍"><button :class="{active:!related}" @click="related=false">全市場</button><button :class="{active:related}" @click="related=true">與 {{ currentName || currentTicker }} 相關</button></div><div class="filter-grid">
+      <label>市場<select v-model="market"><option value="">全部市場</option><option value="TW">台灣</option><option value="US">美國</option><option value="GLOBAL">全球／宏觀</option><option value="HK">香港（未接專屬來源）</option><option value="CN">中國（未接專屬來源）</option></select></label>
+      <label>商品種類<select v-model="instrument"><option value="">全部種類</option><option v-for="(label,key) in instrumentLabels" :key="key" :value="key">{{ label }}</option></select></label>
+      <label>產業<input v-model.lazy="sector" placeholder="輸入完整產業名稱" list="market-sectors"><datalist id="market-sectors"><option v-for="name in sectors" :key="name" :value="name" /></datalist></label>
+      <label>重要度<select v-model="importance"><option value="">全部重要度</option><option value="high">高</option><option value="medium">中</option><option value="unrated">未評級</option></select></label>
+      <label>近期資訊<select v-model="days"><option :value="1">近 24 小時</option><option :value="7">近 7 日</option><option :value="30">近 30 日</option></select></label>
+      <label>未來日程<select v-model="futureDays"><option :value="7">未來 7 日</option><option :value="30">未來 30 日</option></select></label>
+    </div></div>
+    <div class="section-tabs" aria-label="資訊類型"><button v-for="section in sections" :key="section.key" :class="{active:activeSection===section.key}" @click="activeSection=section.key"><span>{{ section.label }}</span><strong>{{ panels[section.key].loaded ? panels[section.key].total : '—' }}</strong></button></div>
+    <section v-for="section in sections.filter(s=>s.key===activeSection)" :key="section.key" class="content-panel" :aria-busy="panels[section.key].loading"><div class="section-heading"><div><h3>{{ section.label }}</h3><p>{{ section.hint }}</p></div><button class="intel-btn" @click="load(filters)">重讀快取</button></div>
+      <p v-if="panels[section.key].error" class="panel-error" role="alert">{{ panels[section.key].error }}{{ panels[section.key].items.length ? '；保留上次資料，尚未確認更新。' : '' }}</p>
+      <div v-if="panels[section.key].loading && !panels[section.key].items.length" class="skeleton-grid" aria-label="正在讀取資料"><div v-for="n in 3" :key="n" class="skeleton" /></div>
+      <div v-else-if="panels[section.key].items.length" class="news-grid"><MarketNewsCard v-for="item in panels[section.key].items" :key="item.item_id" :item="item" :source-label="sourceLabels[item.source]" @open-ticker="$emit('open-ticker',$event)" @create-alert="eventAlert" /></div>
+      <div v-else class="empty-state"><div class="empty-icon">◎</div><h4>此範圍尚無可顯示的資料</h4><p>可能尚未同步、來源不支援、暫時失敗，或篩選後無符合項目。請先查看來源健康，不代表市場沒有事件。</p><button class="intel-btn" @click="resetFilters">查看全市場</button></div>
+      <button v-if="panels[section.key].next_cursor != null" class="intel-btn more" :disabled="panels[section.key].loading" @click="more(section.key)">載入更多</button>
     </section>
-
-    <section class="intel-panel">
-      <div class="intel-head">
-        <div>
-          <div class="intel-title">新聞快照</div>
-          <div class="intel-subtitle">{{ currentName || currentTicker }} 近期新聞</div>
-        </div>
-        <button class="intel-btn" @click="$emit('refresh-news')">重新整理</button>
-      </div>
-      <div v-if="tickerNews.length" class="news-list">
-        <a
-          v-for="article in tickerNews"
-          :key="`${article.title}-${article.published_at}`"
-          class="news-card"
-          :href="article.url"
-          target="_blank"
-          rel="noreferrer"
-        >
-          <div class="card-title">{{ article.title }}</div>
-          <div class="news-meta">{{ article.source || "news" }} · {{ formatTs(article.published_at) }}</div>
-          <p>{{ article.summary || "點擊查看完整內容" }}</p>
-        </a>
-      </div>
-      <div v-else class="empty-state">目前標的尚未同步到新聞資料</div>
-    </section>
+    <footer class="research-note"><strong>事件 → 價量確認 → 觀察 → 後續驗證</strong><p>點選公司名稱進入既有標的頁及觀察流程。新聞情緒與重要度不代表買賣訊號；請搭配風險控管及 1／3／5／10 日驗證。</p></footer>
+    <details v-if="calendarEvents.length || tickerNews.length" class="legacy-cache"><summary>既有個股快取（{{ currentTicker }}；非全市場涵蓋證據）</summary><button v-for="item in calendarEvents" :key="item.title+item.event_date" class="event-row" @click="item.ticker && $emit('open-ticker',item.ticker)">{{ item.title }} · {{ item.event_date }}</button><p v-for="item in tickerNews" :key="item.title">{{ item.title }}</p></details>
   </div>
 </template>
-
 <script setup>
-const props = defineProps({
-  currentTicker: { type: String, required: true },
-  currentName: { type: String, default: "" },
-  calendarEvents: { type: Array, default: () => [] },
-  tickerEvents: { type: Array, default: () => [] },
-  tickerNews: { type: Array, default: () => [] },
-});
-
-defineEmits(["refresh-events", "refresh-news", "open-ticker", "create-alert"]);
-
-function daysUntil(value) {
-  if (!value) return null;
-  const target = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(target.getTime())) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Math.round((target.getTime() - today.getTime()) / 86400000);
-}
-
-function buildTickerEventAlert() {
-  const nextItem = props.tickerEvents.find((item) => item?.event_date) || null;
-  const days = daysUntil(nextItem?.event_date);
-  const suggestedDays = Number.isFinite(days) ? Math.max(Math.min(days, 7), 1) : 7;
-  const targetName = props.currentName || props.currentTicker;
-  return {
-    ticker: props.currentTicker,
-    type: "event",
-    condition: "within_days",
-    value: String(suggestedDays),
-    event_type: nextItem?.event_type || "",
-    event_title: nextItem?.title || "",
-    importance: nextItem?.importance || "",
-    event_scope: "ticker",
-    target_label: targetName,
-    prefill_hint: nextItem
-      ? `事件提醒將追蹤 ${nextItem.title}（${nextItem.event_date}）。`
-      : `${targetName} 事件提醒會監控未來幾日的新事件。`,
-    context_tags: ["事件提醒", targetName].filter(Boolean),
-  };
-}
-
-function formatTs(value) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString("zh-TW", { hour12: false });
-}
-
-function importanceLabel(value) {
-  if (value === "high") return "高";
-  if (value === "low") return "低";
-  return "中";
-}
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { createMarketNews } from '../composables/useMarketNews';
+import MarketNewsCard from './MarketNewsCard.vue';
+const props=defineProps({currentTicker:{type:String,required:true},currentName:{type:String,default:''},calendarEvents:{type:Array,default:()=>[]},tickerEvents:{type:Array,default:()=>[]},tickerNews:{type:Array,default:()=>[]}});
+const emit=defineEmits(['refresh-events','refresh-news','open-ticker','create-alert']);
+const {panels,health,refreshError,load,more,refresh,dispose}=createMarketNews();
+const related=ref(false),market=ref(''),instrument=ref(''),sector=ref(''),importance=ref(''),days=ref(7),futureDays=ref(30),activeSection=ref('news');
+const filters=computed(()=>({market:market.value,instrument_type:instrument.value,sector:sector.value,importance:importance.value,days:days.value,future_days:futureDays.value,ticker:related.value?props.currentTicker:''}));
+const instrumentLabels={stock:'股票',etf:'ETF',etn:'ETN',fund:'基金',reit:'REIT',future:'期貨',index:'指數'};
+const sections=[{key:'news',label:'市場新聞',hint:'已列來源的近期新聞，保留發布時間與原文連結。'},{key:'announcement',label:'官方公告',hint:'重大訊息、法說活動公告與官方政策發布。'},{key:'release',label:'已公布資料',hint:'營收月份與發布時間分開；未知發布時刻不推算。'},{key:'event',label:'未來日程',hint:'依事件日期排序；僅有日期的資料顯示時刻未定。'}];
+const sourceLabels=computed(()=>Object.fromEntries((health.value?.sources||[]).map(s=>[s.source,s.label])));
+const sectors=computed(()=>[...new Set(Object.values(panels).flatMap(p=>p.items.flatMap(i=>(i.entities||[]).map(e=>e.sector).filter(Boolean))))].sort());
+function statusLabel(value){return {available:'來源正常',partial:'部分來源異常',failed:'來源失敗',stale:'資料過期',not_synced:'尚未同步',refreshing:'更新中',no_results:'已檢查，無符合資料',unsupported:'未支援'}[value]||value;}
+function formatTime(value){return value?new Date(value).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'尚未成功';}
+function resetFilters(){related.value=false;market.value='';instrument.value='';sector.value='';importance.value='';}
+function buildTickerEventAlert(){const item=props.tickerEvents.find(i=>i.event_date);return {ticker:props.currentTicker,type:'event',condition:'within_days',value:'7',event_type:item?.event_type||'',event_title:item?.title||'',importance:item?.importance||'',event_scope:'ticker',target_label:props.currentName||props.currentTicker,context_tags:['事件提醒',props.currentName||props.currentTicker]};}
+function eventAlert(item){const entity=item.entities?.[0];emit('create-alert',{ticker:entity?.ticker||'MARKET',type:'event',condition:'within_days',value:'7',event_type:item.event_type||'',event_title:item.title,importance:item.importance,event_scope:entity?'ticker':'market',target_label:entity?.name||'全市場'});}
+let timer;
+watch(filters,()=>load(filters.value));
+onMounted(()=>{load(filters.value);timer=setInterval(()=>{if(document.visibilityState!=='hidden')load(filters.value);},15000);});
+onUnmounted(()=>{clearInterval(timer);dispose();});
 </script>
-
 <style scoped>
-.intel-shell {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 16px;
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
-  background: linear-gradient(180deg, rgba(8, 12, 18, 0.98) 0%, rgba(12, 18, 28, 0.98) 100%);
-}
-
-.intel-panel,
-.intel-card,
-.news-card {
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(9, 12, 19, 0.86);
-  border-radius: 14px;
-}
-
-.intel-panel {
-  padding: 16px;
-}
-
-.intel-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.intel-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.intel-title {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text1);
-}
-
-.intel-subtitle {
-  font-size: 12px;
-  color: var(--text3);
-  margin-top: 4px;
-}
-
-.intel-btn {
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text2);
-  border-radius: 999px;
-  padding: 8px 12px;
-  cursor: pointer;
-}
-
-.intel-btn.secondary {
-  background: rgba(0, 212, 255, 0.08);
-  color: #9fe7ff;
-}
-
-.intel-grid {
-  display: grid;
-  gap: 14px;
-}
-
-.two-col {
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-}
-
-.intel-card {
-  padding: 14px;
-}
-
-.card-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text1);
-  margin-bottom: 10px;
-}
-
-.event-list,
-.news-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.event-row,
-.news-card {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  padding: 12px;
-  color: inherit;
-  text-decoration: none;
-}
-
-.event-row {
-  width: 100%;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 12px;
-  cursor: pointer;
-}
-
-.event-row.static {
-  cursor: default;
-}
-
-.event-row strong,
-.news-card .card-title {
-  display: block;
-  margin-bottom: 4px;
-}
-
-.event-row small,
-.news-meta {
-  color: var(--text3);
-  font-size: 11px;
-}
-
-.event-tag {
-  padding: 4px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: #081018;
-  background: #f6c85f;
-}
-
-.event-tag.high {
-  background: #ff7b72;
-}
-
-.event-tag.low {
-  background: #87d37c;
-}
-
-.news-card {
-  align-items: flex-start;
-  flex-direction: column;
-}
-
-.news-card p {
-  margin: 6px 0 0;
-  color: var(--text2);
-  line-height: 1.6;
-  font-size: 12px;
-}
-
-.empty-state {
-  padding: 18px;
-  text-align: center;
-  color: var(--text3);
-  font-size: 12px;
-}
-
-@media (max-width: 720px) {
-  .intel-shell {
-    gap: 12px;
-    padding: 12px;
-  }
-
-  .intel-panel,
-  .intel-card {
-    padding: 12px;
-  }
-
-  .intel-head {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .intel-btn {
-    width: 100%;
-  }
-
-  .two-col {
-    grid-template-columns: 1fr;
-  }
-
-  .event-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .event-tag {
-    align-self: flex-start;
-  }
-}
+.intel-shell{padding:24px;display:flex;flex-direction:column;gap:18px;min-width:0;background:linear-gradient(140deg,#0a1520,#080e15);border-radius:18px;color:#dce8f1}.market-header,.header-actions,.section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.eyebrow{font-size:10px;letter-spacing:2px;color:#72b5cb}.market-header h2{font-size:24px;margin:7px 0}.market-header p,.section-heading p{margin:5px 0;font-size:12px;color:#9db4c6}.intel-btn{border:1px solid #354b5b;color:#c8dce9;background:#152432;padding:9px 14px;border-radius:8px;cursor:pointer;font-size:12px;white-space:nowrap}.intel-btn:hover{border-color:#76bdd3}.intel-btn.primary{background:#143f43;color:#91ecda;border-color:#28665f}.intel-btn:disabled{opacity:.55;cursor:wait}.health-strip{display:flex;align-items:center;gap:12px;padding:12px 15px;background:#111f2a;border:1px solid #283b4b;border-radius:10px;font-size:12px;color:#b4c7d6;flex-wrap:wrap}.health-dot{height:8px;width:8px;border-radius:50%;background:#d0ad68}.health-dot.available{background:#6ddcba}.health-time{margin-left:auto;color:#95aebf;font-size:11px}.source-panel{border:1px solid #283b4b;border-radius:10px;padding:14px;font-size:12px;color:#b5cad9}.source-panel summary{cursor:pointer;font-weight:600}.source-panel summary span{font-weight:400;color:#8eaabd;margin-left:12px}.source-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-top:16px}.source-card{background:#12222e;padding:12px;border-radius:8px;line-height:1.6}.source-card>div{display:flex;justify-content:space-between;gap:8px}.source-card small,.source-card p{color:#9eb6c7;font-size:11px;margin:6px 0 0}.source-card .failure,.failure{color:#f3b5a4}.source-panel li{line-height:1.8}.filter-bar{display:flex;flex-direction:column;gap:14px}.scope-tabs{display:flex;gap:5px;background:#0e1a25;padding:5px;border:1px solid #273b4b;border-radius:10px;align-self:flex-start;flex-wrap:wrap}.scope-tabs button,.section-tabs button{border:0;background:transparent;color:#a5bed0;padding:9px 14px;border-radius:7px;font-size:12px;cursor:pointer}.scope-tabs .active{background:#224454;color:#bcecff}.filter-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}.filter-grid label{font-size:11px;color:#9db7ca;display:flex;flex-direction:column;gap:6px}.filter-grid select,.filter-grid input{width:100%;box-sizing:border-box;color:#d6e4ee;background:#132330;border:1px solid #31495c;padding:9px;border-radius:7px;min-width:0;font:inherit;font-size:12px}.section-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.section-tabs button{display:flex;justify-content:space-between;align-items:center;background:#111f2c;border:1px solid #263c4e;padding:15px}.section-tabs button.active{background:#19384a;border-color:#5793aa;color:#dbf5ff}.section-tabs strong{font-size:20px;font-weight:500}.content-panel{min-height:280px}.section-heading{margin-bottom:18px}.section-heading h3{margin:0;font-size:17px}.news-grid,.skeleton-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:14px}.skeleton{height:210px;border-radius:14px;background:linear-gradient(100deg,#142430,#203545,#142430)}.panel-error{padding:12px;background:#392731;border:1px solid #70414c;border-radius:8px;color:#ffced2;font-size:12px}.empty-state{text-align:center;padding:32px 20px;border:1px dashed #344b5d;border-radius:14px;color:#a7c0d3}.empty-state h4{font-size:16px;color:#d1e3f0;margin:12px}.empty-state p{font-size:12px;line-height:1.8;max-width:560px;margin:12px auto}.empty-icon{font-size:30px;color:#6b9db7}.more{display:block;margin:18px auto}.research-note{border-top:1px solid #293c4c;padding-top:16px;color:#90b2c8;font-size:12px;line-height:1.8}.research-note strong{color:#b1d8e5}.research-note p{margin:4px 0}.legacy-cache{font-size:11px;color:#8da9bd}.legacy-cache summary{cursor:pointer}.event-row{display:block;background:none;border:0;color:#a4cde2;padding:8px;cursor:pointer}@media(max-width:1000px){.filter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.header-actions{flex-wrap:wrap}}@media(max-width:600px){.intel-shell{padding:14px;gap:14px}.market-header{align-items:flex-start;flex-direction:column}.market-header h2{font-size:21px}.filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.section-tabs{grid-template-columns:repeat(2,1fr);gap:7px}.section-tabs button{padding:11px}.health-time{margin-left:0;width:100%}.source-panel summary span{display:block;margin:6px 0 0}.section-heading{align-items:flex-start}.source-grid{grid-template-columns:1fr}}
 </style>

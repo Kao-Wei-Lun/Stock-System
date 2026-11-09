@@ -44,10 +44,11 @@ class MarketNewsService:
                 items = await config['collect']()
                 if self.enricher:
                     items = await self.enricher(items)
-                stats = await asyncio.to_thread(self.store.ingest, source, items, now=now)
+                finished = datetime.now(timezone.utc)
+                stats = await asyncio.to_thread(self.store.ingest, source, items, now=finished)
                 for key, value in stats.items():
                     totals[key] += value
-                state.update(status='available' if items else 'no_results', last_success_at=utc(now),
+                state.update(status='available' if items else 'no_results', last_success_at=utc(finished),
                              counts=stats, failures=0, error=None, retry_at=None)
             except Exception as exc:
                 totals['failed'] += 1
@@ -97,6 +98,9 @@ class MarketNewsService:
                 'available' if healthy == len(sources) else 'partial' if healthy else 'failed',
                 'refreshing': running, 'sources': sources, 'healthy_sources': healthy,
                 'source_count': len(sources), 'scope': 'market_wide',
+                'coverage_gaps': ['海外個別公司財報／除息未接入', '港股／陸股專屬來源未接入',
+                    '法說附件尚未解析逐家公司時刻', 'RSS僅涵蓋來源提供的最新頁面，歷史缺口不自動補造',
+                    'ETF／ETN／基金／REIT專屬公告源尚未完整涵蓋，分類僅依已收錄資料'],
                 'notice': '涵蓋已列出的來源；未接入的市場及個股資訊不視為完整。'}
 
     async def overview(self, **filters):

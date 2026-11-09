@@ -334,11 +334,16 @@ export function createDashboardMarketIntel({
     }
   }
 
+  let chipRequestId = 0;
+  let intelligenceRequestId = 0;
+  let intelligenceTicker = "";
+
   async function loadTaiwanChipHistory(
     ticker = currentTicker.value,
     days = taiwanChipRangeDays.value,
     forceRefresh = false,
   ) {
+    const chipTicket = ++chipRequestId;
     const normalizedTicker = normalizeTicker(ticker);
     const taiwanChipSupported = supportsTaiwanChipIntelligence(
       normalizedTicker,
@@ -362,19 +367,35 @@ export function createDashboardMarketIntel({
         days: nextDays,
         refresh: forceRefresh,
       });
+      if (chipTicket !== chipRequestId) return null;
       taiwanChipHistory.value = response || null;
       return response || null;
     } catch (error) {
+      if (chipTicket !== chipRequestId) return null;
       taiwanChipHistory.value = null;
       taiwanChipHistoryError.value = error.message || "無法取得台股籌碼歷史";
       return null;
     } finally {
-      taiwanChipHistoryLoading.value = false;
+      if (chipTicket === chipRequestId) taiwanChipHistoryLoading.value = false;
     }
   }
 
   async function loadTickerIntelligence(ticker = currentTicker.value, forceRefresh = false) {
+    const ticket = ++intelligenceRequestId;
     const normalizedTicker = normalizeTicker(ticker);
+    if (intelligenceTicker !== normalizedTicker) {
+      intelligenceTicker = normalizedTicker; chipRequestId++;
+      tickerEvents.value = []; tickerNews.value = [];
+      fundamentalsDetail.value = null; fundamentalsSummary.value = null;
+      taiwanChipHistory.value = null; taiwanChipDetail.value = null; taiwanChipSummary.value = null;
+    }
+    const isolated = async (promise) => {
+      try { return await promise; }
+      catch (error) {
+        if (ticket === intelligenceRequestId && forceRefresh) pushNotification({icon:"⚠️",title:"部分標的資訊載入失敗",msg:error.message,type:"error"});
+        return undefined;
+      }
+    };
     try {
       const futoptTicker = typeof isFutoptTicker === "function" && isFutoptTicker(normalizedTicker);
       const fundamentalsSupported = supportsFundamentalsIntelligence(
@@ -394,14 +415,14 @@ export function createDashboardMarketIntel({
       }
       const [eventsResponse, newsResponse, fundamentalsResponse, chipsResponse, chipHistoryResponse] = futoptTicker
         ? await Promise.all([
-          dashboardApi.getTickerEvents(normalizedTicker, { refresh: forceRefresh }),
-          dashboardApi.getTickerNews(normalizedTicker, { limit: 10, refresh: forceRefresh }),
+          isolated(dashboardApi.getTickerEvents(normalizedTicker, { refresh: forceRefresh })),
+          isolated(dashboardApi.getTickerNews(normalizedTicker, { limit: 10, refresh: forceRefresh })),
         ])
         : await Promise.all([
-          dashboardApi.getTickerEvents(normalizedTicker, { refresh: forceRefresh }),
-          dashboardApi.getTickerNews(normalizedTicker, { limit: 10, refresh: forceRefresh }),
+          isolated(dashboardApi.getTickerEvents(normalizedTicker, { refresh: forceRefresh })),
+          isolated(dashboardApi.getTickerNews(normalizedTicker, { limit: 10, refresh: forceRefresh })),
           fundamentalsSupported
-            ? dashboardApi.getFundamentals(normalizedTicker, { refresh: forceRefresh })
+            ? isolated(dashboardApi.getFundamentals(normalizedTicker, { refresh: forceRefresh }))
             : Promise.resolve(null),
           taiwanChipSupported
             ? dashboardApi.getTaiwanChips(normalizedTicker, { refresh: forceRefresh }).catch(() => null)
@@ -410,8 +431,9 @@ export function createDashboardMarketIntel({
             ? loadTaiwanChipHistory(normalizedTicker, taiwanChipRangeDays.value, forceRefresh)
             : Promise.resolve(null),
         ]);
-      tickerEvents.value = Array.isArray(eventsResponse?.items) ? eventsResponse.items : [];
-      tickerNews.value = Array.isArray(newsResponse?.items) ? newsResponse.items : [];
+      if (ticket !== intelligenceRequestId) return;
+      if (eventsResponse !== undefined) tickerEvents.value = Array.isArray(eventsResponse?.items) ? eventsResponse.items : [];
+      if (newsResponse !== undefined) tickerNews.value = Array.isArray(newsResponse?.items) ? newsResponse.items : [];
       fundamentalsDetail.value = fundamentalsSupported ? (fundamentalsResponse?.detail || null) : null;
       fundamentalsSummary.value = fundamentalsSupported ? (fundamentalsResponse?.summary || null) : null;
       taiwanChipDetail.value = taiwanChipSupported

@@ -4,6 +4,23 @@ import { describe, expect, it, vi } from "vitest";
 import { createDashboardMarketIntel } from "./dashboardMarketIntel";
 
 describe("dashboardMarketIntel", () => {
+  it("keeps independent news on event failure and rejects an old ticker response", async () => {
+    const pending = {};
+    const currentTicker = ref('TMFK6');
+    const marketIntel = createDashboardMarketIntel({
+      storedPrefs:{},currentTicker,
+      dashboardApi:{getTickerEvents:vi.fn(async()=>{throw new Error('events offline');}),
+        getTickerNews:vi.fn(ticker=>new Promise(resolve=>{pending[ticker]=resolve;}))},
+      apiFetch:vi.fn(),pushNotification:vi.fn(),normalizeTicker:x=>x,isFutoptTicker:()=>true,
+    });
+    const old=marketIntel.loadTickerIntelligence('TMFK6');
+    currentTicker.value='TMFL6';
+    const latest=marketIntel.loadTickerIntelligence('TMFL6');
+    pending.TMFL6({items:[{title:'new'}]});await latest;
+    pending.TMFK6({items:[{title:'old'}]});await old;
+    expect(marketIntel.tickerNews.value).toEqual([{title:'new'}]);
+    expect(marketIntel.tickerEvents.value).toEqual([]);
+  });
   it("skips stock-only intelligence requests for futopt tickers", async () => {
     const getTickerEvents = vi.fn().mockResolvedValue({ items: [] });
     const getTickerNews = vi.fn().mockResolvedValue({ items: [] });
