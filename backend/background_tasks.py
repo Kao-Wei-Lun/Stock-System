@@ -184,22 +184,25 @@ class BackgroundTaskService:
         return await self.db.upsert_market_quote(incoming)
 
     async def sync_market_intelligence_snapshot(self, reason: str = "manual") -> dict:
-        tickers = await self.get_tracked_sync_tickers()
-        macro_items = await self.macro_snapshot_provider.sync_macro_snapshots()
-        event_count = await self.market_event_provider.sync_events_for_tickers(tickers)
-        news_count = 0
-        for ticker in tickers[:20]:
+        from market_news_service import market_news_service
+        import time
+        # Dispatch frequently; each source owns its TTL/backoff. The legacy macro
+        # snapshot keeps its hourly cadence instead of multiplying provider load.
+        macro_items = []
+        if time.monotonic() - getattr(self, '_macro_checked_at', -3600) >= 3600:
+            self._macro_checked_at = time.monotonic()
             try:
-                articles = await self.news_provider.sync_ticker_news(ticker, limit=6)
-                news_count += len(articles)
+                macro_items = await self.macro_snapshot_provider.sync_macro_snapshots()
             except Exception as exc:
-                self.logger.debug("news sync failed for %s (%s): %s", ticker, reason, exc)
+                self.logger.warning('Macro snapshot failed: %s', type(exc).__name__)
+        market_news_service.request_refresh()
+        summary = await market_news_service._task
         return {
             "reason": reason,
             "macro_count": len(macro_items),
-            "event_count": event_count,
-            "news_count": news_count,
-            "tracked_tickers": len(tickers),
+            "scope": "market_wide",
+            "counts": summary.get('run_counts', {}),
+            "source_status": summary['status'],
         }
 
     async def fetch_startup_history_for_ticker(self, ticker: str) -> int:

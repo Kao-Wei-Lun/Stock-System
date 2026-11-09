@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from email.utils import parsedate_to_datetime
 
 from market_intelligence_store import MarketIntelligenceStore, utc
 
@@ -25,6 +26,7 @@ class MarketNewsService:
 
     async def _refresh(self, *, force=False):
         states = await asyncio.to_thread(self.store.source_states)
+        totals = dict(fetched=0, new=0, updated=0, unchanged=0, failed=0, checked_sources=0)
         for source, config in self.collectors.items():
             now = datetime.now(timezone.utc)
             old = states.get(source, {})
@@ -35,13 +37,17 @@ class MarketNewsService:
             if old.get('checked_at') and (now - datetime.fromisoformat(old['checked_at'])).total_seconds() < gap:
                 continue
             state = {**old, 'checked_at': utc(now), 'status': 'refreshing'}
+            totals['checked_sources'] += 1
             await asyncio.to_thread(self.store.set_source, source, state)
             try:
                 items = await config['collect']()
                 stats = await asyncio.to_thread(self.store.ingest, source, items, now=now)
+                for key, value in stats.items():
+                    totals[key] += value
                 state.update(status='available' if items else 'no_results', last_success_at=utc(now),
                              counts=stats, failures=0, error=None, retry_at=None)
             except Exception as exc:
+                totals['failed'] += 1
                 response = getattr(exc, 'response', None)
                 code = getattr(response, 'status_code', None)
                 failures = old.get('failures', 0) + 1
@@ -49,10 +55,15 @@ class MarketNewsService:
                 retry = getattr(response, 'headers', {}).get('Retry-After') if response is not None else None
                 if retry and str(retry).isdigit():
                     delay = max(delay, min(int(retry), 86400))
+                elif retry:
+                    try:
+                        delay = max(delay, min((parsedate_to_datetime(retry)-now).total_seconds(), 86400))
+                    except (TypeError, ValueError):
+                        pass
                 state.update(status='failed', failures=failures, error=f'HTTP {code}' if code else type(exc).__name__,
                              retry_at=utc(now + timedelta(seconds=delay)))
             await asyncio.to_thread(self.store.set_source, source, state)
-        return await self.status()
+        return {**await self.status(), 'run_counts': totals}
 
     def request_refresh(self, *, force=False):
         if self._task is not None and not self._task.done():

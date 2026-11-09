@@ -46,6 +46,9 @@ capital_flow_service = CapitalFlowService(Path(__file__).resolve().parents[1] / 
 opportunity_service = OpportunityService(db, fetcher, Path(__file__).resolve().parents[1] / 'log',
                                            snapshot_provider=fubon_market_snapshot_provider, pipeline_mode=True, capital_flow=capital_flow_service)
 company_evidence_service = CompanyEvidenceService(Path(__file__).resolve().parents[1]/'log')
+from market_news_service import market_news_service
+from market_news_sources import register_market_sources
+register_market_sources(market_news_service, company_evidence_service, fubon_futopt_provider)
 
 
 async def _resolve_realtime_futopt_contract(ticker: str) -> dict | None:

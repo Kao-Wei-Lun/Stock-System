@@ -1073,7 +1073,7 @@ async def market_intelligence_sync_loop(
         except Exception as exc:
             log.warning("Market intelligence startup sync failed: %s", exc)
     while True:
-        await asyncio.sleep(max(60, int(interval_seconds)))
+        await asyncio.sleep(60)  # Per-source TTL/backoff controls actual network calls.
         try:
             summary = await sync_market_intelligence_snapshot(reason="scheduled-market-intelligence")
             log.info("Market intelligence scheduled sync finished: %s", summary)
