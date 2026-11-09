@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import httpx
 from bs4 import BeautifulSoup
 from company_evidence import SOURCES, roc_date
+from market_importance import revenue_evidence
 
 TWSE_DIV = 'https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL'
 TPEX_DIV = 'https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost'
@@ -197,7 +198,8 @@ def register_market_sources(service, evidence, futures):
                 upstream_available_at=r['available_at'], markets=['TW'], importance='unrated',
                 entities=[entity(r['ticker'], name, 'stock', sector=r.get('sector'))],
                 summary='官方月營收資料；資料月份不代表發布日期。' if r['kind'] == 'revenue' else '公司重大訊息；請核對原始公告。',
-                evidence_id=r['evidence_id'], source_class='official'))
+                evidence_id=r['evidence_id'], source_class='official',
+                **({'revenue_evidence':revenue_evidence(r['raw'])} if r['kind']=='revenue' else {})))
         return rows
     async def expiry():
         items = []

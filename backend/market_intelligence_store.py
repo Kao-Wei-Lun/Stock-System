@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 from contextlib import contextmanager
 from zoneinfo import ZoneInfo
 from market_news_entities import relate
+from market_importance import with_assessment
+from collections import Counter
 
 from news_identity import canonicalize_news_url
 
@@ -82,8 +84,9 @@ class MarketIntelligenceStore:
                 identity = item.get('source_id') or url
                 item_id = hashlib.sha256(f'{source}:{identity}'.encode()).hexdigest()
                 # Retrieval time must not create a new revision or promote old news.
-                for key in ('available_at', 'fetched_at', 'item_id', 'revision', 'first_seen_at'):
+                for key in ('available_at', 'fetched_at', 'item_id', 'revision', 'first_seen_at', 'group_id', 'other_sources', 'selected_relation', 'relation_reason'):
                     item.pop(key, None)
+                item = with_assessment(item)
                 payload = encoded(item)
                 exists = conn.execute('SELECT payload FROM revisions WHERE item_id=? ORDER BY available_at DESC,rowid DESC LIMIT 1', (item_id,)).fetchone()
                 if exists and exists['payload'] == payload:
@@ -107,6 +110,8 @@ class MarketIntelligenceStore:
         result = []
         for row in rows:
             item = json.loads(row['payload'])
+            if item.get('assessment'):
+                item['assessment'] = {**item['assessment'], 'assessed_at':row['available_at']}
             # Scheduled events can occur later; their publication must be known.
             if item.get('published_at') and item['published_at'] > cutoff:
                 continue
@@ -115,7 +120,8 @@ class MarketIntelligenceStore:
         return result
 
     def query(self, *, cutoff=None, days=7, future_days=30, market=None, kind=None,
-              ticker=None, instrument_type=None, sector=None, importance=None, cursor=0, limit=60, upcoming_only=False):
+              ticker=None, instrument_type=None, sector=None, importance=None, cursor=0, limit=60, upcoming_only=False,
+              assessment_status=None):
         now = datetime.fromisoformat(utc(cutoff)).astimezone(ZoneInfo('Asia/Taipei'))
         low, high = (now - timedelta(days=days)).date().isoformat(), (now + timedelta(days=future_days)).date().isoformat()
         records = []
@@ -132,6 +138,8 @@ class MarketIntelligenceStore:
             if kind and item['kind'] != kind:
                 continue
             if importance and item.get('importance') != importance:
+                continue
+            if assessment_status and (item.get('assessment') or {}).get('status','not_assessed') != assessment_status:
                 continue
             entities = item.get('entities', [])
             if ticker:
@@ -161,4 +169,5 @@ class MarketIntelligenceStore:
                 grouped[key] = item
         records = list(grouped.values())
         page = records[cursor:cursor + limit]
-        return {'items': page, 'total': len(records), 'next_cursor': cursor + limit if cursor + limit < len(records) else None}
+        return {'items': page, 'total': len(records), 'next_cursor': cursor + limit if cursor + limit < len(records) else None,
+                'assessment_counts':dict(Counter((r.get('assessment') or {}).get('status','not_assessed') for r in records))}
