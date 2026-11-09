@@ -17,11 +17,18 @@ def test_taiwan_contract_and_us_tmf_are_different_entities():
 def test_multi_issuer_names_and_codes_reject_ambiguous_names():
     roster=[dict(ticker='2330.TW',name='台積電',sector='半導體'),dict(ticker='2317.TW',name='鴻海'),
             dict(ticker='1101.TW',name='重名'),dict(ticker='1102.TW',name='重名'),dict(ticker='00878.TW',name='國泰永續高股息')]
-    row=enrich([article(title='台積電、鴻海與重名公司 2026 年展望（00878）')],roster)[0]
+    row=enrich([article(title='台積電、鴻海（2317）與重名公司 2026 年展望（00878）')],roster)[0]
     assert {e['ticker'] for e in row['entities']}=={'2330.TW','2317.TW','00878.TW'}
     assert next(e for e in row['entities'] if e['ticker']=='00878.TW')['instrument_type']=='etf'
     assert row['price_confirmation']=='not_evaluated'
     assert not enrich([article(title='台積電',markets=['US'])],roster)[0]['entities']
+
+
+def test_city_names_are_not_company_mentions_without_financial_evidence():
+    roster=[dict(ticker='1473.TW',name='台南'),dict(ticker='2317.TW',name='鴻海')]
+    assert not enrich([article(title='太空產業博覽會台南登場，112家廠商齊聚')],roster)[0]['entities']
+    assert enrich([article(title='台南營收成長')],roster)[0]['entities'][0]['ticker']=='1473.TW'
+    assert enrich([article(title='鴻海（2317）展望')],roster)[0]['entities'][0]['ticker']=='2317.TW'
 
 
 def test_revision_reversion_is_new_and_as_known_cutoff_preserved(tmp_path):

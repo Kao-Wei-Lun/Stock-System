@@ -147,7 +147,9 @@ class MarketIntelligenceStore:
         if kind == 'event':
             records.sort(key=lambda r: (r['event_date'],r['item_id']))
         else:
-            records.sort(key=lambda r: (r.get('published_at') or r['available_at'], r['item_id']), reverse=True)
+            # Unknown publication time is not "newest news" merely because an
+            # old source index was first imported today. Known publication wins.
+            records.sort(key=lambda r: (bool(r.get('published_at')),r.get('published_at') or r['available_at'], r['item_id']), reverse=True)
         # Only exact same canonical news URL is collapsed. Official bulk URLs
         # contain many different announcements and must never collapse together.
         grouped = {}

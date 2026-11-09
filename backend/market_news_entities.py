@@ -43,7 +43,12 @@ def enrich(items, roster):
         if 'TW' in row.get('markets', []) and row['kind']=='news':
             title = row['title']
             for name, matches in aliases.items():
-                if len(matches)==1 and name in title:
+                # Two-character names overlap cities/common nouns (台南, 大同).
+                # Require an immediately adjacent financial predicate or a code;
+                # uniqueness in the issuer roster alone is not disambiguation.
+                matched = name in title and (len(name) >= 3 or re.search(
+                    re.escape(name)+r'[：:， ]?(?:營收|獲利|股價|除息|配息|法說|財報|董事會|每股|增資|庫藏股|EPS)', title))
+                if len(matches)==1 and matched:
                     r=matches[0]
                     entities.append(dict(ticker=r['ticker'],name=r['name'],market='TW',relation='direct',reason='標題中的唯一公司名稱'))
             # A code alone is ambiguous with a year/price: require punctuation
