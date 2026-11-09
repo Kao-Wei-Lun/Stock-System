@@ -33,8 +33,12 @@ def test_simultaneous_writers_cannot_share_a_renamed_temporary_file(tmp_path, mo
     names = []
 
     def overlap(path, target):
+        first_attempt = path.name not in names
         names.append(path.name)
-        gate.wait(timeout=5)
+        # Synchronize initial writers only. A legitimate Windows sharing retry
+        # happens after its peer finished and cannot rendezvous a second time.
+        if first_attempt:
+            gate.wait(timeout=5)
         return replace(path, target)
 
     monkeypatch.setattr(Path, 'replace', overlap)
