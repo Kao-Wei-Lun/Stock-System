@@ -349,7 +349,9 @@ async def _sync_bot_runtime(record, state=None):
     instance = _active_bots.get(record['id'])
     from paper_trading import gap_recovery
     recovery = gap_recovery.status(record['id'])
-    record = {**record, 'recovery':recovery, 'recovery_policy':gap_recovery.policy()}
+    recovery_policy=gap_recovery.policy()
+    if recovery or recovery_policy!='pause':
+        record = {**record, 'recovery':recovery, 'recovery_policy':recovery_policy}
     if state is None and instance is not None:
         state = instance.get_state()
     if state is None:
