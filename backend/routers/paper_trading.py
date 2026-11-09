@@ -385,6 +385,7 @@ async def update_paper_trading_bot(bot_id: int, payload: PaperTradingBotUpdate):
 
 
 @router.delete("/bots/{bot_id}")
+@serialized_bot_lifecycle
 async def delete_paper_trading_bot(bot_id: int):
     if bot_id in _active_bots:
         raise HTTPException(409, "Stop the paper trading bot before deleting it")

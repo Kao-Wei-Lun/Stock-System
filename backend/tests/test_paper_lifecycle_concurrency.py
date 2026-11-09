@@ -109,3 +109,19 @@ async def test_partial_subscription_failure_leaves_no_orphan_writer(runtime, mon
     monkeypatch.setattr(pool, 'track_ticker', original)
     result = await api._start_paper_trading_bot_by_id(42, realtime_pool=pool)
     assert result['status'] == 'started' and len(pool.handlers) == 1
+
+
+@pytest.mark.anyio
+async def test_delete_waits_for_recovery_or_start_and_cannot_orphan_a_handler(runtime,monkeypatch):
+    _,pool=runtime;entered=asyncio.Event();release=asyncio.Event()
+    async def warmup(**kwargs):
+        entered.set();await release.wait();return []
+    monkeypatch.setattr(api,'_load_realtime_warmup_bars',warmup)
+    starting=asyncio.create_task(api._start_paper_trading_bot_by_id(42,realtime_pool=pool))
+    await asyncio.wait_for(entered.wait(),2)
+    deleting=asyncio.create_task(api.delete_paper_trading_bot(42))
+    await asyncio.sleep(0)
+    assert not deleting.done()
+    release.set();await starting
+    with pytest.raises(api.HTTPException) as error:await deleting
+    assert error.value.status_code==409 and len(pool.handlers)==1
