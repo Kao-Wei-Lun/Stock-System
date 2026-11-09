@@ -46,6 +46,24 @@ function snapshot() {
 }
 
 describe("SystemHealthPanel", () => {
+  it('shows archive limits, independent telemetry and actionable capacity failure', async () => {
+    const data = snapshot();
+    data.components.flow_storage = { status: 'error', label: '封存需處理', reason: 'archive_budget_reached',
+      used_bytes: 64 * 1024 ** 3, budget_bytes: 64 * 1024 ** 3, usage_pct: 100,
+      by_category: { capital_flow: 60 * 1024 ** 3 }, telemetry: { status: 'healthy', used_bytes: 0, budget_bytes: 1024 ** 3 },
+      maintenance: { status: 'error', error: 'archive_copy_conflict', remaining_files: 12 } };
+    dashboardApi.getSystemDataQuality.mockResolvedValue(data);
+    getOperationalMetricsHistory.mockResolvedValue({ points: [] });
+    const wrapper = mount(SystemHealthPanel); await flushPromises();
+    expect(wrapper.text()).toContain('行情封存容量');
+    expect(wrapper.text()).toContain('64.00 / 64.00 GiB');
+    expect(wrapper.text()).toContain('封存配額已滿');
+    expect(wrapper.text()).toContain('成交活躍度：60.00 GiB');
+    expect(wrapper.text()).toContain('待壓縮 12 檔');
+    expect(wrapper.text()).toContain('原件保留');
+    expect(wrapper.text()).toContain('限速監控獨立配額');
+    wrapper.unmount();
+  });
   it("shows dated denominator exclusions and unresolved symbols separately", async () => {
     const data = snapshot();
     data.components.stock_report_data = {

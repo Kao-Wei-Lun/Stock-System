@@ -19,6 +19,12 @@ from schemas import (
 router = APIRouter(prefix="/api", tags=["alerts"])
 
 
+@router.get('/capital-flow/storage')
+async def get_flow_storage():
+    from flow_storage import health
+    return await asyncio.to_thread(health, capital_flow_service.folder)
+
+
 @router.get('/market-coverage')
 async def get_market_coverage():
     from market_coverage import read_coverage

@@ -230,3 +230,13 @@ async def test_alive_scheduler_with_failed_business_work_is_not_healthy():
         ws_manager=HealthyWebsocketManager(),futopt_recorder=HealthyFuturesRecorder(),backup_status_provider=healthy_backup_status)
     result=await service.build_snapshot(now=REFERENCE)
     assert result["components"]["scheduler"]["status"]=="warning"
+
+
+@pytest.mark.anyio
+async def test_archive_capacity_failure_is_in_health_issues():
+    service=DataQualityService(db=HealthyDatabase(),scheduler=HealthyScheduler(),fubon_pool=HealthyFubonPool(),
+        ws_manager=HealthyWebsocketManager(),futopt_enabled=False,
+        flow_storage_provider=lambda:{'status':'error','label':'封存配額已滿','used_bytes':100,'budget_bytes':100})
+    result=await service.build_snapshot(now=REFERENCE)
+    assert result['components']['flow_storage']['status']=='error'
+    assert any(row['component']=='flow_storage' for row in result['issues'])

@@ -78,6 +78,7 @@ async def test_scheduler_starts_enabled_tasks_and_shutdowns():
             sync_tracked_market_data=sync_tracked_market_data,
             fetch_and_store_quote_snapshot=fetch_and_store_quote_snapshot,
             evaluate_active_alerts=evaluate_active_alerts,
+            maintain_flow_archives=evaluate_active_alerts,
             sync_market_intelligence_snapshot=sync_market_intelligence_snapshot,
             get_subscribed_tickers=get_subscribed_tickers,
             broadcast_to_ticker=broadcast_to_ticker,
@@ -87,7 +88,8 @@ async def test_scheduler_starts_enabled_tasks_and_shutdowns():
     scheduler.start()
     await asyncio.sleep(0.05)
 
-    assert scheduler.task_count == 7
+    assert scheduler.task_count == 8
+    assert any(t["name"] == "flow-archive-maintenance" for t in scheduler.health_summary()["tasks"])
     assert ("history", "AAPL") in events
     assert ("institutional",) in events
     assert ("taiwan-chip", "startup") in events

@@ -121,6 +121,10 @@ def test_source_time_matches_delayed_collection_once_per_day_and_market_relative
         service.ingest(snapshots(end,200),end+timedelta(seconds=70))
         service.ingest(snapshots(end,200),end+timedelta(seconds=130))
     today=start+timedelta(days=7)
+    # Production baseline reads must work after raw historical files are packed.
+    from flow_archive_maintenance import maintain
+    assert maintain(tmp_path,apply=True,today=today.date(),max_seconds=30)['status']=='ok'
+    service=CapitalFlowService(tmp_path)
     service.ingest(snapshots(today,100),today)
     result=service.ingest(snapshots(today+timedelta(minutes=1),400),today+timedelta(minutes=1))
     h=result['windows']['1']['items'][0]['same_time_history']

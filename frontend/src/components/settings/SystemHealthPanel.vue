@@ -81,6 +81,17 @@
             <span class="status-dot" :class="component.status"></span>
           </div>
           <p>{{ component.label }}</p>
+          <template v-if="key === 'flow_storage'">
+            <p>{{ component.policy }}</p>
+            <p v-if="component.reason" role="alert">{{ component.reason === 'disk_free_low' ? '磁碟剩餘空間不足' : '封存配額已滿' }}，可能影響行情採樣、機會偵測與提醒。</p>
+            <details>
+              <summary>分類容量與壓縮維護</summary>
+              <p v-for="(bytes, name) in component.by_category" :key="name">{{ archiveName(name) }}：{{ gib(bytes) }} GiB</p>
+              <p>最後維護：{{ formatTime(component.maintenance?.finished_at) }}；本批 {{ component.maintenance?.processed ?? 0 }} 檔；待壓縮 {{ component.maintenance?.remaining_files ?? '未知' }} 檔。</p>
+              <p v-if="component.maintenance?.status === 'error'" role="alert">壓縮失敗：{{ component.maintenance.error }}；原件保留，需處理後重試。</p>
+              <p>{{ component.estimate_note }}</p>
+            </details>
+          </template>
           <dl>
             <template v-for="metric in componentMetrics(key, component)" :key="metric.label">
               <dt>{{ metric.label }}</dt>
@@ -170,6 +181,7 @@ const COMPONENT_NAMES = {
   watchlist: "觀察池行情",
   stock_report_data: "普通股日報資料",
   futures_recorder: "期貨 1 分 K",
+  flow_storage: "行情封存容量",
 };
 
 function componentName(key) {
@@ -184,8 +196,27 @@ function yesNo(value) {
   return value ? "是" : "否";
 }
 
+function gib(value) {
+  return Number.isFinite(value) ? (value / 1024 ** 3).toFixed(2) : '—';
+}
+
+function archiveName(name) {
+  return { capital_flow: '成交活躍度', flow_snapshots: '市場原始快照', flow_daily: '每日摘要',
+    flow_activity: '異常活躍度', flow_stream_events: '即時事件', flow_stream: '即時狀態',
+    flow_research: '研究紀錄', market_coverage: '市場涵蓋率', flow_review_index: '研究索引', flow_storage: '維護驗證紀錄' }[name] || name;
+}
+
 function componentMetrics(key, item) {
   const metrics = {
+    flow_storage: [
+      { label: '已用／配額', value: `${gib(item.used_bytes)} / ${gib(item.budget_bytes)} GiB` },
+      { label: '使用比例', value: `${item.usage_pct ?? '—'}%` },
+      { label: '磁碟剩餘', value: `${gib(item.free_bytes)} GiB` },
+      { label: '最近採樣日平均用量', value: `${gib(item.average_collection_day_bytes)} GiB` },
+      { label: '估計尚可收集天數', value: item.estimated_collection_days_remaining ?? '樣本不足' },
+      { label: '限速監控獨立配額', value: `${gib(item.telemetry?.used_bytes)} / ${gib(item.telemetry?.budget_bytes)} GiB` },
+      { label: '監控紀錄容量狀態', value: statusLabel(item.telemetry?.status) },
+    ],
     stock_report_data: [
       { label: "核對交易日", value: item.target_date || '—' },
       { label: "保留名冊總數", value: item.universe_count ?? '—' },

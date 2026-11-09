@@ -556,6 +556,7 @@ background_scheduler = BackgroundScheduler(
         evaluate_active_alerts=alert_engine.evaluate_active_alerts,
     evaluate_opportunities=opportunity_service.evaluate,
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
+    maintain_flow_archives=__import__('flow_archive_maintenance').tick,
     backfill_stock_minutes=opportunity_service.backfill_plan_history,
     collect_minute_archive=__import__('providers').minute_ingestion.tick,
     run_stock_research_pipeline=__import__('providers').stock_research_pipeline.tick,
@@ -599,6 +600,7 @@ data_quality_service = DataQualityService(
     futopt_recorder=futopt_candle_recorder,
     futopt_enabled=FUTOPT_RECORDER_ENABLED,
     backup_status_provider=get_mysql_backup_health,
+    flow_storage_provider=lambda: __import__('flow_storage').health(Path(__file__).resolve().parents[1]/'log'),
     quote_refresh_service=quote_refresh_service,
 )
 operational_metrics_service = OperationalMetricsService(

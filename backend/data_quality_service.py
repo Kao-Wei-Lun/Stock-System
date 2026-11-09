@@ -31,6 +31,7 @@ class DataQualityService:
     futopt_enabled: bool = True
     backup_status_provider: Any = None
     quote_refresh_service: Any = None
+    flow_storage_provider: Any = None
     _stock_cache: Any = field(default_factory=lambda: AsyncTTLCache(ttl_seconds=120, max_entries=2), init=False)
 
     async def build_snapshot(self, *, now: datetime | None = None) -> dict[str, Any]:
@@ -42,6 +43,12 @@ class DataQualityService:
         )
         components: dict[str, dict[str, Any]] = {}
         issues: list[dict[str, str]] = []
+
+        if self.flow_storage_provider is not None:
+            try:
+                components['flow_storage'] = await asyncio.to_thread(self.flow_storage_provider)
+            except Exception:
+                components['flow_storage'] = _component('error','封存容量檢查失敗，請檢查容量設定與檔案存取權限')
 
         database_ok = bool(database_health.get("connected"))
         components["database"] = _component(

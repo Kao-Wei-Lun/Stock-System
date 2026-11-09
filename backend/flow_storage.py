@@ -7,9 +7,13 @@ import os
 import shutil
 import time
 
-ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research','flow_activity','market_coverage','flow_review_index')
+ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research','flow_activity','market_coverage','flow_review_index','flow_storage')
 _cache={}
 GiB=1024**3
+
+
+class ArchiveCapacityError(OSError):
+    """Safe operational error containing only scope and capacity reason."""
 
 
 def _positive_env(name, default):
@@ -64,7 +68,7 @@ def storage_status(folder, *, budget_bytes=None, minimum_free_bytes=None, scope=
 def check_storage(folder, *, budget_bytes=None, minimum_free_bytes=None, scope='flow'):
     result=storage_status(folder,budget_bytes=budget_bytes,minimum_free_bytes=minimum_free_bytes,scope=scope)
     if not result['allowed']:
-        raise OSError('flow_archive_capacity_reached: '+result['scope']+': '+result['reason'])
+        raise ArchiveCapacityError('flow_archive_capacity_reached: '+result['scope']+': '+result['reason'])
     return result
 
 

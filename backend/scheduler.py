@@ -99,6 +99,7 @@ class SchedulerDependencies:
     repair_report_data: Any = None
     sync_security_status: Any = None
     stock_flow_stream: Any = None
+    maintain_flow_archives: Any = None
 
 
 def next_security_status_sync(now):
@@ -1160,7 +1161,9 @@ class BackgroundScheduler:
             try:
                 result = await callback()
             except Exception as exc:
-                self.record_job_result(name,success=False,duration_seconds=time.monotonic()-started,error=type(exc).__name__)
+                from flow_storage import ArchiveCapacityError
+                self.record_job_result(name,success=False,duration_seconds=time.monotonic()-started,
+                    error=str(exc) if isinstance(exc,ArchiveCapacityError) else type(exc).__name__)
                 raise
             owner = getattr(callback,'__self__',None)
             details = dict(getattr(owner,'_health',{}))
@@ -1380,6 +1383,10 @@ class BackgroundScheduler:
         if self._deps.repair_report_data is not None:
             self._create_task('report-data-repair', alert_evaluator_loop(self._deps.repair_report_data, poll_interval_seconds=1800, startup_delay_seconds=60, logger=self._log))
 
+        if self._deps.maintain_flow_archives is not None:
+            self._create_task('flow-archive-maintenance', alert_evaluator_loop(
+                evaluate_active_alerts=self._job_callback('flow-archive-maintenance', self._deps.maintain_flow_archives),
+                poll_interval_seconds=300, startup_delay_seconds=90, logger=self._log))
         if self._deps.refresh_stock_calendar is not None:
             self._create_task('stock-calendar-maintenance', alert_evaluator_loop(
                 evaluate_active_alerts=self._deps.refresh_stock_calendar,

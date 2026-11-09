@@ -109,7 +109,8 @@ def compress_one(path, root):
 def maintain(folder, *, apply=False, max_files=200, max_seconds=15, today=None):
     if max_files<1 or max_seconds<=0: raise ValueError('invalid_maintenance_limit')
     folder=Path(folder).resolve();started=time.monotonic()
-    result={'status':'ok','apply':apply,'processed':0,'raw_bytes':0,'compressed_bytes':0,'remaining_files':0}
+    result={'status':'ok','apply':apply,'processed':0,'attempted':0,'failures':[],
+            'raw_bytes':0,'compressed_bytes':0,'remaining_files':0}
     if not apply:
         pending=list(candidates(folder,today));result.update(remaining_files=len(pending),pending_bytes=sum(p.stat().st_size for p in pending))
         return result
@@ -117,8 +118,20 @@ def maintain(folder, *, apply=False, max_files=200, max_seconds=15, today=None):
         if not acquired: return {**result,'status':'busy'}
         try:
             for path in candidates(folder,today):
-                if result['processed']>=max_files or time.monotonic()-started>=max_seconds: break
-                item=compress_one(path,folder)
+                if result['attempted']>=max_files or time.monotonic()-started>=max_seconds: break
+                result['attempted']+=1
+                try:
+                    # Recover only abandoned temporary output for this still
+                    # intact source, under the exclusive maintenance lock.
+                    for stale in path.parent.glob(path.name+'.*.packing'):
+                        if not stale.is_symlink() and stale.resolve().is_relative_to(folder) and time.time()-stale.stat().st_mtime>3600:
+                            stale.unlink()
+                    item=compress_one(path,folder)
+                except Exception as exc:
+                    result.update(status='error',error=str(exc)[:250])
+                    if len(result['failures'])<20:
+                        result['failures'].append({'path':str(path.relative_to(folder)),'error':str(exc)[:250]})
+                    continue  # One corrupt source must not block every date.
                 result['processed']+=1
                 for key in ('raw_bytes','compressed_bytes'):result[key]+=item[key]
             result['remaining_files']=sum(1 for _ in candidates(folder,today))

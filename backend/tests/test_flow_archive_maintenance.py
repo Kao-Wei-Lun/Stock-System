@@ -87,3 +87,25 @@ def test_failed_publish_keeps_original(tmp_path,monkeypatch):
     monkeypatch.setattr('flow_archive_maintenance.os.replace',fail)
     with pytest.raises(OSError):compress_one(path,tmp_path)
     assert path.exists() and not list(path.parent.glob('*.packing'))
+
+
+def test_storage_api_and_env_budget(client,monkeypatch,tmp_path):
+    from routers import alerts
+    monkeypatch.setattr(alerts.capital_flow_service,'folder',tmp_path)
+    fixture(tmp_path)
+    monkeypatch.setenv('FLOW_ARCHIVE_BUDGET_BYTES','1')
+    response=client.get('/api/capital-flow/storage')
+    assert response.status_code==200
+    assert response.json()['reason']=='archive_budget_reached'
+    assert response.json()['telemetry']['allowed']
+    monkeypatch.setenv('FLOW_ARCHIVE_BUDGET_BYTES',str(64*1024**3))
+    assert client.get('/api/capital-flow/storage').json()['status']=='healthy'
+
+
+def test_conflict_isolated_from_other_days(tmp_path):
+    path,_=fixture(tmp_path)
+    other,_=fixture(tmp_path,'2026-10-21')
+    path.with_name(path.name+'.gz').write_bytes(b'corrupt')
+    result=maintain(tmp_path,apply=True)
+    assert result['status']=='error' and result['processed']==1 and result['attempted']==2
+    assert path.exists() and not other.exists() and len(result['failures'])==1
