@@ -347,6 +347,9 @@ async def _sync_bot_runtime(record, state=None):
     repair missing-price evidence by marking the bot running or resetting funds.
     """
     instance = _active_bots.get(record['id'])
+    from paper_trading import gap_recovery
+    recovery = gap_recovery.status(record['id'])
+    record = {**record, 'recovery':recovery, 'recovery_policy':gap_recovery.policy()}
     if state is None and instance is not None:
         state = instance.get_state()
     if state is None:
@@ -369,6 +372,7 @@ async def get_paper_trading_bot(bot_id: int):
 
 
 @router.patch("/bots/{bot_id}")
+@serialized_bot_lifecycle
 async def update_paper_trading_bot(bot_id: int, payload: PaperTradingBotUpdate):
     existing = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
     if not existing:
@@ -396,6 +400,7 @@ async def _start_paper_trading_bot_by_id(
     bot_id: int,
     *,
     realtime_pool=_REALTIME_POOL_UNSET,
+    _recover_only=False,
 ) -> dict:
     """Start one realtime paper trading bot and return the API payload."""
     from paper_trading.bot_runner import PaperTradingBot, BotStatus
@@ -407,12 +412,30 @@ async def _start_paper_trading_bot_by_id(
     if bot_id in _active_bots and _active_bots[bot_id].status == BotStatus.RUNNING:
         return {"status": "already_running", "bot": _active_bots[bot_id].get_state()}
 
+    from paper_trading import gap_recovery
     previous = _active_bots.get(bot_id)
+    previous_state = previous.get_state() if previous else {}
+    meta = gap_recovery.read(bot_id)
+    has_gap = previous_state.get('checkpoint',{}).get('error_code') == 'exposure_price_gap'
+    pending = meta.get('phase') in ('pending','ready')
+    if _recover_only and (gap_recovery.policy()!='restart_experiment' or not (has_gap or pending)):
+        return {'status':'skipped'}  # A manual stop won the lifecycle lock.
+    recovering = gap_recovery.policy()=='restart_experiment' and (has_gap or pending)
+    if pending and not recovering:
+        raise HTTPException(409,'模擬重設尚未完成；恢復原政策後才能繼續，未載入舊資金。')
+    if recovering and not gap_recovery.eligible(meta):
+        raise HTTPException(409,'行情中斷恢復冷卻中；每小時最多3次，請檢查來源穩定性。')
     if previous is not None:
         # Failed instances may still own SDK callbacks. Retire and persist them
         # before restoring a replacement; never leave a second writer behind.
         previous.stop()
         _active_bots.pop(bot_id, None)
+
+    if recovering:
+        if not pending:
+            meta=gap_recovery.begin(bot_id,bot_record,previous_state['checkpoint'].get('gap'))
+        meta=gap_recovery.attempted(bot_id,meta)
+        meta=await gap_recovery.prepare(db,bot_record,meta,DEFAULT_OWNER_ID)
 
     # 取得帳戶設定
     account = await db.get_paper_trading_account(
@@ -461,6 +484,7 @@ async def _start_paper_trading_bot_by_id(
         tmf_requested_symbol=requested_product_symbol,
         data_source="fubon_neo",
     )
+    bot_instance.experiment = meta or None
 
     # Restore before warmup; failures must never silently create fresh capital.
     from paper_trading.checkpoint import enable as enable_checkpoint
@@ -471,7 +495,7 @@ async def _start_paper_trading_bot_by_id(
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
         raise HTTPException(409, f'模擬帳戶續接失敗：{detail}；未重設帳戶。') from exc
     rollover_required = bot_instance._checkpoint_rollover_pending
-    warmup_options = {'allow_alias_fallback': False} if rollover_required else {}
+    warmup_options = {'allow_alias_fallback': False} if rollover_required or recovering else {}
     try:
         tx_warmup_bars = await _load_realtime_warmup_bars(
             requested_symbol=requested_direction_symbol,
@@ -483,7 +507,23 @@ async def _start_paper_trading_bot_by_id(
             resolved_symbol=resolved_product_symbol,
             **warmup_options,
         )
+        if recovering:
+            # Only distinct completed bars may qualify a new experiment.
+            # Partial/future rows or duplicates cannot satisfy the warmup gate.
+            cutoff=datetime.now(APP_TZ).replace(second=0,microsecond=0)
+            def completed(rows,symbol):
+                values={}
+                for raw in rows:
+                    bar=bot_instance._parse_candle(raw,symbol)
+                    if bar and bar.time<cutoff:values[bar.time]=bar.to_dict()
+                return [values[t] for t in sorted(values)]
+            tx_warmup_bars=completed(tx_warmup_bars,resolved_direction_symbol)
+            tmf_warmup_bars=completed(tmf_warmup_bars,resolved_product_symbol)
+            if len({r['time'] for r in tx_warmup_bars}&{r['time'] for r in tmf_warmup_bars})<30:
+                raise ValueError('新模擬缺少30根可對齊的完整契約分鐘資料')
         warmed = bot_instance.warm_up(tx_warmup_bars, tmf_warmup_bars)
+        if recovering and (not tx_warmup_bars or warmed < 30):
+            raise ValueError('新模擬尚無足夠契約分鐘資料預熱（至少30根），等待來源恢復')
         log.info(
             "Paper trading bot %s warmed up with %s bars (%s/%s)",
             bot_id,
@@ -492,6 +532,9 @@ async def _start_paper_trading_bot_by_id(
             resolved_product_symbol,
         )
     except Exception as exc:
+        if recovering:
+            gap_recovery.failed(bot_id,str(exc))
+            raise HTTPException(409,'新一輪模擬預熱尚未完成，等待來源恢復後自動重試。') from exc
         if rollover_required:
             log.warning('Paper bot %s rollover warmup failed: %s', bot_id, exc)
             raise HTTPException(409, '新契約預熱失敗，原模擬帳戶與續接檔已保留，請待新契約資料就緒後重試。') from exc
@@ -510,6 +553,15 @@ async def _start_paper_trading_bot_by_id(
     bot_instance.start(resolved_realtime_pool)
 
     _active_bots[bot_id] = bot_instance
+    if recovering:
+        meta={**meta,'phase':'started','started_at':datetime.now(APP_TZ).isoformat(),'last_error':None}
+        try:
+            gap_recovery.write(bot_id,meta)
+        except Exception:
+            bot_instance.stop()
+            _active_bots.pop(bot_id,None)
+            raise
+        bot_instance.experiment=meta
 
     # 更新 DB 狀態
     await db.update_paper_trading_bot(bot_id, {
@@ -520,6 +572,34 @@ async def _start_paper_trading_bot_by_id(
     }, owner_id=DEFAULT_OWNER_ID)
 
     return {"status": "started", "bot": bot_instance.get_state()}
+
+
+async def recover_paper_gap_bots():
+    """Bounded recovery of known gaps only. Unknown/corrupt state stays closed."""
+    from paper_trading import gap_recovery
+    if gap_recovery.policy()!='restart_experiment':return {'status':'disabled'}
+    rows=await db.list_paper_trading_bots(owner_id=DEFAULT_OWNER_ID)
+    result={'attempted':0,'recovered':0,'waiting':0,'blocked':0}
+    for record in rows:
+        if record.get('mode')!='realtime':continue
+        bot_id=record['id'];instance=_active_bots.get(bot_id)
+        state=instance.get_state() if instance else {}
+        try:meta=gap_recovery.read(bot_id)
+        except (OSError,ValueError,TypeError):
+            result['blocked']+=1
+            continue
+        if state.get('checkpoint',{}).get('error_code')!='exposure_price_gap' and meta.get('phase') not in ('pending','ready'):continue
+        if not gap_recovery.eligible(meta):result['waiting']+=1;continue
+        result['attempted']+=1
+        try:
+            response=await _start_paper_trading_bot_by_id(bot_id,_recover_only=True)
+            result['recovered']+=int(response['status']=='started')
+        except Exception as exc:
+            gap_recovery.failed(bot_id,exc.detail if isinstance(exc,HTTPException) else type(exc).__name__)
+            result['waiting']+=1
+        if result['attempted']>=2:break
+    if result['blocked']:raise ValueError('paper_gap_recovery_journal_invalid')
+    return result
 
 
 async def _start_all_paper_trading_bots(
@@ -803,6 +883,11 @@ async def stop_paper_trading_bot(bot_id: int):
     """停止即時模擬交易 Bot"""
     bot_instance = _active_bots.get(bot_id)
     if not bot_instance:
+        from paper_trading import gap_recovery
+        if gap_recovery.read(bot_id).get('phase') in ('pending','ready'):
+            gap_recovery.cancel(bot_id)
+            await db.update_paper_trading_bot(bot_id,{'status':'stopped'},owner_id=DEFAULT_OWNER_ID)
+            return {'status':'stopped','bot_id':bot_id}
         raise HTTPException(404, "Bot is not running")
 
     try:
@@ -812,6 +897,8 @@ async def stop_paper_trading_bot(bot_id: int):
         bot_instance.stop(None)
 
     # 更新 DB 狀態
+    from paper_trading import gap_recovery
+    gap_recovery.cancel(bot_id)
     await db.update_paper_trading_bot(bot_id, {
         "status": "stopped",
         "stopped_at": bot_instance.stopped_at.isoformat() if bot_instance.stopped_at else None,
@@ -838,9 +925,11 @@ async def stop_paper_trading_bot(bot_id: int):
 async def get_paper_trading_bot_state(bot_id: int):
     """取得即時 Bot 的當前狀態"""
     bot_instance = _active_bots.get(bot_id)
+    from paper_trading import gap_recovery
+    recovery=gap_recovery.status(bot_id)
     if not bot_instance:
-        return {"status": "not_running", "bot_id": bot_id}
-    state = bot_instance.get_state()
+        return {"status": "not_running", "bot_id": bot_id,'recovery':recovery,'recovery_policy':gap_recovery.policy()}
+    state = {**bot_instance.get_state(),'recovery':recovery,'recovery_policy':gap_recovery.policy()}
     record = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
     if record:
         await _sync_bot_runtime(record, state)

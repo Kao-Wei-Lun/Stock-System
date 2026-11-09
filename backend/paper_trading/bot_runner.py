@@ -167,6 +167,9 @@ class PaperTradingBot:
         self._checkpoint_path = None
         self._checkpoint_restored = False
         self._checkpoint_error = None
+        self._checkpoint_error_code = None
+        self._price_gap = None
+        self.experiment = None
         self._checkpoint_rollover_pending = False
         self._checkpoint_rollover = None
         self._resume_needs_check = False
@@ -412,7 +415,9 @@ class PaperTradingBot:
             "bot_id": self.bot_id,
             "checkpoint": {"enabled": self._checkpoint_path is not None, "restored": self._checkpoint_restored,
                            "error": self._checkpoint_error, "rollover": self._checkpoint_rollover,
-                           "rollover_pending": self._checkpoint_rollover_pending},
+                           "rollover_pending": self._checkpoint_rollover_pending,
+                           "error_code": self._checkpoint_error_code, "gap": self._price_gap},
+            "experiment": self.experiment,
             "status": self.status.value,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "stopped_at": self.stopped_at.isoformat() if self.stopped_at else None,
@@ -567,13 +572,21 @@ class PaperTradingBot:
         previous = self._last_processed_minute.get(symbol_key, '')
         if previous > bar_minute:
             return
+        # Both restart and live transport gaps invalidate exposure execution.
+        # Never fill a pending order over unknown prices or silently clear funds.
+        exposed = bool(self.account.position or self.broker.pending_orders)
+        if not is_partial and previous and previous < bar_minute and exposed:
+            seconds = (bar.time.replace(tzinfo=None) - datetime.strptime(previous, '%Y-%m-%d %H:%M')).total_seconds()
+            if seconds > 60:
+                self._checkpoint_error_code = 'exposure_price_gap'
+                self._price_gap = {'previous_minute':previous,'next_minute':bar_minute,
+                                   'gap_seconds':seconds,'during_resume':self._resume_needs_check}
+                self._checkpoint_error = '離線期間持倉／委託存在缺棒，需核對後續接'
+                self.status = BotStatus.ERROR
+                return
         if self._resume_needs_check:
             # Unknown prices while offline cannot be treated as uninterrupted fills.
             if is_partial or previous >= bar_minute:
-                return
-            if previous and (bar.time.replace(tzinfo=None) - datetime.strptime(previous, '%Y-%m-%d %H:%M')).total_seconds() > 60:
-                self._checkpoint_error = '離線期間持倉／委託存在缺棒，需核對後續接'
-                self.status = BotStatus.ERROR
                 return
             self._resume_needs_check = False
         self._latest_realtime_bar = bar

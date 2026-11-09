@@ -100,6 +100,7 @@ class SchedulerDependencies:
     sync_security_status: Any = None
     stock_flow_stream: Any = None
     maintain_flow_archives: Any = None
+    recover_paper_gap_bots: Any = None
 
 
 def next_security_status_sync(now):
@@ -1387,6 +1388,10 @@ class BackgroundScheduler:
             self._create_task('flow-archive-maintenance', alert_evaluator_loop(
                 evaluate_active_alerts=self._job_callback('flow-archive-maintenance', self._deps.maintain_flow_archives),
                 poll_interval_seconds=300, startup_delay_seconds=90, logger=self._log))
+        if self._deps.recover_paper_gap_bots is not None:
+            self._create_task('paper-gap-recovery', alert_evaluator_loop(
+                evaluate_active_alerts=self._job_callback('paper-gap-recovery', self._deps.recover_paper_gap_bots),
+                poll_interval_seconds=30, startup_delay_seconds=150, logger=self._log))
         if self._deps.refresh_stock_calendar is not None:
             self._create_task('stock-calendar-maintenance', alert_evaluator_loop(
                 evaluate_active_alerts=self._deps.refresh_stock_calendar,

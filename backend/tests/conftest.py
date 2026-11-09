@@ -15,6 +15,7 @@ import main  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def isolate_paper_checkpoints(monkeypatch, tmp_path):
+    monkeypatch.setenv('PAPER_BOT_GAP_POLICY','pause')
     from market_news_service import market_news_service
     monkeypatch.setattr(market_news_service.store, 'path', tmp_path/'market-news.sqlite3')
     monkeypatch.setattr(market_news_service, 'collectors', {})

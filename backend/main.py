@@ -557,6 +557,7 @@ background_scheduler = BackgroundScheduler(
     evaluate_opportunities=opportunity_service.evaluate,
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
     maintain_flow_archives=__import__('flow_archive_maintenance').tick,
+    recover_paper_gap_bots=paper_trading.recover_paper_gap_bots,
     backfill_stock_minutes=opportunity_service.backfill_plan_history,
     collect_minute_archive=__import__('providers').minute_ingestion.tick,
     run_stock_research_pipeline=__import__('providers').stock_research_pipeline.tick,
