@@ -9,7 +9,7 @@
       <label>商品種類<select v-model="instrument"><option value="">全部種類</option><option v-for="(label,key) in instrumentLabels" :key="key" :value="key">{{ label }}</option></select></label>
       <label>產業<input v-model.lazy="sector" placeholder="輸入完整產業名稱" list="market-sectors"><datalist id="market-sectors"><option v-for="name in sectors" :key="name" :value="name" /></datalist></label>
       <label>重要度<select v-model="importance"><option value="">全部重要度</option><option value="high">高</option><option value="medium">中</option><option value="low">低</option><option value="unrated">無評級</option></select></label>
-      <label>評估狀態<select v-model="assessmentStatus"><option value="">全部狀態</option><option value="assessed">已評估</option><option value="preliminary">初步判讀</option><option value="insufficient_evidence">證據不足</option><option value="not_assessed">尚未評估</option></select></label>
+      <label>評估狀態<select v-model="assessmentStatus" aria-label="評估狀態"><option value="">全部狀態</option><option value="assessed">已評估</option><option value="preliminary">初步判讀</option><option value="insufficient_evidence">證據不足</option><option value="not_assessed">尚未評估</option></select></label>
       <label>近期資訊<select v-model="days"><option :value="1">近 24 小時</option><option :value="7">近 7 日</option><option :value="30">近 30 日</option></select></label>
       <label>未來日程<select v-model="futureDays"><option :value="7">未來 7 日</option><option :value="30">未來 30 日</option></select></label>
     </div></div>
