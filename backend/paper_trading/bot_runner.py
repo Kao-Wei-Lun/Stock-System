@@ -17,7 +17,7 @@ import asyncio
 import logging
 from functools import wraps
 from threading import RLock
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from enum import Enum
 from typing import Any, Callable, Optional
 
@@ -36,6 +36,7 @@ from paper_trading.risk_engine import (
     determine_session,
     trading_session_key,
     risk_day_key,
+    DAY_SESSION_OPEN, DAY_SESSION_CLOSE, NIGHT_SESSION_OPEN, NIGHT_SESSION_CLOSE,
 )
 from paper_trading.simulation_broker import (
     Bar,
@@ -53,6 +54,21 @@ from paper_trading.strategy_engine import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def has_unobserved_trade_minute(previous: datetime, current: datetime) -> bool:
+    """Completed minute bars use open-inclusive, close-exclusive session hours.
+
+    Known daily breaks contain no expected bars. Multi-day/holiday continuity
+    cannot be proved by this clock alone, so retain the conservative gap guard.
+    """
+    missing=int((current-previous).total_seconds()//60)-1
+    if missing>1440:return True
+    for offset in range(1,missing+1):
+        clock=(previous+timedelta(minutes=offset)).time()
+        if DAY_SESSION_OPEN<=clock<DAY_SESSION_CLOSE or clock>=NIGHT_SESSION_OPEN or clock<NIGHT_SESSION_CLOSE:
+            return True
+    return False
 
 
 def serialized_state(method):
@@ -576,8 +592,10 @@ class PaperTradingBot:
         # Never fill a pending order over unknown prices or silently clear funds.
         exposed = bool(self.account.position or self.broker.pending_orders)
         if not is_partial and previous and previous < bar_minute and exposed:
-            seconds = (bar.time.replace(tzinfo=None) - datetime.strptime(previous, '%Y-%m-%d %H:%M')).total_seconds()
-            if seconds > 60:
+            prior_time=datetime.strptime(previous, '%Y-%m-%d %H:%M')
+            current_time=bar.time.replace(tzinfo=None)
+            seconds = (current_time-prior_time).total_seconds()
+            if has_unobserved_trade_minute(prior_time,current_time):
                 self._checkpoint_error_code = 'exposure_price_gap'
                 self._price_gap = {'previous_minute':previous,'next_minute':bar_minute,
                                    'gap_seconds':seconds,'during_resume':self._resume_needs_check}

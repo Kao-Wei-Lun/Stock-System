@@ -10,6 +10,14 @@ from routers import paper_trading as api
 from test_paper_trading_realtime_contracts import FakeDb,FakeRealtimePool,fake_resolve_contract,fake_ensure_account_margin_current
 
 
+@pytest.mark.parametrize('before,after,gap',[
+    ('13:44','15:00',False),('04:59','08:45',False),
+    ('13:43','15:00',True),('04:58','08:45',True),('09:00','09:02',True)])
+def test_known_daily_breaks_do_not_count_as_missing_bars(before,after,gap):
+    from paper_trading.bot_runner import has_unobserved_trade_minute
+    assert has_unobserved_trade_minute(datetime.fromisoformat('2026-11-09T'+before),datetime.fromisoformat('2026-11-09T'+after)) is gap
+
+
 class Db(FakeDb):
     def __init__(self):super().__init__();self.deleted=[];self.fail=False
     async def get_paper_trading_bot(self,bot_id,owner_id=1):
