@@ -15,6 +15,7 @@ class MarketNewsService:
         self.collectors = {}
         self._task = None
         self._lock = asyncio.Lock()
+        self.enricher = None
 
     def register(self, source, collector, *, label, markets, interval=600, coverage='latest_feed'):
         self.collectors[source] = {'collect': collector, 'label': label, 'markets': markets,
@@ -41,6 +42,8 @@ class MarketNewsService:
             await asyncio.to_thread(self.store.set_source, source, state)
             try:
                 items = await config['collect']()
+                if self.enricher:
+                    items = await self.enricher(items)
                 stats = await asyncio.to_thread(self.store.ingest, source, items, now=now)
                 for key, value in stats.items():
                     totals[key] += value
@@ -102,6 +105,23 @@ class MarketNewsService:
         if status['status'] == 'available' and not result['total']:
             status['status'] = 'no_results'
         return {**result, **status, 'checked_at': utc(), 'filters': filters}
+
+    async def legacy_events(self, *, ticker=None, date_from=None, date_to=None, limit=100):
+        """Direct event projection for existing event alerts; never infer issuer
+        events from family or market-context relationships."""
+        rows = await asyncio.to_thread(self.store.query, kind='event', ticker=ticker,
+                                       days=90, future_days=180, limit=100000)
+        result=[]
+        for row in rows['items']:
+            if date_from and row['event_date'] < date_from or date_to and row['event_date'] > date_to:
+                continue
+            entities=row.get('entities') or [{}]
+            for e in entities:
+                if ticker and e.get('ticker') != ticker:
+                    continue
+                result.append({**row,'ticker':e.get('ticker'),'market':e.get('market') or 'GLOBAL',
+                               'description':row.get('summary','')})
+        return result[:limit]
 
 
 market_news_service = MarketNewsService()

@@ -177,7 +177,7 @@ def bls_calendar(text):
 def register_market_sources(service, evidence, futures):
     import json
     async def parsed(url, parser):
-        return parser(json.loads(await download(url)))
+        return [{**r, 'source_class':'official'} for r in parser(json.loads(await download(url)))]
     async def company(source):
         await evidence.refresh()
         snapshot = await asyncio.to_thread(evidence.read, datetime.now(timezone.utc))
@@ -196,7 +196,7 @@ def register_market_sources(service, evidence, futures):
                 upstream_available_at=r['available_at'], markets=['TW'], importance='unrated',
                 entities=[entity(r['ticker'], name, 'stock', sector=r.get('sector'))],
                 summary='官方月營收資料；資料月份不代表發布日期。' if r['kind'] == 'revenue' else '公司重大訊息；請核對原始公告。',
-                evidence_id=r['evidence_id']))
+                evidence_id=r['evidence_id'], source_class='official'))
         return rows
     async def expiry():
         items = []
@@ -233,8 +233,8 @@ def register_market_sources(service, evidence, futures):
             ('twse_meetings',MEETINGS,meeting_notices,'證交所法說活動公告')]:
         service.register(source, lambda u=url,p=parser: parsed(u,p),label=label, markets=['TW'], interval=21600,
             coverage='官方完整回應；法說附件尚未結構化' if source=='twse_meetings' else '官方除權息預告表')
-    async def fomc(): return fomc_calendar(await download(FOMC))
-    async def bls(): return bls_calendar(await download(BLS))
+    async def fomc(): return [{**r,'source_class':'official'} for r in fomc_calendar(await download(FOMC))]
+    async def bls(): return [{**r,'source_class':'official'} for r in bls_calendar(await download(BLS))]
     service.register('fomc',fomc,label='FOMC 會議日程',markets=['US','GLOBAL'],interval=86400,coverage='官方會議日期，時刻未定')
     service.register('bls',bls,label='BLS 經濟數據日程',markets=['US','GLOBAL'],interval=86400,coverage='官方 ICS；拒絕存取時不繞過限制')
     service.register('taifex_expiry',expiry,label='台指期貨契約到期',markets=['TW'],interval=21600,coverage='富邦 TXF／MXF／TMF 月契約 metadata；非全部衍生品')

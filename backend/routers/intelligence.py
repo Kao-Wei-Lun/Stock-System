@@ -280,6 +280,8 @@ async def get_events_calendar(
     date_from = today.isoformat()
     date_to = (today + timedelta(days=days)).isoformat()
     items = await db.list_market_events(date_from=date_from, date_to=date_to, limit=limit)
+    current = await market_news_service.legacy_events(date_from=date_from,date_to=date_to,limit=limit)
+    items = sorted(current + items, key=lambda r:str(r.get('event_date') or ''))[:limit]
     if refresh:
         market_news_service.request_refresh(force=True)
     return {"items": items, "date_from": date_from, "date_to": date_to,
@@ -293,6 +295,7 @@ async def get_ticker_events(
 ):
     normalized = normalize_ticker(ticker)
     items = await db.list_market_events(ticker=normalized, limit=20)
+    items = (await market_news_service.legacy_events(ticker=normalized,limit=20) + items)[:20]
     if refresh:
         market_news_service.request_refresh(force=True)
     return {"ticker": normalized, "items": items, 'source_status': await market_news_service.status()}
@@ -349,6 +352,8 @@ async def get_ticker_news(
 ):
     normalized = normalize_ticker(ticker)
     items = await db.list_news_articles(ticker=normalized, limit=limit)
+    current = await market_news_service.overview(ticker=normalized,kind='news',limit=limit)
+    items = (current['items'] + items)[:limit]
     if refresh:
         market_news_service.request_refresh(force=True)
     return {"ticker": normalized, "items": items, 'source_status': await market_news_service.status()}

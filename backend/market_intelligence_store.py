@@ -8,7 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+from urllib.parse import urlsplit
 from contextlib import contextmanager
+from zoneinfo import ZoneInfo
+from market_news_entities import relate
 
 from news_identity import canonicalize_news_url
 
@@ -73,7 +76,7 @@ class MarketIntelligenceStore:
                 if item.get('event_time'):
                     item['event_time'] = utc(item['event_time'])
                 url = canonicalize_news_url(item.get('url'))
-                if not url:
+                if not url or urlsplit(url).scheme not in ('http','https') or not urlsplit(url).netloc:
                     raise ValueError('source_url_required')
                 item['url'] = url
                 identity = item.get('source_id') or url
@@ -81,11 +84,16 @@ class MarketIntelligenceStore:
                 # Retrieval time must not create a new revision or promote old news.
                 for key in ('available_at', 'fetched_at', 'item_id', 'revision', 'first_seen_at'):
                     item.pop(key, None)
-                revision = hashlib.sha256(encoded(item).encode()).hexdigest()
-                exists = conn.execute('SELECT 1 FROM revisions WHERE item_id=? LIMIT 1', (item_id,)).fetchone()
+                payload = encoded(item)
+                exists = conn.execute('SELECT payload FROM revisions WHERE item_id=? ORDER BY available_at DESC,rowid DESC LIMIT 1', (item_id,)).fetchone()
+                if exists and exists['payload'] == payload:
+                    counts['unchanged'] += 1
+                    continue
+                # A -> B -> A is a real revision, not an ignored duplicate.
+                revision = hashlib.sha256((payload+available).encode()).hexdigest()
                 inserted = conn.execute('INSERT OR IGNORE INTO revisions VALUES (?,?,?,?,?,?)',
                     (item_id, revision, available, item['kind'], source, encoded(item))).rowcount
-                counts['updated' if exists else 'new' if inserted else 'unchanged'] += int(bool(inserted))
+                counts['updated' if exists else 'new'] += int(bool(inserted))
                 if not inserted:
                     counts['unchanged'] += 1
         return counts
@@ -108,11 +116,11 @@ class MarketIntelligenceStore:
 
     def query(self, *, cutoff=None, days=7, future_days=30, market=None, kind=None,
               ticker=None, instrument_type=None, sector=None, importance=None, cursor=0, limit=60):
-        now = datetime.fromisoformat(utc(cutoff))
+        now = datetime.fromisoformat(utc(cutoff)).astimezone(ZoneInfo('Asia/Taipei'))
         low, high = (now - timedelta(days=days)).date().isoformat(), (now + timedelta(days=future_days)).date().isoformat()
         records = []
         for item in self.records(cutoff=now):
-            stamp = item.get('event_date') if item['kind'] == 'event' else (item.get('published_at') or item['available_at'])[:10]
+            stamp = item.get('event_date') if item['kind'] == 'event' else datetime.fromisoformat(item.get('published_at') or item['available_at']).astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
             if not stamp or not low <= stamp <= (high if item['kind'] == 'event' else now.date().isoformat()):
                 continue
             if market and market not in item.get('markets', []):
@@ -122,13 +130,29 @@ class MarketIntelligenceStore:
             if importance and item.get('importance') != importance:
                 continue
             entities = item.get('entities', [])
-            if ticker and not any(e.get('ticker') == ticker for e in entities):
-                continue
+            if ticker:
+                relation, reason = relate(item,ticker)
+                if not relation:
+                    continue
+                item = {**item, 'selected_relation':relation, 'relation_reason':reason}
             if instrument_type and not any(e.get('instrument_type') == instrument_type for e in entities):
                 continue
             if sector and not any(e.get('sector') == sector for e in entities):
                 continue
             records.append(item)
-        records.sort(key=lambda r: (r.get('published_at') or r['available_at'], r['item_id']), reverse=True)
+        if kind == 'event':
+            records.sort(key=lambda r: (r['event_date'],r['item_id']))
+        else:
+            records.sort(key=lambda r: (r.get('published_at') or r['available_at'], r['item_id']), reverse=True)
+        # Only exact same canonical news URL is collapsed. Official bulk URLs
+        # contain many different announcements and must never collapse together.
+        grouped = {}
+        for item in records:
+            key = item['group_id'] if item['kind']=='news' else item['item_id']
+            if key in grouped:
+                grouped[key].setdefault('other_sources',[]).append({'source':item['source'],'url':item['url']})
+            else:
+                grouped[key] = item
+        records = list(grouped.values())
         page = records[cursor:cursor + limit]
         return {'items': page, 'total': len(records), 'next_cursor': cursor + limit if cursor + limit < len(records) else None}

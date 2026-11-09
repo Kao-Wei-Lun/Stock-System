@@ -19,6 +19,7 @@ def isolate_paper_checkpoints(monkeypatch, tmp_path):
     monkeypatch.setattr(market_news_service.store, 'path', tmp_path/'market-news.sqlite3')
     monkeypatch.setattr(market_news_service, 'collectors', {})
     monkeypatch.setattr(market_news_service, '_task', None)
+    monkeypatch.setattr(market_news_service, 'enricher', None)
     import paper_trading.checkpoint as checkpoint
     monkeypatch.setattr(checkpoint, 'DEFAULT_DIR', tmp_path / 'paper-checkpoints')
     import calendar_monitor,asset_benchmark,strategy_ledger

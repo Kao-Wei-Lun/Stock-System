@@ -49,6 +49,12 @@ company_evidence_service = CompanyEvidenceService(Path(__file__).resolve().paren
 from market_news_service import market_news_service
 from market_news_sources import register_market_sources
 register_market_sources(market_news_service, company_evidence_service, fubon_futopt_provider)
+async def _enrich_market_items(items):
+    from market_news_entities import enrich
+    # One bulk local metadata read, no remote ticker queries or watchlist limit.
+    roster = await db._fetchall('SELECT ticker,name,sector FROM stock_info')
+    return await __import__('asyncio').to_thread(enrich, items, roster)
+market_news_service.enricher = _enrich_market_items
 
 
 async def _resolve_realtime_futopt_contract(ticker: str) -> dict | None:

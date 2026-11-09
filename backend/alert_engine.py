@@ -711,6 +711,12 @@ class AlertEngine:
                 date_to=(reference_date + timedelta(days=lookahead_days)).isoformat(),
                 limit=50,
             )
+            from market_news_service import market_news_service
+            archived = await market_news_service.legacy_events(
+                ticker=None if str(ticker).strip().upper() == 'MARKET' else ticker,
+                date_from=reference_date.isoformat(),
+                date_to=(reference_date + timedelta(days=lookahead_days)).isoformat(),limit=50)
+            events = archived + (events or [])
             market_data = _detect_event_market_data(events or [], ticker, condition_payload)
             quote = dict(market_data)
         else:

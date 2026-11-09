@@ -35,7 +35,7 @@ def test_future_publication_is_hidden_but_scheduled_event_is_allowed(tmp_path):
 
 def test_market_ingestion_has_no_watchlist_or_twenty_symbol_limit(tmp_path):
     store = MarketIntelligenceStore(tmp_path/'archive.sqlite')
-    store.ingest('bulk', [article(source_id=str(i), entities=[{'ticker':f'{i:04}.TW','instrument_type':'stock'}]) for i in range(54)],
+    store.ingest('bulk', [article(source_id=str(i), url=f'https://example.com/{i}', entities=[{'ticker':f'{i:04}.TW','instrument_type':'stock'}]) for i in range(54)],
                  now='2026-11-09T02:00:00+00:00')
     args = {'cutoff':'2026-11-09T03:00:00+00:00','limit':20}
     assert store.query(**args)['total'] == 54
