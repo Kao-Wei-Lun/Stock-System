@@ -1,3 +1,4 @@
+from flow_archive_io import read_json as archive_read, files as archive_files, exists as archive_exists, stat as archive_stat
 """Dated turnover observations. Turnover is activity, never net capital inflow."""
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, time
@@ -160,10 +161,10 @@ class CapitalFlowService:
                        'volume_scope':'regular_lot_excludes_block','amount_currency':'TWD','rows':rows}
                 folder=self.folder/'flow_snapshots'/day;folder.mkdir(parents=True,exist_ok=True)
                 path=folder/f'{market}_{stamp:%H%M%S}.json'
-                if path.exists():frame=json.loads(path.read_text(encoding='utf-8'))
+                if archive_exists(path):frame=archive_read(path)
                 else:save_json(path,frame)
                 if market not in self._frames:
-                    self._frames[market]=[json.loads(p.read_text(encoding='utf-8')) for p in sorted(folder.glob(market+'_*.json'))[-36:]]
+                    self._frames[market]=[archive_read(p) for p in archive_files(folder,market+'_*.json')[-36:]]
                 history=self._frames[market]
                 if not history or frame['event_time']>history[-1]['event_time']:history.append(frame)
                 self._frames[market]=[f for f in history if f['event_time']<=now.isoformat() and f['available_at']<=now.isoformat()][-36:]
@@ -205,8 +206,8 @@ class CapitalFlowService:
             review['windows'][window]['leaders']=[{k:r.get(k) for k in ('ticker','name','price','price_change_pct','amount','same_time_history','classification_source','classification_effective_date')} for r in data['items'] if r['instrument_type']=='stock'][:10]
         if self._tracked is None:
             self._tracked=set()
-            for path in sorted((self.folder/'flow_daily'/day).glob('*.json')):
-                old=json.loads(path.read_text(encoding='utf-8'))
+            for path in archive_files(self.folder/'flow_daily'/day):
+                old=archive_read(path)
                 if instant(old['as_of'])>now:continue
                 self._tracked.update(r['ticker'] for r in old.get('windows',{}).get('5',{}).get('leaders',[]))
                 self._tracked.update(old.get('tracked_prices',{}))
@@ -223,8 +224,8 @@ class CapitalFlowService:
 
     def daily_review(self, day, cutoff):
         limit=instant(cutoff);frames=[]
-        for path in sorted((self.folder/'flow_daily'/day).glob('*.json')):
-            row=json.loads(path.read_text(encoding='utf-8'))
+        for path in archive_files(self.folder/'flow_daily'/day):
+            row=archive_read(path)
             if instant(row['as_of'])<=limit and all(instant(t)<=limit for t in row.get('source_cutoffs',{}).values()):frames.append(row)
         if not frames:return {'status':'unavailable','date':day,'notice':NOTICE,'reason':'沒有截止前的股票成交額封存，不推測資金撤退。'}
         usable=[f for f in frames if f['windows'].get('5',{}).get('sectors')]
@@ -259,9 +260,9 @@ class CapitalFlowService:
     def snapshot(self, day=None, cutoff=None):
         now=instant(datetime.now().astimezone());day=day or str(now.date())
         limit=instant(cutoff) if cutoff else now
-        files=sorted((self.folder/'capital_flow'/day).glob('*.json'),reverse=True)
+        files=list(reversed(archive_files(self.folder/'capital_flow'/day)))
         for path in files:
-            value=json.loads(path.read_text(encoding='utf-8'))
+            value=archive_read(path)
             if instant(value['as_of'])<=limit:
                 value['stale']=(now-instant(value['as_of'])).total_seconds()>180
                 events=self.folder/'flow_activity'/f'signals_{day}.json'

@@ -1,3 +1,4 @@
+from flow_archive_io import read_json as archive_read, files as archive_files, exists as archive_exists, stat as archive_stat
 """Read-only historical heatmap projection with explicit knowledge clocks."""
 from datetime import date, datetime, timedelta
 import json
@@ -14,14 +15,13 @@ from tw_trading_calendar import calendar
 def _read_frame(path, modified_ns, size, inode):
     # Bounded immutable source cache; publication changes invalidate the key.
     # Callers must not mutate nested data. Knowledge-clock checks run every time.
-    return json.loads(Path(path).read_text(encoding='utf-8'))
+    return archive_read(path)
 
 
 def archive_frame(folder, day, name, value, *, category='capital_flow'):
     path=Path(folder)/category/day/name
     # Once recorded, a minute's original evidence is never rewritten by replay.
-    if path.exists():return
-    save_json(path,value)
+    if archive_exists(path):return
     stamp=datetime.now(TZ).isoformat()
     published={**value,'available_at':stamp,'availability_status':'known'}
     save_json(path,published)
@@ -40,7 +40,7 @@ class FlowReview:
         index=self.folder/'flow_review_index'/f'{day}.json'
         indexed=json.loads(index.read_text(encoding='utf-8')).get('points',{}) if index.exists() else {}
         points=[]
-        for path in sorted((self.folder/'capital_flow'/day).glob('[0-9][0-9][0-9][0-9].json')):
+        for path in archive_files(self.folder/'capital_flow'/day,'[0-9][0-9][0-9][0-9].json'):
             value=indexed.get(path.name)
             if value:points.append({**value,'file':path.name})
             elif basis=='research_reconstructed':
@@ -55,7 +55,7 @@ class FlowReview:
         if start>end or (end-start).days>92:raise ValueError('range_maximum_93_days')
         result=[];day=start
         while day<=end:
-            files=list((self.folder/'capital_flow'/str(day)).glob('[0-9][0-9][0-9][0-9].json'))
+            files=archive_files(self.folder/'capital_flow'/str(day),'[0-9][0-9][0-9][0-9].json')
             result.append({'date':str(day),'session':calendar.session(day)['status'],'archive_exists':bool(files)})
             day+=timedelta(days=1)
         return {'items':result,'default':default_review()}
@@ -70,10 +70,10 @@ class FlowReview:
         if basis=='as_observed':
             index=self.folder/'flow_review_index'/f'{day}.json'
             observed=json.loads(index.read_text(encoding='utf-8')).get('points',{}) if index.exists() else {}
-        for path in sorted((self.folder/'capital_flow'/day).glob('[0-9][0-9][0-9][0-9].json'),reverse=True):
+        for path in list(reversed(archive_files(self.folder/'capital_flow'/day,'[0-9][0-9][0-9][0-9].json'))):
             if path.stem>at.strftime('%H%M'):continue
             if observed is not None and (path.name not in observed or aware(observed[path.name]['cutoff'])>at):continue
-            stat=path.stat()
+            stat=archive_stat(path)
             value=_read_frame(str(path.resolve()),stat.st_mtime_ns,stat.st_size,stat.st_ino)
             if not review_eligible(value,at,basis):continue
             times=value.get('source_cutoffs',{})

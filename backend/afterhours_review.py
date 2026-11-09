@@ -1,3 +1,4 @@
+from flow_archive_io import read_json as archive_read, files as archive_files, exists as archive_exists, stat as archive_stat
 """Cutoff-safe daily and multi-session review; no provider calls or repairs."""
 from datetime import date, timedelta
 from functools import lru_cache
@@ -12,16 +13,16 @@ from tw_trading_calendar import calendar
 
 @lru_cache(maxsize=2048)
 def _read(path,mtime,size):
-    return json.loads(Path(path).read_text(encoding='utf-8'))
+    return archive_read(path)
 
 
 def read(path):
-    stat=path.stat();return _read(str(path),stat.st_mtime_ns,stat.st_size)
+    stat=archive_stat(path);return _read(str(path),stat.st_mtime_ns,stat.st_size)
 
 
 def frames(folder,category,day,cutoff,basis):
     output=[]
-    for path in sorted((Path(folder)/category/day).glob('[0-9][0-9][0-9][0-9].json')):
+    for path in archive_files(Path(folder)/category/day,'[0-9][0-9][0-9][0-9].json'):
         value=read(path)
         if review_eligible(value,cutoff,basis):output.append(value)
     return output

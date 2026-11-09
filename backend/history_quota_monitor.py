@@ -88,7 +88,7 @@ class HistoryQuotaMonitor:
 
     def _save(self):
         from flow_storage import check_storage
-        check_storage(self.root.parent)
+        check_storage(self.root.parent, scope='telemetry')
         self.root.mkdir(parents=True, exist_ok=True)
         temporary = self.root / "state.tmp"
         temporary.write_text(json.dumps({"results": self.results[-30:], "last_failure": self.last_failure},
@@ -120,7 +120,7 @@ class HistoryQuotaMonitor:
             self.budget.reset()
         try:
             from flow_storage import check_storage
-            check_storage(self.root.parent)
+            check_storage(self.root.parent, scope='telemetry')
             self.root.mkdir(parents=True, exist_ok=True)
             path = self.root / (row["at"][:10] + ".jsonl")
             if path.exists() and path.stat().st_size > 20*1024*1024:

@@ -1,21 +1,80 @@
-"""Bounded flow archives without silently deleting research evidence."""
+"""Bounded independent archive budgets; never silently delete research evidence."""
 from pathlib import Path
+from collections import Counter
+from datetime import datetime
+from zoneinfo import ZoneInfo
+import os
 import shutil
 import time
 
-ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research','flow_activity','market_coverage','history_quota')
+ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research','flow_activity','market_coverage','flow_review_index')
 _cache={}
+GiB=1024**3
 
 
-def check_storage(folder, *, budget_bytes=20*1024**3, minimum_free_bytes=2*1024**3):
-    folder=Path(folder).resolve();folder.mkdir(parents=True,exist_ok=True)
-    key=str(folder);cached=_cache.get(key);now=time.monotonic()
-    if cached and now-cached[0]<60:result=cached[1]
+def _positive_env(name, default):
+    value=int(os.environ.get(name, default))
+    if value <= 0: raise ValueError('invalid_storage_setting:'+name)
+    return value
+
+
+def storage_status(folder, *, budget_bytes=None, minimum_free_bytes=None, scope='flow', refresh=False):
+    if scope not in ('flow','telemetry'): raise ValueError('invalid_storage_scope')
+    folder=Path(folder).resolve()
+    budget_bytes=budget_bytes if budget_bytes is not None else _positive_env(
+        'FLOW_ARCHIVE_BUDGET_BYTES' if scope=='flow' else 'HISTORY_TELEMETRY_BUDGET_BYTES',64*GiB if scope=='flow' else GiB)
+    minimum_free_bytes=minimum_free_bytes if minimum_free_bytes is not None else _positive_env('FLOW_ARCHIVE_MIN_FREE_BYTES',2*GiB)
+    if budget_bytes<=0 or minimum_free_bytes<0: raise ValueError('invalid_storage_budget')
+    key=(str(folder),scope);now=time.monotonic();cached=_cache.get(key)
+    if not refresh and cached and now-cached[0]<60:
+        sizes,days=cached[1:]
     else:
-        size=sum(p.stat().st_size for name in ARCHIVES for p in (folder/name).rglob('*') if p.is_file())
-        result={'used_bytes':size,'free_bytes':shutil.disk_usage(folder).free,'budget_bytes':budget_bytes,
-                'minimum_free_bytes':minimum_free_bytes,'policy':'到達容量門檻停止新增封存，保留既有證據，需移轉後恢復'}
-        _cache[key]=(now,result)
-    if result['used_bytes']>=budget_bytes or result['free_bytes']<minimum_free_bytes:
-        raise OSError('flow_archive_capacity_reached')
+        sizes={};daily=Counter()
+        for name in ARCHIVES if scope=='flow' else ('history_quota',):
+            total=0
+            for path in (folder/name).rglob('*'):
+                if not path.is_file(): continue
+                try: size=path.stat().st_size
+                except FileNotFoundError: continue  # Concurrent verified compression.
+                total+=size
+                day=path.relative_to(folder/name).parts[0][:10]
+                try: datetime.strptime(day,'%Y-%m-%d')
+                except ValueError: continue
+                daily[day]+=size
+            sizes[name]=total
+        days=dict(sorted(daily.items()));_cache[key]=(now,sizes,days)
+    # Disk headroom and configured limits are NEVER cached with inventory.
+    probe=folder
+    while not probe.exists(): probe=probe.parent
+    free=shutil.disk_usage(probe).free;used=sum(sizes.values());ratio=used/budget_bytes
+    reason='disk_free_low' if free<minimum_free_bytes else 'archive_budget_reached' if ratio>=1 else None
+    today=str(datetime.now(ZoneInfo('Asia/Taipei')).date())
+    samples=[size for day,size in days.items() if day<today][-5:]
+    growth=sum(samples)/len(samples) if samples else None
+    status='error' if reason else 'warning' if ratio>=.8 else 'healthy'
+    return {'scope':scope,'status':status,'allowed':reason is None,'reason':reason,
+        'used_bytes':used,'free_bytes':free,'budget_bytes':budget_bytes,'minimum_free_bytes':minimum_free_bytes,
+        'usage_pct':round(ratio*100,2),'warning_level':'blocked' if reason else 'critical' if ratio>=.9 else 'warning' if ratio>=.8 else 'normal',
+        'by_category':sizes,'by_date':days,'average_collection_day_bytes':growth,
+        'estimated_collection_days_remaining':round(min(max(0,budget_bytes-used),max(0,free-minimum_free_bytes))/growth,1) if growth else None,
+        'estimate_note':'最近5個已封存日期的目前實體大小；壓縮程度與市場資料量會影響估計，非保證天數。',
+        'policy':'歷史大型封存自動無損壓縮；80%預警、90%緊急預警、100%停止本類別寫入；不刪研究證據。'}
+
+
+def check_storage(folder, *, budget_bytes=None, minimum_free_bytes=None, scope='flow'):
+    result=storage_status(folder,budget_bytes=budget_bytes,minimum_free_bytes=minimum_free_bytes,scope=scope)
+    if not result['allowed']:
+        raise OSError('flow_archive_capacity_reached: '+result['scope']+': '+result['reason'])
     return result
+
+
+def health(folder):
+    from flow_archive_io import read_json
+    flow=storage_status(folder);telemetry=storage_status(folder,scope='telemetry')
+    path=Path(folder)/'flow_storage'/'maintenance.json'
+    try: maintenance=read_json(path) if path.exists() else {}
+    except (ValueError,OSError): maintenance={'status':'error','reason':'maintenance_state_unreadable'}
+    failed=maintenance.get('status')=='error'
+    status='error' if failed or 'error' in (flow['status'],telemetry['status']) else 'warning' if 'warning' in (flow['status'],telemetry['status']) else 'healthy'
+    return {'status':status,'label':'行情封存容量正常' if status=='healthy' else '行情封存容量或壓縮維護需處理',
+        **{k:v for k,v in flow.items() if k not in ('status','scope')},'telemetry':telemetry,'maintenance':maintenance}

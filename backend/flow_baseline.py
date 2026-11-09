@@ -1,3 +1,4 @@
+from flow_archive_io import read_json as archive_read, files as archive_files, exists as archive_exists, stat as archive_stat
 """Comparable source-time turnover baselines; never infer cash inflows."""
 from collections import Counter, OrderedDict, defaultdict
 from datetime import timedelta
@@ -17,9 +18,9 @@ class SourceTimeBaselines:
 
     def read(self, path):
         # Cache only compact historical fields, bounded independently of uptime.
-        key = (str(path), path.stat().st_mtime_ns)
+        key = (str(path), archive_stat(path).st_mtime_ns)
         if key not in self.cache:
-            value = json.loads(path.read_text(encoding='utf-8'))
+            value = archive_read(path)
             self.cache[key] = {
                 'date': value['date'], 'as_of': value['as_of'],
                 'windows': {w: {
@@ -53,7 +54,7 @@ class SourceTimeBaselines:
                     # end and duration, never by whichever file has the best ratio.
                     paths = {day/f'{end + timedelta(minutes=m):%H%M}.json' for m in range(-1, 4)}
                     for path in sorted(paths):
-                        if not path.exists():
+                        if not archive_exists(path):
                             continue
                         try:
                             old = self.read(path)

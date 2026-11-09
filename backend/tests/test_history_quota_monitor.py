@@ -21,7 +21,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: current[0]))
     monkeypatch.setattr(asyncio, "sleep", sleep)
     import flow_storage
-    monkeypatch.setattr(flow_storage, "check_storage", lambda *_: {})
+    monkeypatch.setattr(flow_storage, "check_storage", lambda *_, **__: {})
     class FixedDate(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -178,7 +178,7 @@ def test_storage_failure_forces_conservative_rate(tmp_path, clock, monkeypatch):
     monitor._leased_signature = monitor._signature()
     monitor.budget.accelerate(managers, seconds=120)
     import flow_storage
-    def fail(*args): raise OSError("full")
+    def fail(*args, **kwargs): raise OSError("full")
     monkeypatch.setattr(flow_storage, "check_storage", fail)
     monitor.record({"started":100, "phase": None, "outcome":"success", "elapsed_seconds": .1})
     assert monitor.storage_error and monitor.budget.factor == 1
