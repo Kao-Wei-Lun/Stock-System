@@ -1,6 +1,7 @@
 """Market intelligence routes — events, news, macro, fundamentals, chips, screener, taifex."""
 
 import json
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -28,6 +29,7 @@ from schemas import (
 )
 from screener_engine import build_screener_presets, normalize_screener_filters
 from taifex_fetcher import taifex_fetcher
+from market_news_service import market_news_service
 from taiwan_chip_provider import build_taiwan_chip_summary
 
 log = logging.getLogger(__name__)
@@ -246,6 +248,28 @@ def _build_tradingview_screener_wrapper_html(locale: str) -> str:
 
 # ─── Events ──────────────────────────────────────────────────
 
+@router.get('/intelligence/overview')
+async def market_overview(days: int = Query(7, ge=1, le=90), future_days: int = Query(30, ge=1, le=180),
+        market: str | None = None, kind: str | None = None, ticker: str | None = None,
+        instrument_type: str | None = None, sector: str | None = None, importance: str | None = None,
+        cursor: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=200), cutoff: str | None = None):
+    try:
+        return await market_news_service.overview(days=days, future_days=future_days, market=market,
+            kind=kind, ticker=ticker, instrument_type=instrument_type, sector=sector,
+            importance=importance, cursor=cursor, limit=limit, cutoff=cutoff)
+    except ValueError as exc:
+        raise HTTPException(400, '時間需使用包含時區的ISO格式') from exc
+
+
+@router.get('/intelligence/status')
+async def market_intelligence_status():
+    return await market_news_service.status()
+
+
+@router.post('/intelligence/refresh', status_code=202)
+async def refresh_market_intelligence():
+    return {'job_status': market_news_service.request_refresh(force=True), 'scope': 'market_wide'}
+
 @router.get("/events/calendar")
 async def get_events_calendar(
     days: int = Query(21, ge=1, le=180),
@@ -256,10 +280,10 @@ async def get_events_calendar(
     date_from = today.isoformat()
     date_to = (today + timedelta(days=days)).isoformat()
     items = await db.list_market_events(date_from=date_from, date_to=date_to, limit=limit)
-    if refresh or not items:
-        await _sync_market_intelligence_snapshot(reason="events-calendar")
-        items = await db.list_market_events(date_from=date_from, date_to=date_to, limit=limit)
-    return {"items": items, "date_from": date_from, "date_to": date_to}
+    if refresh:
+        market_news_service.request_refresh(force=True)
+    return {"items": items, "date_from": date_from, "date_to": date_to,
+            'source_status': await market_news_service.status()}
 
 
 @router.get("/events/{ticker}")
@@ -269,12 +293,9 @@ async def get_ticker_events(
 ):
     normalized = normalize_ticker(ticker)
     items = await db.list_market_events(ticker=normalized, limit=20)
-    if refresh or not items:
-        try:
-            items = await market_event_provider.sync_ticker_events(normalized)
-        except Exception as exc:
-            log.warning("ticker events sync failed for %s: %s", normalized, exc)
-    return {"ticker": normalized, "items": items}
+    if refresh:
+        market_news_service.request_refresh(force=True)
+    return {"ticker": normalized, "items": items, 'source_status': await market_news_service.status()}
 
 
 # ─── News ────────────────────────────────────────────────────
@@ -297,7 +318,7 @@ async def get_news_feed(
     if date_to:
         query_args["date_to"] = date_to
     items = await db.list_news_articles(**query_args)
-    return {"items": items}
+    return {"items": items, 'source_status': await market_news_service.status()}
 
 
 @router.post("/news/articles")
@@ -328,12 +349,9 @@ async def get_ticker_news(
 ):
     normalized = normalize_ticker(ticker)
     items = await db.list_news_articles(ticker=normalized, limit=limit)
-    if refresh or not items:
-        try:
-            items = await news_provider.sync_ticker_news(normalized, limit=limit)
-        except Exception as exc:
-            log.warning("ticker news sync failed for %s: %s", normalized, exc)
-    return {"ticker": normalized, "items": items}
+    if refresh:
+        market_news_service.request_refresh(force=True)
+    return {"ticker": normalized, "items": items, 'source_status': await market_news_service.status()}
 
 
 # ─── Macro ───────────────────────────────────────────────────

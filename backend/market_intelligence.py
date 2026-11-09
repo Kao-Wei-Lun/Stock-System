@@ -125,9 +125,6 @@ class MarketEventProvider:
         try:
             response.raise_for_status()
         except requests.HTTPError as exc:
-            if response.status_code == 401:
-                log.debug("Yahoo quoteSummary unauthorized for %s modules=%s", ticker, modules)
-                return {}
             raise exc
         return response.json()
 

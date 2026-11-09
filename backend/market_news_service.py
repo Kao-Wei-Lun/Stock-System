@@ -1,0 +1,96 @@
+"""Market-source collection is independent of watchlists and UI selection."""
+import asyncio
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+from market_intelligence_store import MarketIntelligenceStore, utc
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class MarketNewsService:
+    def __init__(self, path=None):
+        self.store = MarketIntelligenceStore(path or ROOT / '.runtime/market-intelligence.sqlite3')
+        self.collectors = {}
+        self._task = None
+        self._lock = asyncio.Lock()
+
+    def register(self, source, collector, *, label, markets, interval=600, coverage='latest_feed'):
+        self.collectors[source] = {'collect': collector, 'label': label, 'markets': markets,
+                                   'interval_seconds': interval, 'coverage': coverage}
+
+    async def refresh(self, *, force=False):
+        async with self._lock:
+            return await self._refresh(force=force)
+
+    async def _refresh(self, *, force=False):
+        states = await asyncio.to_thread(self.store.source_states)
+        for source, config in self.collectors.items():
+            now = datetime.now(timezone.utc)
+            old = states.get(source, {})
+            # User refresh never bypasses rate-limit backoff or the minimum gap.
+            if old.get('retry_at') and old['retry_at'] > utc(now):
+                continue
+            gap = max(60, 60 if force else config['interval_seconds'])
+            if old.get('checked_at') and (now - datetime.fromisoformat(old['checked_at'])).total_seconds() < gap:
+                continue
+            state = {**old, 'checked_at': utc(now), 'status': 'refreshing'}
+            await asyncio.to_thread(self.store.set_source, source, state)
+            try:
+                items = await config['collect']()
+                stats = await asyncio.to_thread(self.store.ingest, source, items, now=now)
+                state.update(status='available' if items else 'no_results', last_success_at=utc(now),
+                             counts=stats, failures=0, error=None, retry_at=None)
+            except Exception as exc:
+                response = getattr(exc, 'response', None)
+                code = getattr(response, 'status_code', None)
+                failures = old.get('failures', 0) + 1
+                delay = min(3600, 60 * 2 ** min(failures - 1, 6))
+                retry = getattr(response, 'headers', {}).get('Retry-After') if response is not None else None
+                if retry and str(retry).isdigit():
+                    delay = max(delay, min(int(retry), 86400))
+                state.update(status='failed', failures=failures, error=f'HTTP {code}' if code else type(exc).__name__,
+                             retry_at=utc(now + timedelta(seconds=delay)))
+            await asyncio.to_thread(self.store.set_source, source, state)
+        return await self.status()
+
+    def request_refresh(self, *, force=False):
+        if self._task is not None and not self._task.done():
+            return 'already_running'
+        self._task = asyncio.create_task(self.refresh(force=force), name='market-wide-news-refresh')
+        # Consume failures at the job boundary; source errors are persisted above.
+        self._task.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
+        return 'queued'
+
+    async def status(self):
+        states = await asyncio.to_thread(self.store.source_states)
+        now = datetime.now(timezone.utc)
+        sources = []
+        for key, config in self.collectors.items():
+            value = {**{k: v for k, v in config.items() if k != 'collect'}, 'source': key,
+                     'status': 'not_synced', **states.get(key, {})}
+            if value['status'] in ('available', 'no_results') and value.get('last_success_at'):
+                age = (now - datetime.fromisoformat(value['last_success_at'])).total_seconds()
+                value['age_seconds'] = round(age)
+                if age > max(config['interval_seconds'] * 2, 1800):
+                    value['status'] = 'stale'
+            if value['status'] == 'refreshing' and (self._task is None or self._task.done()):
+                value.update(status='failed', error='interrupted_refresh')
+            sources.append(value)
+        running = self._task is not None and not self._task.done()
+        healthy = sum(s['status'] in ('available', 'no_results') for s in sources)
+        return {'status': 'refreshing' if running else 'not_synced' if not sources or not states else
+                'available' if healthy == len(sources) else 'partial' if healthy else 'failed',
+                'refreshing': running, 'sources': sources, 'healthy_sources': healthy,
+                'source_count': len(sources), 'scope': 'market_wide',
+                'notice': '涵蓋已列出的來源；未接入的市場及個股資訊不視為完整。'}
+
+    async def overview(self, **filters):
+        result = await asyncio.to_thread(self.store.query, **filters)
+        status = await self.status()
+        if status['status'] == 'available' and not result['total']:
+            status['status'] = 'no_results'
+        return {**result, **status, 'checked_at': utc(), 'filters': filters}
+
+
+market_news_service = MarketNewsService()

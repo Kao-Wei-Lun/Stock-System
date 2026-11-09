@@ -87,12 +87,11 @@ def test_news_provider_normalizes_search_payload():
     assert items[0]["summary"] == "Reuters"
 
 
-def test_market_event_provider_returns_empty_when_quote_summary_is_unauthorized():
+def test_market_event_provider_preserves_unauthorized_failure():
     provider = MarketEventProvider(session=StubSession({}, status_code=401))
 
-    items = provider._fetch_ticker_events_sync("AAPL")
-
-    assert items == []
+    with pytest.raises(requests.HTTPError):
+        provider._fetch_ticker_events_sync("AAPL")
 
 
 def test_fundamentals_provider_returns_empty_when_quote_summary_is_unauthorized():
