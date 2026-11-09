@@ -109,3 +109,19 @@ def test_conflict_isolated_from_other_days(tmp_path):
     result=maintain(tmp_path,apply=True)
     assert result['status']=='error' and result['processed']==1 and result['attempted']==2
     assert path.exists() and not other.exists() and len(result['failures'])==1
+
+
+def test_listing_cannot_lose_frame_when_compression_finishes_between_scans(tmp_path,monkeypatch):
+    path,_=fixture(tmp_path);original_glob=Path.glob;seen_gzip=False
+    def racing_glob(folder,pattern):
+        nonlocal seen_gzip
+        if pattern.endswith('.gz'):
+            seen_gzip=True
+            return iter(list(original_glob(folder,pattern)))
+        raw=list(original_glob(folder,pattern))
+        path.with_name(path.name+'.gz').write_bytes(gzip.compress(path.read_bytes()))
+        path.unlink()
+        # If gzip was scanned first, the subsequent raw scan sees removal.
+        return iter([] if seen_gzip else raw)
+    monkeypatch.setattr(Path,'glob',racing_glob)
+    assert files(path.parent)==[path]

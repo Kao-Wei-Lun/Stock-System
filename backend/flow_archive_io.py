@@ -40,7 +40,8 @@ def read_json(path):
 def files(folder, pattern='*.json'):
     """Return logical names once, including a publication/removal race."""
     folder = Path(folder)
-    # Gzip first: publication precedes raw removal, so a concurrent migration
-    # cannot make an existing record disappear between these directory scans.
+    # Raw first, then gzip: publication precedes raw removal. If raw has
+    # disappeared by the first scan, gzip must already exist for the second.
+    raw = set(folder.glob(pattern))
     packed = {p.with_suffix('') for p in folder.glob(pattern + '.gz')}
-    return sorted(packed | set(folder.glob(pattern)))
+    return sorted(raw | packed)
