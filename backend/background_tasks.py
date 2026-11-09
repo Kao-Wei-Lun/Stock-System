@@ -46,6 +46,7 @@ class BackgroundTaskService:
     latest_data_sync_interval: str
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger(__name__))
     _tracked_sync_lock: asyncio.Lock = field(init=False, repr=False)
+    _macro_checked_at: float = field(default=-3600, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._tracked_sync_lock = asyncio.Lock()
@@ -188,6 +189,8 @@ class BackgroundTaskService:
         import time
         # Dispatch frequently; each source owns its TTL/backoff. The legacy macro
         # snapshot keeps its hourly cadence instead of multiplying provider load.
+        market_news_service.request_refresh()
+        refresh_task = market_news_service._task
         macro_items = []
         if time.monotonic() - getattr(self, '_macro_checked_at', -3600) >= 3600:
             self._macro_checked_at = time.monotonic()
@@ -195,8 +198,7 @@ class BackgroundTaskService:
                 macro_items = await self.macro_snapshot_provider.sync_macro_snapshots()
             except Exception as exc:
                 self.logger.warning('Macro snapshot failed: %s', type(exc).__name__)
-        market_news_service.request_refresh()
-        summary = await market_news_service._task
+        summary = await refresh_task
         return {
             "reason": reason,
             "macro_count": len(macro_items),

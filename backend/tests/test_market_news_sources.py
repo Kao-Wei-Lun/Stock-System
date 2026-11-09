@@ -62,7 +62,12 @@ async def test_background_market_collection_never_reads_watchlist(monkeypatch):
     from background_tasks import BackgroundTaskService
     from market_news_service import market_news_service
     market_news_service.register('bulk',AsyncMock(return_value=[]),label='bulk',markets=['TW'])
-    fake=SimpleNamespace(macro_snapshot_provider=SimpleNamespace(sync_macro_snapshots=AsyncMock(return_value=[])),logger=Mock())
+    # Exercise the real slotted service: a SimpleNamespace misses undeclared
+    # runtime state attributes and cannot validate the scheduler integration.
+    fake=BackgroundTaskService(db=Mock(),fetcher=Mock(),quote_provider=Mock(),
+        macro_snapshot_provider=SimpleNamespace(sync_macro_snapshots=AsyncMock(return_value=[])),
+        market_event_provider=Mock(),news_provider=Mock(),startup_download_tickers=[],
+        startup_download_delay_seconds=0,latest_data_sync_period='1d',latest_data_sync_interval='1d',logger=Mock())
     result=await BackgroundTaskService.sync_market_intelligence_snapshot(fake)
     assert result['scope']=='market_wide' and result['counts']['checked_sources']==1
     second=await BackgroundTaskService.sync_market_intelligence_snapshot(fake)
