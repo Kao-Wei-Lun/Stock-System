@@ -67,7 +67,7 @@ class MarketNewsService:
                 state.update(status='failed', failures=failures, error=f'HTTP {code}' if code else type(exc).__name__,
                              retry_at=utc(now + timedelta(seconds=delay)))
             await asyncio.to_thread(self.store.set_source, source, state)
-        return {**await self.status(), 'run_counts': totals}
+        return {**await self.status(refresh_complete=True), 'run_counts': totals}
 
     def request_refresh(self, *, force=False):
         if self._task is not None and not self._task.done():
@@ -77,7 +77,7 @@ class MarketNewsService:
         self._task.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
         return 'queued'
 
-    async def status(self):
+    async def status(self, *, refresh_complete=False):
         states = await asyncio.to_thread(self.store.source_states)
         now = datetime.now(timezone.utc)
         sources = []
@@ -92,7 +92,7 @@ class MarketNewsService:
             if value['status'] == 'refreshing' and (self._task is None or self._task.done()):
                 value.update(status='failed', error='interrupted_refresh')
             sources.append(value)
-        running = self._task is not None and not self._task.done()
+        running = not refresh_complete and self._task is not None and not self._task.done()
         healthy = sum(s['status'] in ('available', 'no_results') for s in sources)
         return {'status': 'refreshing' if running else 'not_synced' if not sources or not states else
                 'available' if healthy == len(sources) else 'partial' if healthy else 'failed',

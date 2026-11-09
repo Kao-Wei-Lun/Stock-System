@@ -57,6 +57,8 @@ async def test_refresh_is_nonblocking_coalesced_and_read_only_get_never_collects
     await entered.wait()
     assert service.request_refresh(force=True) == 'already_running'
     release.set(); await service._task
+    assert service._task.result()['status'] == 'available'
+    assert service._task.result()['refreshing'] is False
     assert (await service.status())['sources'][0]['status'] == 'no_results'
     service.request_refresh(force=True); await service._task
     assert len(calls) == 1
