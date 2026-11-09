@@ -113,3 +113,24 @@ def test_local_reassessment_is_dry_by_default_and_idempotent(tmp_path):
     assert store.records()[0]['assessment']['status']=='insufficient_evidence'
     assert run(store,folder,apply=True)['writes']['official']['updated']==1
     assert run(store,folder,apply=True)['writes']['official']['unchanged']==1
+
+
+@pytest.mark.anyio
+async def test_normal_company_collector_supplies_numeric_evidence_for_new_records(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from market_news_service import MarketNewsService
+    from market_news_sources import register_market_sources
+    evidence=SimpleNamespace(refresh=AsyncMock(),read=Mock(return_value={
+        'status':'available','sources':[{'source':'twse_revenue','status':'available'}],
+        'items':[{'source':'twse_revenue','ticker':'2330.TW','kind':'revenue','data_period':'11509',
+                  'title':'月營收資料','source_url':'https://example.com/official','published_at':None,
+                  'publication_note':'發布時間未提供','available_at':'2026-01-01T00:00:00+00:00','evidence_id':'hash',
+                  'raw':{'公司名稱':'台積電','營業收入-當月營收':'130','營業收入-上月營收':'100','營業收入-去年當月營收':'100'}}]}))
+    service=MarketNewsService(tmp_path/'new.sqlite')
+    register_market_sources(service,evidence,Mock())
+    items=await service.collectors['twse_revenue']['collect']()
+    service.store.ingest('twse_revenue',items)
+    result=service.store.records()[0]
+    assert result['importance']=='high' and result['assessment']['metrics']['yoy_pct']==30
+    assert result['published_at'] is None
