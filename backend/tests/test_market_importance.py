@@ -76,3 +76,27 @@ def test_old_archive_without_assessment_is_not_retroactively_rated(tmp_path):
         conn.execute('INSERT INTO revisions VALUES (?,?,?,?,?,?)',('old','old','2026-11-08T00:00:00+00:00','news','old',json.dumps(row())))
     result=store.query(cutoff='2026-11-09T01:00:00+00:00',assessment_status='not_assessed')
     assert result['total']==1 and 'assessment' not in result['items'][0]
+
+
+def test_maintenance_does_not_overwrite_a_newer_collector_revision(tmp_path):
+    store=MarketIntelligenceStore(tmp_path/'archive.sqlite')
+    store.ingest('feed',[row()],now='2026-11-09T00:00:00+00:00')
+    old=store.records(cutoff='2026-11-09T01:00:00+00:00')[0]
+    store.ingest('feed',[{**row(),'title':'newer'}],now='2026-11-09T02:00:00+00:00')
+    result=store.ingest('feed',[old],now='2026-11-09T03:00:00+00:00',expected_revisions={old['item_id']:old['revision']})
+    assert result['conflicts']==1 and result['updated']==0
+    assert store.records(cutoff='2026-11-09T04:00:00+00:00')[0]['title']=='newer'
+
+
+def test_local_reassessment_is_dry_by_default_and_idempotent(tmp_path):
+    from scripts.assess_market_intelligence import run
+    store=MarketIntelligenceStore(tmp_path/'archive.sqlite')
+    item={**revenue(),'evidence_id':'matching'};item.pop('revenue_evidence')
+    store.ingest('official',[item])
+    folder=tmp_path/'evidence';folder.mkdir()
+    record={'checked_at':'2026-01-01T00:00:00+00:00','items':[{'evidence_id':'matching','ticker':'2330.TW','data_period':'11509','available_at':'2026-01-01T00:00:00+00:00','raw':{'營業收入-當月營收':'130','營業收入-上月營收':'100','營業收入-去年當月營收':'100'}}]}
+    (folder/'snapshot_1.json').write_text(json.dumps(record),encoding='utf-8')
+    assert run(store,folder)['writes']=={}
+    assert store.records()[0]['assessment']['status']=='insufficient_evidence'
+    assert run(store,folder,apply=True)['writes']['official']['updated']==1
+    assert run(store,folder,apply=True)['writes']['official']['unchanged']==1

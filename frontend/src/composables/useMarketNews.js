@@ -10,7 +10,7 @@ export async function marketRequest(path, options = {}) {
 
 export function createMarketNews(request = marketRequest) {
   const kinds = ['news', 'announcement', 'release', 'event'];
-  const panels = reactive(Object.fromEntries(kinds.map(k => [k, { items: [], total: 0, next_cursor: null, loading: false, error: '', loaded: false }])));
+  const panels = reactive(Object.fromEntries(kinds.map(k => [k, { items: [], total: 0, assessment_counts: {}, next_cursor: null, loading: false, error: '', loaded: false }])));
   const health = ref(null);
   const refreshError = ref('');
   let generation = 0;
@@ -28,12 +28,12 @@ export function createMarketNews(request = marketRequest) {
     // Independent commits let one panel fail without hiding other responses.
     await Promise.all(kinds.map(async kind => {
       const panel = panels[kind];
-      if (changed) Object.assign(panel, { items: [], total: 0, next_cursor: null, loaded: false });
+      if (changed) Object.assign(panel, { items: [], total: 0, assessment_counts: {}, next_cursor: null, loaded: false });
       panel.loading = true; panel.error = '';
       try {
         const data = await request(`overview?${params(kind, filters)}`);
         if (ticket !== generation) return;
-        Object.assign(panel, { items: data.items || [], total: data.total || 0, next_cursor: data.next_cursor, loaded: true });
+        Object.assign(panel, { items: data.items || [], total: data.total || 0, assessment_counts: data.assessment_counts || {}, next_cursor: data.next_cursor, loaded: true });
         health.value = data;
       } catch (error) {
         if (ticket === generation) panel.error = error.message || '暫時無法讀取';

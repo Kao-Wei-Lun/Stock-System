@@ -64,10 +64,15 @@ class MarketIntelligenceStore:
             conn.execute('INSERT INTO source_status VALUES (?,?) ON CONFLICT(source) DO UPDATE SET payload=excluded.payload',
                          (source, encoded(value)))
 
-    def ingest(self, source, items, *, now=None):
+    def ingest(self, source, items, *, now=None, expected_revisions=None):
         available = utc(now)
         counts = {'fetched': len(items), 'new': 0, 'updated': 0, 'unchanged': 0}
+        if expected_revisions is not None:
+            counts['conflicts'] = 0
         with self.connect() as conn:
+            # Maintenance uses optimistic version checks inside the same writer
+            # transaction, so a live collector's newer data cannot be overwritten.
+            conn.execute('BEGIN IMMEDIATE')
             for incoming in items:
                 item = dict(incoming)
                 if not item.get('title') or item.get('kind') not in ('news', 'announcement', 'release', 'event'):
@@ -88,7 +93,10 @@ class MarketIntelligenceStore:
                     item.pop(key, None)
                 item = with_assessment(item)
                 payload = encoded(item)
-                exists = conn.execute('SELECT payload FROM revisions WHERE item_id=? ORDER BY available_at DESC,rowid DESC LIMIT 1', (item_id,)).fetchone()
+                exists = conn.execute('SELECT payload,revision FROM revisions WHERE item_id=? ORDER BY available_at DESC,rowid DESC LIMIT 1', (item_id,)).fetchone()
+                if expected_revisions is not None and (not exists or exists['revision'] != expected_revisions.get(item_id)):
+                    counts['conflicts'] += 1
+                    continue
                 if exists and exists['payload'] == payload:
                     counts['unchanged'] += 1
                     continue
