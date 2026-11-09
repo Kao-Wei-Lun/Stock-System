@@ -45,7 +45,20 @@ def test_denial_and_speculation_cannot_confirm_a_high_impact_event(title):
 def test_title_only_has_topic_not_verified_impact():
     r=assess({**row(),'title':'公司暫停交易','source_class':'official'})
     assert r['level']=='medium' and r['status']=='preliminary' and r['missing']
-    assert assess({**row(),'title':'太空博覽會登場'})['status']=='insufficient_evidence'
+    assert assess({**row(),'title':'未提供事件內容'})['status']=='insufficient_evidence'
+
+
+@pytest.mark.parametrize('title,category,level',[
+    ('ETF將進行分割作業','corporate_action','medium'),
+    ('公司上市股票得為融資融券交易','exchange_rules','medium'),
+    ('上週外資賣超統計','market_data','medium'),
+    ('太空產業博覽會台南登場','industry_context','low'),
+    ('國銀金檢缺失','regulatory','medium'),
+    ('公司取消擴廠','operations','medium'),
+])
+def test_source_topics_are_classified_without_claiming_verified_impact(title,category,level):
+    r=assess({**row(),'title':title})
+    assert (r['category'],r['level'],r['status'])==(category,level,'preliminary')
 
 
 def test_structured_event_requires_source_date_and_entity():

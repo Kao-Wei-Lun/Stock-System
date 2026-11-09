@@ -109,10 +109,15 @@ def assess(item):
     rules = [
         ('material_risk', r'停止交易|暫停交易|終止上市|終止上櫃|違約|破產|重大資安|重大災害|重編財報|trading halt|bankruptcy|default on', '交易資格、履約或營運重大風險事項', 'high'),
         ('monetary_policy', r'FOMC|聯準會|Fed\b|利率決策|升息|降息|貨幣政策|monetary policy|federal funds', '利率及貨幣政策事項', 'high'),
-        ('corporate_action', r'併購|收購|合併|庫藏股|增資|減資|acquisition|merger|buyback', '公司資本或控制權變動事項', 'medium'),
-        ('financial_results', r'營收|財報|獲利|每股|EPS|earnings|revenue|profit', '公司營運或財務結果事項', 'medium'),
-        ('market_data', r'指數|成交|股市|股價|美股|台股|通膨|就業|CPI|employment|inflation', '市場走勢或經濟數據事項', 'medium'),
+        ('corporate_action', r'併購|收購|合併|庫藏股|增資|減資|分割|反分割|acquisition|merger|buyback', '公司資本、控制權或商品單位變動事項', 'medium'),
+        ('exchange_rules', r'上市案|承銷|競價拍賣|融資融券|處置有價證券|注意交易資訊|變更交易|交易制度', '上市、交易資格或市場制度事項', 'medium'),
+        ('regulatory', r'金檢|審查不實|監管|裁罰|海外曝險|行政處分|enforcement action', '金融監理或曝險事項，實際影響仍需核對', 'medium'),
+        ('operations', r'擴廠|停工|停產|離職|接任|供應中斷|汽柴油|油價|退稅|tariff', '營運、人事、供給或成本變動事項', 'medium'),
+        ('financial_results', r'營收|財報|財務報告|獲利|每股|EPS|earnings|revenue|profit', '公司營運或財務結果事項', 'medium'),
+        ('market_data', r'指數|成交|股市|股價|美股|台股|臺股|通膨|就業|買超|賣超|CPI|employment|inflation', '市場走勢、法人交易或經濟數據事項', 'medium'),
         ('meeting', r'法說|法人說明|業績發表|investor meeting', '法說活動公告，需核對公司與個別日程', 'low'),
+        ('industry_context', r'論壇|博覽會|講座|座談|簽署合作備忘錄|來訪|交流|圓滿落幕|盛大開幕|計畫.*登場', '產業活動或交流背景，尚無直接財務影響證據', 'low'),
+        ('general_information', r'學童|防詐騙|請勿輕易匯款|今彩539|樂透|開獎', '一般資訊，未辨識到直接證券市場影響', 'low'),
     ]
     for category, pattern, reason, priority in rules:
         if re.search(pattern, title, re.I):
