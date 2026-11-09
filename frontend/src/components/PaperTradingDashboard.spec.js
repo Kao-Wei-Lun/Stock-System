@@ -26,6 +26,18 @@ afterEach(() => {
 });
 
 describe("PaperTradingDashboard resilient loading", () => {
+  it('labels reset performance and lets the user stop pending recovery', async () => {
+    vi.stubGlobal('fetch',vi.fn(url => String(url).endsWith('/bots')
+      ? jsonResponse({items:[{id:4,name:'TMF',status:'stopped',mode:'realtime',recovery_policy:'restart_experiment',
+        recovery:{generation:1,phase:'ready',notice:'資金、交易與績效重新起算'},strategy_config:{}}]})
+      : jsonResponse({items:[]})));
+    const wrapper=mountDashboard();await flushPromises();
+    await wrapper.findAll('button').find(button=>button.text()==='Bot 管理').trigger('click');
+    expect(wrapper.text()).toContain('缺口恢復第 1 輪');
+    expect(wrapper.text()).toContain('資金、交易與績效重新起算');
+    expect(wrapper.findAll('button').some(button=>button.text()==='停止')).toBe(true);
+    wrapper.unmount();
+  });
   it("loads persisted sections without automatically calling the margin provider", async () => {
     const requests = [];
     vi.stubGlobal("fetch", vi.fn((url) => {

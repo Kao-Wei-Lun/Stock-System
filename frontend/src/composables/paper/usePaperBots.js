@@ -146,7 +146,8 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
   }
 
   async function pollRunningBots() {
-    const ids = runningBotIds.value;
+    const ids = bots.value.filter(bot => bot.status === 'running' ||
+      (bot.recovery_policy === 'restart_experiment' && (bot.status === 'error' || ['pending', 'ready'].includes(bot.recovery?.phase)))).map(bot => bot.id);
     if (!ids.length) {
       stopPolling();
       return;
@@ -156,8 +157,10 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
         const state = await apiFetch(`/bots/${id}/state`);
         const bot = bots.value.find((item) => item.id === id);
         if (bot) {
-          bot.bar_count = state.bar_count;
-          bot.status = state.status;
+          bot.bar_count = state.bar_count ?? bot.bar_count;
+          bot.status = state.status === 'not_running' ? 'stopped' : state.status;
+          bot.recovery = state.recovery || bot.recovery;
+          bot.recovery_policy = state.recovery_policy || bot.recovery_policy;
           bot.error_message = state.status === "error"
             ? (state.checkpoint?.error || state.error_message || "模擬執行失敗，請查看狀態")
             : null;

@@ -305,6 +305,12 @@
                 <td>
                   <span class="pt-status-badge" :class="bot.status">{{ botStatusLabel(bot.status) }}</span>
                   <p v-if="bot.status === 'error' && bot.error_message" class="pt-inline-state error" role="status">{{ bot.error_message }}</p>
+                  <p v-if="bot.recovery?.generation || bot.recovery?.last_error" class="pt-inline-state" role="status">
+                    <template v-if="bot.recovery.generation">缺口恢復第 {{ bot.recovery.generation }} 輪 · {{ bot.recovery.phase === 'started' ? '模擬績效重新起算' : bot.recovery.phase === 'cancelled' ? '已停止自動恢復' : '等待預熱／恢復' }}</template>
+                    <template v-else>恢復紀錄需檢查</template>
+                    <br>{{ bot.recovery.notice }}
+                    <span v-if="bot.recovery.last_error"><br>{{ bot.recovery.last_error }}</span>
+                  </p>
                 </td>
                 <td>{{ bot.bar_count }}</td>
                 <td>
@@ -315,7 +321,7 @@
                       @click="startBot(bot.id)"
                     >啟動</button>
                     <button
-                      v-if="bot.status === 'running'"
+                      v-if="bot.status === 'running' || (bot.recovery_policy === 'restart_experiment' && (bot.status === 'error' || ['pending','ready'].includes(bot.recovery?.phase)))"
                       class="pt-btn pt-btn-sm pt-btn-danger"
                       @click="stopBot(bot.id)"
                     >停止</button>
@@ -1213,8 +1219,8 @@ onMounted(async () => {
   if (runningBotIds.value.length) {
     // Also fetch initial state for the first running bot
     await refreshBotState(runningBotIds.value[0]);
-    startPolling();
   }
+  startPolling(); // Also observe pending recovery when every bot was stopped by a gap.
 });
 
 onUnmounted(() => {

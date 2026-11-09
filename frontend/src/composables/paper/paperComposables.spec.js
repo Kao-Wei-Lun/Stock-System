@@ -20,6 +20,21 @@ afterEach(() => {
 });
 
 describe("paper trading composable contracts", () => {
+  it('keeps polling an interrupted bot until its new experiment starts', async () => {
+    vi.useFakeTimers();
+    const {loading, errors}=state(); let recovered=false;
+    const apiFetch=vi.fn(async path => path === '/bots'
+      ? {items:[{id:4,status:'error',recovery_policy:'restart_experiment'}]}
+      : recovered ? {status:'running',bar_count:1,recovery_policy:'restart_experiment',recovery:{generation:1,phase:'started'}}
+      : {status:'not_running',recovery_policy:'restart_experiment',recovery:{generation:1,phase:'ready'}});
+    const bots=usePaperBots({apiFetch,notify:vi.fn(),sectionLoading:loading,sectionErrors:errors});
+    try {
+      await bots.loadBots();bots.startPolling();await vi.advanceTimersByTimeAsync(3100);
+      expect(bots.bots.value[0].recovery.phase).toBe('ready');
+      recovered=true;await vi.advanceTimersByTimeAsync(3100);
+      expect(bots.bots.value[0]).toMatchObject({status:'running',bar_count:1,recovery:{generation:1,phase:'started'}});
+    } finally { bots.stopPolling();vi.useRealTimers(); }
+  });
   it("shows the checkpoint reason when a running bot enters error", async () => {
     vi.useFakeTimers();
     const { loading, errors } = state();
