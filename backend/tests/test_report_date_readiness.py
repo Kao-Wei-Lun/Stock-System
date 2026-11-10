@@ -76,7 +76,7 @@ def test_cli_timeout_records_reason_without_generating_or_sending(monkeypatch):
     monkeypatch.setattr(report_email, '_write_text', lambda path, text: written.append((path, text)))
     monkeypatch.setattr(report_email, 'build_report', lambda **kwargs: pytest.fail('Generated incomplete report'))
     assert report_email.main() == 2
-    assert len(written) == 1 and 'report_readiness_' in written[0][0].name
+    assert len(written) == 2 and all('report_readiness_' in p.name for p, _ in written)
 
 
 @pytest.mark.anyio

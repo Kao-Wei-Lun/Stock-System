@@ -204,13 +204,16 @@ def _fetch_analysis_coverage_direct(interval: str, errors: list[str], target_dat
         sys.path.insert(0, str(backend_dir))
 
     async def _load() -> object:
-        from database import db  # Imported lazily so regular report rendering stays light.
+        from database import Database  # Do not share a pool across asyncio.run calls.
 
-        await db.connect()
+        db = Database()
         try:
-            return await db.get_tw_analysis_kline_coverage(interval, target_date=target_date)
+            # A stalled fallback must not bypass the report wait deadline forever.
+            async with asyncio.timeout(45):
+                await db.connect()
+                return await db.get_tw_analysis_kline_coverage(interval, target_date=target_date)
         finally:
-            await db.close()
+            await asyncio.wait_for(db.close(), timeout=5)
 
     try:
         return asyncio.run(_load())
@@ -311,17 +314,21 @@ def wait_for_data_ready(
     timeout_minutes: float,
     check_interval_seconds: float,
     min_stock_kline_ready_pct: float,
+    progress_path: Path | None = None,
 ) -> DataReadiness:
     deadline = time.monotonic() + max(0.0, timeout_minutes) * 60.0
     interval = max(1.0, check_interval_seconds)
 
     while True:
+        print(f"Checking report data for {report_date}...", flush=True)
         readiness = check_data_readiness(
             base_url=base_url,
             report_date=report_date,
             min_stock_kline_ready_pct=min_stock_kline_ready_pct,
         )
-        print(f"Data readiness check: {readiness.summary()}")
+        if progress_path is not None:
+            _write_text(progress_path, json.dumps(asdict(readiness), ensure_ascii=False, indent=2))
+        print(f"Data readiness check: {readiness.summary()}", flush=True)
         if readiness.ready:
             print("Data readiness satisfied; generating report.")
             return readiness
@@ -337,7 +344,7 @@ def wait_for_data_ready(
             return replace(readiness, timed_out=True)
 
         sleep_seconds = min(interval, max(1.0, remaining))
-        print(f"Waiting {sleep_seconds:.0f}s before next readiness check.")
+        print(f"Waiting {sleep_seconds:.0f}s before next readiness check.", flush=True)
         time.sleep(sleep_seconds)
 
 
@@ -492,6 +499,8 @@ def main() -> int:
     parser.add_argument("--to", default=os.environ.get("DAILY_REPORT_EMAIL_TO", "").strip())
     parser.add_argument("--subject", default="")
     parser.add_argument("--dry-run", action="store_true", help="Write .eml if requested but do not send")
+    parser.add_argument('--check-data-only', action='store_true',
+                        help='Check readiness once and exit; never generate a report or send mail')
     parser.add_argument(
         "--send-mode",
         choices=("auto", "backend", "direct"),
@@ -547,19 +556,28 @@ def main() -> int:
     if not eml_path.is_absolute():
         eml_path = PROJECT_ROOT / eml_path
 
-    if args.wait_for_data_ready:
+    if args.wait_for_data_ready or args.check_data_only:
+        readiness_path = PROJECT_ROOT / 'log' / f'report_readiness_{report_date}.json'
+        # Replace stale success before starting potentially slow network calls.
+        # The automation must also require this command's successful exit.
+        _write_text(readiness_path, json.dumps({'ready': False, 'status': 'checking',
+                    'expected_date': report_date, 'checked_at': _now_tw().isoformat()}, ensure_ascii=False))
         readiness = wait_for_data_ready(
             base_url=args.base,
             report_date=report_date,
-            timeout_minutes=args.data_ready_timeout_minutes,
+            timeout_minutes=0 if args.check_data_only else args.data_ready_timeout_minutes,
             check_interval_seconds=args.data_ready_check_interval_seconds,
             min_stock_kline_ready_pct=args.min_stock_kline_ready_pct,
+            progress_path=readiness_path,
         )
         _write_text(PROJECT_ROOT / 'log' / f'report_readiness_{report_date}.json',
                     json.dumps(asdict(readiness), ensure_ascii=False, indent=2))
         if not readiness.ready:
             print('資料尚未就緒，已記錄缺漏原因；停止產製與寄送正式報告。')
             return 2
+
+    if args.check_data_only:
+        return 0
 
     if args.context_only:
         os.environ["DAILY_REPORT_AI_ANALYSIS_ENABLED"] = "false"
