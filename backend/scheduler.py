@@ -649,8 +649,17 @@ async def taiwan_full_history_sync_loop(
             )
         allow_active_startup_window = False
 
-        from tw_trading_calendar import calendar
-        target_date = calendar.previous_or_same(start_at.date().isoformat())
+        from tw_trading_calendar import calendar, CalendarUnavailable
+        # Calendar notices may be temporarily unavailable during startup/network
+        # recovery. Fail closed for data sync, but keep this persistent worker
+        # alive so a later verified calendar can resume the same window.
+        try:
+            target_date = calendar.previous_or_same(start_at.date().isoformat())
+        except CalendarUnavailable as exc:
+            log.warning("Taiwan daily K sync waiting for verified calendar: %s", exc)
+            allow_active_startup_window = True
+            await asyncio.sleep(max(60, min(retry_interval_seconds or 300, 300)))
+            continue
         attempt = 1
 
         while datetime.now(app_tz) < stop_at:
