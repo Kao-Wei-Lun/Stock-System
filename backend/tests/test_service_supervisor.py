@@ -607,6 +607,29 @@ def test_correlated_pid_still_cannot_stop_unconfirmed_process(tmp_path):
     assert not service.stop_marker.exists()
 
 
+@pytest.mark.parametrize('bindable,expected', [(True, None), (False, -1)])
+def test_windows_connect_timeout_requires_exclusive_bind_proof(monkeypatch, bindable, expected):
+    class Socket:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def settimeout(self, seconds): pass
+        def connect(self, address): raise TimeoutError('Windows socket timeout')
+    monkeypatch.setattr(supervisor_module.socket, 'socket', lambda *a: Socket())
+    monkeypatch.setattr(supervisor_module, '_port_bindable', lambda port: bindable)
+    assert supervisor_module._connected_server_pid(8001) == expected
+
+
+def test_exclusive_bind_detects_a_real_listener():
+    import socket
+    if not hasattr(socket, 'SO_EXCLUSIVEADDRUSE'): pytest.skip('Windows exclusive bind')
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        assert not supervisor_module._port_bindable(port)
+    assert supervisor_module._port_bindable(port)
+
+
 @pytest.mark.parametrize('owned,ready', [(False, True), (True, False), (True, True)])
 def test_fresh_launch_requires_managed_process_and_ready(tmp_path, owned, ready):
     runtime = tmp_path / '.runtime'

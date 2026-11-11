@@ -120,6 +120,21 @@ def request_supervised_restart(
     return payload
 
 
+def _port_bindable(port: int) -> bool:
+    """An exclusive bind proves availability when Windows connect times out.
+
+    Never enable address reuse: an existing listener (including a wildcard
+    listener) must make this check fail. Release the probe before launch.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(('127.0.0.1', int(port)))
+        return True
+    except OSError:
+        return False
+
+
 def _connected_server_pid(port: int) -> int | None:
     """Correlate our live TCP connection when Windows hides the listener PID.
 
@@ -135,7 +150,10 @@ def _connected_server_pid(port: int) -> int | None:
         except ConnectionRefusedError:
             return None
         except OSError:
-            return -1
+            # Some Windows installations report WSAEWOULDBLOCK/timeout even
+            # after a successful shutdown. Prove free by exclusive bind, not
+            # by assuming every unreachable socket has no owner.
+            return None if _port_bindable(port) else -1
         client_host, client_port = probe.getsockname()
         try:
             # A response proves the server accepted this socket. Keep-alive
