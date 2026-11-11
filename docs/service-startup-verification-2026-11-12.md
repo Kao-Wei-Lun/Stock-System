@@ -1,5 +1,17 @@
 # 啟動誤判修復與部署阻礙
 
+## 最終部署更新
+
+舊服務已於 11 月 12 日 07:10:32 依監管停止標記正常退出（exit code 0、planned=true）。當時顯示「Confirmed backend did not accept」是停止後的埠檢查誤判：本機已無監聽者，Windows connect_ex 卻回傳 10035／連線逾時，而非一般拒絕連線。
+
+新增 Windows 獨佔 bind 驗證：只有能以 SO_EXCLUSIVEADDRUSE 綁定同一本機埠，才將這種不明連線結果判為空埠；不使用 address reuse，不以逾時直接推定服務已停止。實際有監聽者的 socket 測試必須拒絕判空。
+
+45 項相關測試通過，提交 `99b9c7c`。原服務消失且埠驗證為 free 後，使用既有 service_supervisor 啟動新版，服務建立時間 2026-11-12 07:12:21。verify-ready 已確認 managed=true／ready=true；API 非 degraded，28／28 排程存活、0 失敗，歷史下載維持 factor=1。沒有新增第二套後端，沒有寄送報告。以下為修復過程的歷史記錄。
+
+正式工作驗收：07:16:22 已跨過 240 秒啟動等待，開始 11 月 11 日盤後時窗的日 K 缺口同步；07:16:48 顯示 14／2662 項同步進度。讀取實際入庫價格，11 月 11 日有效普通股由 16／1929（0.83%）增加至 24／1929（1.24%），證明工作有實際寫入，不只是存活。尚未完成整批補齊，不宣稱已達 99% 報告門檻；後續由原排程持續處理。12 個模擬 Bot 運行，無人工重設。
+
+本機證據：`log/service-recovery-2026-11-12/runtime.json`、`coverage-before.json`、`coverage-after.json`、`acceptance.json`；啟動／同步記錄 `log/service-recovery-2026-11-12.stderr.log`。監管程序於背景執行；若需要可見監控視窗，可在專案目錄執行 `start.bat monitor`，不會另開後端。
+
 11 月 12 日實際 API 驗收仍是 11 月 9 日 14:54 啟動的服務，tw-full-history-sync 保留 11 月 9 日 14:58 的失敗狀態，28 項工作僅 27 項運行。11 月 11 日 start.bat 顯示就緒不等於重啟成功。
 
 已修正：
