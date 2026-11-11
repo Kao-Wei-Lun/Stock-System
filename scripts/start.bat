@@ -80,6 +80,16 @@ call :wait_for_http "%APP_URL%" 15 || (
     pause
     exit /b 1
 )
+
+if "%PREFLIGHT_RESULT%"=="0" (
+    call :wait_for_managed_ready 30
+    if errorlevel 1 (
+        echo [ERROR] HTTP responds, but the new supervised backend could not be verified.
+        echo         An older service may still own port %BACKEND_PORT%. Startup was NOT confirmed.
+        echo         Use the original service account or an Administrator CMD to run start.bat status.
+        exit /b 1
+    )
+)
 echo [INFO] Backend and production frontend are ready.
 echo [INFO] Opening QuantVision: %APP_URL%
 call :open_browser "%APP_URL%" || (
@@ -142,3 +152,14 @@ if %ELAPSED% GEQ %~2 (endlocal & exit /b 1)
 timeout /t 1 /nobreak >nul
 set /a "ELAPSED+=1"
 goto wait_loop
+
+:wait_for_managed_ready
+setlocal
+set /a "MANAGED_ATTEMPTS=0"
+:managed_wait_loop
+"%VENV_PYTHON%" -X utf8 "%SUPERVISOR%" verify-ready --python "%VENV_PYTHON%" --working-directory "%PROJECT_ROOT%\backend" --runtime-dir "%RUNTIME_DIR%" --host "%APP_BIND_HOST%" --port %BACKEND_PORT% >nul 2>&1
+if not errorlevel 1 (endlocal & exit /b 0)
+if %MANAGED_ATTEMPTS% GEQ %~1 (endlocal & exit /b 1)
+timeout /t 1 /nobreak >nul
+set /a "MANAGED_ATTEMPTS+=1"
+goto managed_wait_loop

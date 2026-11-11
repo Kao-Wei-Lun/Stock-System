@@ -554,3 +554,39 @@ def test_probe_ready_endpoint_requires_ready_true(monkeypatch):
     )
 
     assert probe_ready_endpoint("127.0.0.1", 8001, 1) == (False, "not_ready")
+
+
+@pytest.mark.parametrize('returncode,stdout,reachable,expected', [
+    (1, '', False, -1),
+    (0, '', True, -1),
+    (0, '', False, None),
+    (0, 'TCP 127.0.0.1:8001 0.0.0.0:0 LISTENING 0', True, 0),
+    (0, 'TCP 127.0.0.1:8001 0.0.0.0:0 LISTENING 42', True, 42),
+])
+def test_port_probe_never_calls_hidden_listener_free(monkeypatch, returncode, stdout, reachable, expected):
+    monkeypatch.setattr(supervisor_module.sys, 'platform', 'win32')
+    monkeypatch.setattr(supervisor_module.subprocess, 'run',
+        lambda *a, **kw: SimpleNamespace(returncode=returncode, stdout=stdout))
+    class Socket:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def settimeout(self, seconds): pass
+        def connect_ex(self, address): return 0 if reachable else 10061
+    monkeypatch.setattr(supervisor_module.socket, 'socket', lambda *a: Socket())
+    assert supervisor_module.find_listening_pid(8001) == expected
+
+
+@pytest.mark.parametrize('owned,ready', [(False, True), (True, False), (True, True)])
+def test_fresh_launch_requires_managed_process_and_ready(tmp_path, owned, ready):
+    runtime = tmp_path / '.runtime'
+    runtime.mkdir()
+    if owned:
+        (runtime / 'backend-service.json').write_text(json.dumps({'process_pid': 42, 'port': 8001}))
+    service = LocalServiceSupervisor(settings(tmp_path), runtime_dir=runtime,
+        port_probe=lambda port: 42,
+        command_line_probe=lambda pid: f'{settings(tmp_path).python_path} -m uvicorn main:app --port 8001',
+        health_probe=lambda *a: (ready, 'ready' if ready else 'not_ready'))
+    if owned and ready:
+        assert service.verify_managed_ready()['ready']
+    else:
+        with pytest.raises(SupervisorError): service.verify_managed_ready()

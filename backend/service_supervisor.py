@@ -136,6 +136,8 @@ def find_listening_pid(port: int) -> int | None:
         check=False,
         timeout=10,
     )
+    if result.returncode != 0:
+        return -1  # Enumeration failure is unknown ownership, never a free port.
     port_pattern = re.compile(rf":{int(port)}$")
     for line in result.stdout.splitlines():
         columns = line.split()
@@ -147,6 +149,12 @@ def find_listening_pid(port: int) -> int | None:
             return int(columns[-1])
         except ValueError:
             continue
+    # Windows can omit/redact a listener even while it serves HTTP. A missing
+    # netstat row alone must not authorize starting a duplicate backend.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", int(port))) == 0:
+            return -1
     return None
 
 
@@ -296,6 +304,20 @@ class LocalServiceSupervisor:
             "port": self.settings.port,
             "process_pid": pid if pid and pid > 0 else None,
         }
+
+    def verify_managed_ready(self) -> dict[str, Any]:
+        """Only the confirmed managed listener may satisfy a fresh launch.
+
+        An older/unowned HTTP service is not proof that our child started.
+        This check never adopts or stops an unknown process.
+        """
+        current = self.preflight()
+        if current.get('status') != PREFLIGHT_EXPECTED or not current.get('managed'):
+            raise SupervisorError('No confirmed managed backend is listening; startup is not verified.')
+        ready, reason = self._health_probe(self.settings.host, self.settings.port, 3)
+        if not ready:
+            raise SupervisorError('Managed backend is not ready: ' + reason)
+        return {**current, 'ready': True}
 
     def _command(self) -> list[str]:
         return [
@@ -685,7 +707,7 @@ class LocalServiceSupervisor:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "run", "stop", "status"))
+    parser.add_argument("action", choices=("check", "run", "stop", "status", "verify-ready"))
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
     parser.add_argument("--working-directory", type=Path, default=PROJECT_ROOT / "backend")
     parser.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR)
@@ -738,6 +760,9 @@ def main(argv: list[str] | None = None) -> int:
             return supervisor.run()
         if args.action == "stop":
             print(json.dumps(supervisor.request_stop(), ensure_ascii=False))
+            return 0
+        if args.action == "verify-ready":
+            print(json.dumps(supervisor.verify_managed_ready(), ensure_ascii=False))
             return 0
         print(json.dumps(supervisor.status(), ensure_ascii=False, indent=2))
         return 0
