@@ -23,3 +23,19 @@ start.bat stop
 只有停止成功後才執行 `start.bat`。如果仍為 unconfirmed process，先提供 `log/service-ownership-diagnostic.json`；不要反覆啟動、刪監管紀錄或直接強制終止候選 PID。
 
 以上操作不補寄任何歷史報告。正式日 K 排程修正仍需成功重啟後驗收，不能宣稱已生效。
+
+## 管理員診斷後修正
+
+使用者 07:08 的管理員診斷顯示 elevated=true，PID 16988 的專案 Python 與 Uvicorn 命令均符合，但 LISTENING 列仍是 PID 0。因此不能只歸因為未使用管理員；Windows 監聽者列與已接受連線的擁有者資訊不同。
+
+已增加即時連線核對：工具建立本機 TCP 連線，收到唯讀 `/api/health` 回應後保持連線，找出 server local endpoint 與工具專屬 client endpoint 完全反向吻合、狀態為 ESTABLISHED 的唯一正整數 PID。拒絕其他現存連線、過期診斷、PID 0、多重候選與不可讀命令。這只是取得候選 PID，仍須通過既有專案 Python／Uvicorn 命令驗證才可停止。
+
+42 項相關測試通過，涵蓋錯誤 endpoint、反向客戶端列、TIME_WAIT、多重候選、未知命令不可停止。實機唯讀核對得到 PID 16988；目前代理權限仍讀不到其命令，因此仍回報 collision，沒有自行強制停止。
+
+修正後可在使用者原管理員 CMD 執行單行：
+
+```bat
+cd /d "C:\Users\Alan\Desktop\Stock-System" && call start.bat stop && call start.bat
+```
+
+`&&` 保證停止指令成功才繼續啟動。仍須驗收新的服務建立時間與日 K 同步工作，不能以指令已執行視為完成。

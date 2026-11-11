@@ -120,6 +120,48 @@ def request_supervised_restart(
     return payload
 
 
+def _connected_server_pid(port: int) -> int | None:
+    """Correlate our live TCP connection when Windows hides the listener PID.
+
+    Never use arbitrary existing connections or persisted diagnostics as proof.
+    Keep our connection open while matching its exact reversed endpoint tuple;
+    callers must still validate the process command before adopting/stopping it.
+    None means connection refused; -1 means ownership could not be proven.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(2)
+        try:
+            probe.connect(('127.0.0.1', int(port)))
+        except ConnectionRefusedError:
+            return None
+        except OSError:
+            return -1
+        client_host, client_port = probe.getsockname()
+        try:
+            # A response proves the server accepted this socket. Keep-alive
+            # retains the exact tuple during enumeration (no email/data writes).
+            probe.sendall(b'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n')
+            if not probe.recv(1):
+                return -1
+            result = subprocess.run(['netstat', '-ano', '-p', 'TCP'],
+                capture_output=True, text=True, encoding='utf-8', errors='replace',
+                check=False, timeout=5)
+            if result.returncode != 0:
+                return -1
+            owners = set()
+            for line in result.stdout.splitlines():
+                columns = line.split()
+                if (len(columns) == 5 and columns[0].upper() == 'TCP'
+                        and columns[1] == f'127.0.0.1:{int(port)}'
+                        and columns[2] == f'{client_host}:{client_port}'
+                        and columns[3].upper() == 'ESTABLISHED'):
+                    try: owners.add(int(columns[4]))
+                    except ValueError: return -1
+            return next(iter(owners)) if len(owners) == 1 and min(owners) > 0 else -1
+        except (OSError, subprocess.SubprocessError):
+            return -1
+
+
 def find_listening_pid(port: int) -> int | None:
     """Return the Windows listening PID without changing process state."""
 
@@ -146,16 +188,15 @@ def find_listening_pid(port: int) -> int | None:
         if columns[-2].upper() != "LISTENING" or not port_pattern.search(columns[1]):
             continue
         try:
-            return int(columns[-1])
+            pid = int(columns[-1])
+            if pid > 0:
+                return pid
+            return _connected_server_pid(port)
         except ValueError:
             continue
     # Windows can omit/redact a listener even while it serves HTTP. A missing
     # netstat row alone must not authorize starting a duplicate backend.
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.5)
-        if probe.connect_ex(("127.0.0.1", int(port))) == 0:
-            return -1
-    return None
+    return _connected_server_pid(port)
 
 
 def read_process_command_line(pid: int) -> str:

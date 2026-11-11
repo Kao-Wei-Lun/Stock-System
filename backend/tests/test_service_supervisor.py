@@ -560,20 +560,51 @@ def test_probe_ready_endpoint_requires_ready_true(monkeypatch):
     (1, '', False, -1),
     (0, '', True, -1),
     (0, '', False, None),
-    (0, 'TCP 127.0.0.1:8001 0.0.0.0:0 LISTENING 0', True, 0),
+    (0, 'TCP 127.0.0.1:8001 0.0.0.0:0 LISTENING 0', True, -1),
     (0, 'TCP 127.0.0.1:8001 0.0.0.0:0 LISTENING 42', True, 42),
 ])
 def test_port_probe_never_calls_hidden_listener_free(monkeypatch, returncode, stdout, reachable, expected):
     monkeypatch.setattr(supervisor_module.sys, 'platform', 'win32')
     monkeypatch.setattr(supervisor_module.subprocess, 'run',
         lambda *a, **kw: SimpleNamespace(returncode=returncode, stdout=stdout))
-    class Socket:
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-        def settimeout(self, seconds): pass
-        def connect_ex(self, address): return 0 if reachable else 10061
-    monkeypatch.setattr(supervisor_module.socket, 'socket', lambda *a: Socket())
+    monkeypatch.setattr(supervisor_module, '_connected_server_pid', lambda port: -1 if reachable else None)
     assert supervisor_module.find_listening_pid(8001) == expected
+
+
+@pytest.mark.parametrize('rows,expected', [
+    ('TCP 127.0.0.1:8001 127.0.0.1:54321 ESTABLISHED 42', 42),
+    ('TCP 127.0.0.1:8001 127.0.0.1:54322 ESTABLISHED 42', -1),
+    ('TCP 127.0.0.1:54321 127.0.0.1:8001 ESTABLISHED 42', -1),
+    ('TCP 127.0.0.1:8001 127.0.0.1:54321 TIME_WAIT 42', -1),
+    ('TCP 127.0.0.1:8001 127.0.0.1:54321 ESTABLISHED 0', -1),
+    ('TCP 127.0.0.1:8001 127.0.0.1:54321 ESTABLISHED 42\nTCP 127.0.0.1:8001 127.0.0.1:54321 ESTABLISHED 43', -1),
+])
+def test_hidden_listener_requires_our_exact_live_connection(monkeypatch, rows, expected):
+    class Socket:
+        opened = False
+        def __enter__(self): self.opened = True; return self
+        def __exit__(self, *a): self.opened = False
+        def settimeout(self, seconds): pass
+        def connect(self, address): assert address == ('127.0.0.1', 8001)
+        def getsockname(self): return ('127.0.0.1', 54321)
+        def sendall(self, data): assert b'GET /api/health ' in data
+        def recv(self, size): return b'H'
+    connection = Socket()
+    monkeypatch.setattr(supervisor_module.socket, 'socket', lambda *a: connection)
+    def run(*a, **kw):
+        assert connection.opened
+        return SimpleNamespace(returncode=0, stdout=rows)
+    monkeypatch.setattr(supervisor_module.subprocess, 'run', run)
+    assert supervisor_module._connected_server_pid(8001) == expected
+    assert not connection.opened
+
+
+def test_correlated_pid_still_cannot_stop_unconfirmed_process(tmp_path):
+    service = LocalServiceSupervisor(settings(tmp_path), runtime_dir=tmp_path/'.runtime',
+        port_probe=lambda port: 42, command_line_probe=lambda pid: '')
+    assert service.preflight()['status'] == PREFLIGHT_COLLISION
+    with pytest.raises(SupervisorError): service.request_stop()
+    assert not service.stop_marker.exists()
 
 
 @pytest.mark.parametrize('owned,ready', [(False, True), (True, False), (True, True)])
