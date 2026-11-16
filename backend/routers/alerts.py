@@ -41,13 +41,20 @@ async def get_capital_flow(report_date: date | None = None, cutoff: datetime | N
         raise HTTPException(400,'截止時間與報告日期不符')
     if mode=='review':
         if not report_date or not cutoff:raise HTTPException(422,'盤後研究需指定日期與時間')
+        if cutoff > datetime.now(cutoff.tzinfo):raise HTTPException(400,'截止時間不可在未來')
+        if basis=='research_reconstructed':
+            from flow_reconstruction_jobs import request
+            result=await request(capital_flow_service.folder,str(report_date),cutoff)
+            return await run_io('flow-read',JSONResponse,result,status_code=202 if result.get('status')=='preparing' else 200)
         from flow_review import FlowReview
         # Frames are already JSON-native. Encode off the event loop and avoid
         # FastAPI recursively re-encoding several MB of unchanged market data.
         def render():return JSONResponse(FlowReview(capital_flow_service.folder).snapshot(str(report_date),cutoff,basis))
         try:return await run_io('flow-read', render)
         except ValueError as exc:raise HTTPException(422,str(exc)) from exc
-    return await run_io('flow-read', capital_flow_service.snapshot,str(report_date) if report_date else None,cutoff)
+    def render_live():
+        return JSONResponse(capital_flow_service.snapshot(str(report_date) if report_date else None,cutoff))
+    return await run_io('flow-read', render_live)
 
 
 @router.get('/capital-flow/calendar')

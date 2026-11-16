@@ -65,7 +65,7 @@ class IOLane:
 
 lanes = {name: IOLane(name, workers) for name, workers in
          [('market-rest', 4), ('market-connect', 2), ('news-read', 2),
-          ('news-write', 1), ('flow-read', 2), ('flow-write', 1), ('flow-capture', 1)]}
+          ('news-write', 1), ('flow-read', 2), ('flow-write', 1), ('flow-capture', 1), ('flow-research', 1)]}
 
 
 async def run_io(lane, function, *args, **kwargs):

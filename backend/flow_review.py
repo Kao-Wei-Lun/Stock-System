@@ -45,6 +45,17 @@ class FlowReview:
             if value:points.append({**value,'file':path.name})
             elif basis=='research_reconstructed':
                 points.append({'file':path.name,'cutoff':f'{day}T{path.stem[:2]}:{path.stem[2:]}:59.999999+08:00','availability_status':'legacy_unknown'})
+        if basis=='research_reconstructed':
+            known={p['cutoff'] for p in points}
+            for path in archive_files(self.folder/'flow_snapshots'/day,'TSE_*.json'):
+                stamp=path.stem.split('_')[-1]
+                at=aware(f'{day}T{stamp[:2]}:{stamp[2:4]}:{stamp[4:6]}+08:00')
+                boundary=at.replace(second=0,microsecond=0)+(timedelta(minutes=1) if at.second else timedelta())
+                if boundary.isoformat() not in known:
+                    points.append({'file':f'{boundary:%H%M}.json','as_of':boundary.isoformat(),
+                        'cutoff':boundary.isoformat(),'availability_status':'reconstruction_candidate'})
+                    known.add(boundary.isoformat())
+            points.sort(key=lambda p:p['cutoff'])
         previous=None
         for p in points:
             p['gap_before_seconds']=max(0,(aware(p['cutoff'])-aware(previous)).total_seconds()-60) if previous else 0
