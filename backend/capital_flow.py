@@ -181,7 +181,8 @@ class CapitalFlowService:
                 prior_frames=[f for f in frames if instant(f['event_time'])<=cutoff]
                 previous.extend(window_delta(prior_frames,length)['items'])
             ready=aligned and all(p['status']=='available' for p in parts.values())
-            windows[str(length)]={'status':'available' if ready else 'partial' if items else 'warming_up',
+            windows[str(length)]={'status':'available' if ready else 'partial' if items else 'unavailable' if errors else 'warming_up',
+                'reason_code':'source_unavailable' if errors else 'interval_pending' if not items else None,
                 'items':sorted(items,key=lambda r:-r['amount']), 'sectors':sector_summary(items,previous) if aligned else [],
                 'market_windows':{m:{k:v for k,v in p.items() if k!='items'} for m,p in parts.items()},
                 'valid':len(items),'expected':sum(p.get('expected',0) for p in parts.values()),

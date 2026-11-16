@@ -56,6 +56,19 @@ describe("TaiwanHeatmap", () => {
   }
   const selectMode=(wrapper,label)=>wrapper.get('[aria-label="顯示模式"]').findAll('button').find(b=>b.text().includes(label)).trigger('click');
   const selectPeriod=(wrapper,label)=>wrapper.get('[aria-label="成交額區間"]').findAll('button').find(b=>b.text()===label).trigger('click');
+  it('shows source failure instead of warmup and retains an explicitly stale snapshot',async()=>{
+    mockMarket();const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    mockMarket({source_errors:['TSE','OTC'],windows:{'5':{status:'unavailable',items:[]}}});
+    await wrapper.get('[aria-label="更新熱力圖"]').trigger('click');await flushPromises();
+    expect(wrapper.text()).toContain('上市、上櫃行情來源暫時不可用');
+    expect(wrapper.get('.activity-ranking').text()).toContain('暫停');
+    await selectMode(wrapper,'成交規模');
+    expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(true);
+    wrapper.unmount();
+    const empty=mount(TaiwanHeatmap);await flushPromises();
+    expect(empty.get('.heatmap-empty').text()).toContain('上市、上櫃行情來源暫時不可用');
+    expect(empty.text()).not.toContain('同時段基準累積中');empty.unmount();
+  });
   it('defaults to relative activity and highlights an unusual smaller stock', async()=>{
     mockMarket();const wrapper=mount(TaiwanHeatmap);await flushPromises();
     const option=wrapper.findComponent({name:'VChart'}).props('option');
@@ -137,11 +150,13 @@ describe("TaiwanHeatmap", () => {
     globalThis.fetch.mockRejectedValue(new Error('offline'));
     await wrapper.get('.refresh-button').trigger('click');await flushPromises();
     expect(wrapper.get('.update-warning').text()).toContain('來源不可用');
+    expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(false);
+    await selectMode(wrapper,'成交規模');
     expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(true);
     await selectPeriod(wrapper,'15 分鐘');await flushPromises();
     expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(false);
     expect(wrapper.get('.heatmap-empty').text()).toContain('暫時無法更新行情');
-    expect(wrapper.get('.activity-ranking').text()).not.toContain('異常股');
+    expect(wrapper.text()).not.toContain('異常股');
     mockMarket();await selectMode(wrapper,'買賣力道');await flushPromises();
     expect(wrapper.get('[aria-label="成交額區間"] [aria-pressed="true"]').text()).toBe('5 分鐘');
     expect(wrapper.get('[aria-label="成交額區間"]').text()).not.toContain('15 分鐘');

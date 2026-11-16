@@ -123,7 +123,8 @@ async def scheduler_health():
     status = "running" if summary["running"] else "stopped"
     if summary["running"] and summary["active_count"] == 0:
         status = "idle"
-    return {"status": status, **summary, "time": datetime.now(timezone.utc).isoformat()}
+    from data_runtime_health import scheduler_data_health
+    return {"status": status, **summary, "data_health": scheduler_data_health(summary), "time": datetime.now(timezone.utc).isoformat()}
 
 
 @router.get('/api/system/operations')

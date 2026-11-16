@@ -2,6 +2,15 @@ import { describe,it,expect,vi } from 'vitest';
 import { createMarketNews } from './useMarketNews';
 const response=(name)=>({items:[{item_id:name,title:name}],total:1,next_cursor:null,sources:[],status:'available'});
 describe('market-wide independent panels',()=>{
+  it('coalesces same-filter polling while previous requests are pending',async()=>{
+    const pending=[];
+    const request=vi.fn(url=>new Promise(resolve=>pending.push(()=>resolve(response(url)))));
+    const service=createMarketNews(request);
+    const first=service.load({});const second=service.load({});
+    expect(request).toHaveBeenCalledTimes(4);
+    pending.forEach(resolve=>resolve());await Promise.all([first,second]);
+    expect(service.panels.news.items).toHaveLength(1);
+  });
   it('loads all-market by default, isolates failure and retains same-filter cache',async()=>{
     let fail=false;
     const request=vi.fn(async url=>{if(fail&&url.includes('kind=news'))throw new Error('HTTP 503');return response(url);});

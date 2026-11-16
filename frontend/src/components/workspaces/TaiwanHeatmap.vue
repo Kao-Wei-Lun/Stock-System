@@ -405,6 +405,9 @@ async function fetchHeatmapData() {
       if(!response.ok) throw Error('flow unavailable');
       const result=await response.json(),part=result.windows?.[requestWindow];
       if(!Array.isArray(part?.items)) throw Error('區間樣本尚未齊全');
+      const failedMarkets=(result.source_errors || []).map(m=>({TSE:'上市',OTC:'上櫃'})[m] || m);
+      if(failedMarkets.length && !part.items.length) throw Error(`${failedMarkets.join('、')}行情來源暫時不可用，尚未取得新的區間資料。`);
+      if(failedMarkets.length) error.value=`${failedMarkets.join('、')}行情來源暫時不可用；目前僅呈現可取得的市場資料。`;
       data=part.items.map(row=>({...row,trade_value:row.amount,change_pct:row.price_change_pct}));
       if(signal.aborted)return;
       sourceAsOf.value=result.as_of;sourceStale.value=review.mode==='review' ? !result.review_valid : !!result.stale;
@@ -414,11 +417,13 @@ async function fetchHeatmapData() {
       cutoff.value=formatSourceTime(result.as_of);
     } else {
     const [tseRes, otcRes] = await Promise.all([
-      secureFetch("/api/fubon/snapshot/TSE",{signal}),
-      secureFetch("/api/fubon/snapshot/OTC",{signal})
+      secureFetch("/api/fubon/snapshot/TSE",{signal}).catch(()=>({ok:false})),
+      secureFetch("/api/fubon/snapshot/OTC",{signal}).catch(()=>({ok:false}))
     ]);
-    if(!tseRes.ok || !otcRes.ok) throw Error('market source unavailable');
-    const snapshots=await Promise.all([tseRes.json(),otcRes.json()]);
+    const responses=[tseRes,otcRes];
+    if(responses.every(r=>!r.ok)) throw Error('上市、上櫃行情來源暫時不可用。');
+    if(responses.some(r=>!r.ok)) error.value='部分市場來源暫時不可用；目前僅呈現可取得的市場資料。';
+    const snapshots=await Promise.all(responses.filter(r=>r.ok).map(r=>r.json()));
     if(signal.aborted)return;
     data=snapshots.flatMap(snapshot=>snapshot.data || []);
     // Freshness comes from both exchanges' source clocks, never request time.
@@ -449,7 +454,10 @@ async function fetchHeatmapData() {
 
     if(!signal.aborted){marketData.value = data;loadedContext.value=context;}
   } catch (err) {
-    if(controller===requestController) error.value = "成交額資料尚未齊全或來源不可用；不能判斷資金動向。";
+    if(controller===requestController) {
+      sourceStale.value=true;
+      error.value=err.name==='AbortError' ? '行情讀取逾時，保留上次快照；請查看資料時間。' : /[\u4e00-\u9fff]/.test(err.message || '') ? err.message : '行情來源不可用，保留上次快照；請查看資料時間。';
+    }
   } finally {
     clearTimeout(timeout);
     if(controller===requestController) loading.value = false;

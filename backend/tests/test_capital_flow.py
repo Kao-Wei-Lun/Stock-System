@@ -74,6 +74,20 @@ def test_missing_snapshot_interval_and_future_time_fail_closed(tmp_path):
     assert result['windows']['5']['market_windows']['TSE']['status']=='gap'
     result=service.ingest(snapshots(end+timedelta(minutes=2)),end)
     assert result['source_errors']==['TSE','OTC']
+    assert result['windows']['5']['status']=='unavailable'
+    assert result['windows']['5']['reason_code']=='source_unavailable'
+
+
+def test_one_market_failure_preserves_healthy_market(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
+    service.ingest(snapshots(start),start)
+    end=start+timedelta(minutes=1)
+    values=snapshots(end,400);values['OTC']=None
+    result=service.ingest(values,end)
+    assert result['source_errors']==['OTC']
+    assert result['windows']['1']['status']=='partial'
+    assert [r['ticker'] for r in result['windows']['1']['items']]==['2330.TW']
+    assert result['windows']['1']['cross_market_aligned'] is False
 
 
 def test_daily_review_excludes_future_and_nonstock_sectors(tmp_path):

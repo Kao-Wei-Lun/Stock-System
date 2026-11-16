@@ -2,6 +2,7 @@
   <section class="evidence-status" aria-label="服務與研究進度" :aria-busy="busy">
     <header><div><span class="eyebrow">SYSTEM · DATA · RESEARCH</span><h2>從資料到觀察機會</h2><p>服務就緒、資料完整與策略有效，分別核對。</p></div><button :disabled="busy" @click="load">{{ busy ? '更新中…' : '更新狀態' }}</button></header>
     <p v-if="errors.length" role="alert">部分狀態無法取得：{{ errors.join('、') }}。請勿將未取得資料視為正常。</p>
+    <p v-if="jobs.data_health?.warnings?.length" role="alert">{{ jobs.data_health.warnings.join('；') }}</p>
     <div class="status-grid">
       <article><span>01 / 系統運作</span><h3 :class="{good:healthy}">{{ healthy ? '服務與排程就緒' : '尚待確認' }}</h3><p>排程 {{ jobs.active_count ?? '—' }} / {{ jobs.task_count ?? '—' }}；失敗 {{ jobs.failed_count ?? '—' }}</p><small>啟動 {{ stamp(ops.process_started_at) }}</small><small>載入版本 {{ ops.code_revision?.slice(0,10) || '未知' }}</small></article>
       <article><span>02 / 市場採樣</span><h3>以最後採樣為準</h3><p>{{ stamp(ops.last_market_sample_at) }}</p><small>盤中涵蓋率見下方。歷史採樣不代表目前即時；資料完整性獨立驗收。</small></article>
@@ -18,7 +19,7 @@ import {computed,onMounted,onUnmounted,ref} from 'vue';
 import {secureFetch} from '../utils/lanAccess';
 import {researchReason} from '../utils/researchReasons';
 const ops=ref({}),ready=ref({}),jobs=ref({}),pipeline=ref({}),busy=ref(false),errors=ref([]);
-const healthy=computed(()=>ready.value.ready && !ready.value.degraded && jobs.value.running && jobs.value.active_count===jobs.value.task_count && jobs.value.failed_count===0 && (jobs.value.business_failed_count ?? 0)===0);
+const healthy=computed(()=>ready.value.ready && !ready.value.degraded && jobs.value.running && jobs.value.active_count===jobs.value.task_count && jobs.value.failed_count===0 && (jobs.value.business_failed_count ?? 0)===0 && jobs.value.data_health?.status!=='partial');
 const stamp=v=>v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}) : '尚無紀錄';
 const ruleName=v=>({baseline_opening_retest:'原版開盤回測',heat_breakout_retest:'持續活躍突破',trend_pullback_recovery:'量縮回檔轉強',sector_broadening:'族群擴散'})[v] || '資料準備';
 const eventName=v=>({started:'服務啟動',exited:'服務退出',restart_scheduled:'安排重啟',restart_breaker_open:'重啟保護已啟用',previous_session_unclosed:'上次未正常留下結束紀錄，原因待查'})[v] || '服務事件';

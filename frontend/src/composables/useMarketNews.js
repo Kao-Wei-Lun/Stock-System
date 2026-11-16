@@ -16,12 +16,25 @@ export function createMarketNews(request = marketRequest) {
   let generation = 0;
   let currentKey = '';
   let lastFilters = {};
+  let activeLoad = null;
+  let controller = null;
   function params(kind, filters, cursor = 0) {
     const p = new URLSearchParams({ kind, limit: '18', upcoming_only: String(kind === 'event'), ...filters, cursor: String(cursor) });
     for (const [key, value] of [...p]) if (value === '' || value === 'undefined') p.delete(key);
     return p;
   }
-  async function load(filters = {}) {
+  function load(filters = {}) {
+    const key = JSON.stringify(filters);
+    if (activeLoad?.key === key) return activeLoad.promise;
+    controller?.abort();
+    controller = new AbortController();
+    const promise = loadPanels(filters, controller.signal);
+    const entry = {key, promise};
+    activeLoad = entry;
+    promise.finally(() => { if (activeLoad === entry) activeLoad = null; });
+    return promise;
+  }
+  async function loadPanels(filters = {}, signal) {
     const ticket = ++generation;
     const changed = JSON.stringify(filters) !== currentKey;
     currentKey = JSON.stringify(filters); lastFilters = { ...filters };
@@ -31,7 +44,7 @@ export function createMarketNews(request = marketRequest) {
       if (changed) Object.assign(panel, { items: [], total: 0, assessment_counts: {}, next_cursor: null, loaded: false });
       panel.loading = true; panel.error = '';
       try {
-        const data = await request(`overview?${params(kind, filters)}`);
+        const data = await request(`overview?${params(kind, filters)}`, {signal});
         if (ticket !== generation) return;
         Object.assign(panel, { items: data.items || [], total: data.total || 0, assessment_counts: data.assessment_counts || {}, next_cursor: data.next_cursor, loaded: true });
         health.value = data;
@@ -60,6 +73,6 @@ export function createMarketNews(request = marketRequest) {
     try { await request('refresh', { method: 'POST' }); await load(filters); }
     catch (error) { refreshError.value = error.message; }
   }
-  function dispose() { generation++; }
+  function dispose() { generation++; controller?.abort(); }
   return { panels, health, refreshError, load, more, refresh, dispose };
 }

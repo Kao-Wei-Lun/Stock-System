@@ -36,7 +36,15 @@ class MarketIntelligenceStore:
         self.path = Path(path)
 
     @contextmanager
-    def connect(self):
+    def connect(self, *, readonly=False):
+        if readonly:
+            conn = sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro', uri=True, timeout=2)
+            conn.row_factory = sqlite3.Row
+            try:
+                yield conn
+            finally:
+                conn.close()
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
@@ -56,7 +64,8 @@ class MarketIntelligenceStore:
             conn.close()
 
     def source_states(self):
-        with self.connect() as conn:
+        if not self.path.exists(): return {}
+        with self.connect(readonly=True) as conn:
             return {r['source']: json.loads(r['payload']) for r in conn.execute('SELECT * FROM source_status')}
 
     def set_source(self, source, value):
@@ -111,7 +120,8 @@ class MarketIntelligenceStore:
 
     def records(self, *, cutoff=None):
         cutoff = utc(cutoff)
-        with self.connect() as conn:
+        if not self.path.exists(): return []
+        with self.connect(readonly=True) as conn:
             rows = conn.execute('''SELECT * FROM (SELECT *, ROW_NUMBER() OVER
                 (PARTITION BY item_id ORDER BY available_at DESC, rowid DESC) n
                 FROM revisions WHERE available_at<=?) WHERE n=1''', (cutoff,)).fetchall()
