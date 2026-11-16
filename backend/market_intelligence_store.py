@@ -118,13 +118,18 @@ class MarketIntelligenceStore:
                     counts['unchanged'] += 1
         return counts
 
-    def records(self, *, cutoff=None):
+    def records(self, *, cutoff=None, kind=None):
         cutoff = utc(cutoff)
         if not self.path.exists(): return []
         with self.connect(readonly=True) as conn:
-            rows = conn.execute('''SELECT * FROM (SELECT *, ROW_NUMBER() OVER
+            # Rank only row identities, not large JSON payloads. Filter kind
+            # AFTER selecting the latest known revision: an older revision of
+            # another kind must never resurface, including point-in-time reads.
+            rows = conn.execute('''SELECT r.* FROM revisions r JOIN (
+                SELECT rowid AS rid, ROW_NUMBER() OVER
                 (PARTITION BY item_id ORDER BY available_at DESC, rowid DESC) n
-                FROM revisions WHERE available_at<=?) WHERE n=1''', (cutoff,)).fetchall()
+                FROM revisions WHERE available_at<=?) latest ON r.rowid=latest.rid
+                WHERE latest.n=1 AND (? IS NULL OR r.kind=?)''', (cutoff, kind, kind)).fetchall()
         result = []
         for row in rows:
             item = json.loads(row['payload'])
@@ -143,7 +148,7 @@ class MarketIntelligenceStore:
         now = datetime.fromisoformat(utc(cutoff)).astimezone(ZoneInfo('Asia/Taipei'))
         low, high = (now - timedelta(days=days)).date().isoformat(), (now + timedelta(days=future_days)).date().isoformat()
         records = []
-        for item in self.records(cutoff=now):
+        for item in self.records(cutoff=now, kind=kind):
             stamp = item.get('event_date') if item['kind'] == 'event' else datetime.fromisoformat(item.get('published_at') or item['available_at']).astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
             if not stamp or not low <= stamp <= (high if item['kind'] == 'event' else now.date().isoformat()):
                 continue

@@ -7,6 +7,26 @@ from isolated_io import IOLane
 
 
 @pytest.mark.anyio
+async def test_simultaneous_burst_uses_idle_workers_before_rejecting():
+    lane = IOLane('test-burst', 2, queue_limit=1)
+    gate = threading.Event()
+    tasks = [asyncio.create_task(lane.run(gate.wait, 2)) for _ in range(3)]
+    try:
+        for _ in range(100):
+            if lane.active == 2: break
+            await asyncio.sleep(.001)
+        assert lane.active == 2 and lane.waiting == 1
+        with pytest.raises(TimeoutError, match='queue is full'):
+            await lane.run(lambda: None)
+        gate.set()
+        assert await asyncio.gather(*tasks) == [True, True, True]
+    finally:
+        gate.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        lane.executor.shutdown()
+
+
+@pytest.mark.anyio
 async def test_network_stall_does_not_block_local_reads_and_context_survives():
     network = IOLane('test-network', 1)
     local = IOLane('test-local', 1)

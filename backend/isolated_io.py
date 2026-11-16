@@ -23,7 +23,9 @@ class IOLane:
     async def run(self, function, *args, **kwargs):
         loop = asyncio.get_running_loop()
         semaphore = self.slots.setdefault(loop, asyncio.Semaphore(self.workers))
-        if self.waiting >= self.queue_limit:
+        # A burst can reach admission before semaphore.acquire() gets a turn.
+        # Count worker slots as well, so idle capacity isn't rejected as queued.
+        if self.active + self.waiting >= self.workers + self.queue_limit:
             self.rejected += 1
             raise TimeoutError(self.name + ' queue is full')
         queued = monotonic()
