@@ -112,20 +112,17 @@ async def _load_realtime_warmup_bars(
     interval: str = "1m",
     lookback_bars: int = REALTIME_WARMUP_LOOKBACK_BARS,
     allow_alias_fallback: bool = True,
+    raise_on_error: bool = False,
 ) -> list[dict]:
     now = datetime.now(APP_TZ)
-    start_date = (now - timedelta(days=1)).date().isoformat()
-    end_bound = intraday_end_bound(now.date().isoformat())
+    # Read a bounded number of actual contract observations across closures.
+    # Calendar-day subtraction drops Friday bars on Monday; aliases remain
+    # forbidden during rollover/recovery. Completed-bar validation is below.
     candidate_symbols = list(dict.fromkeys([resolved_symbol, requested_symbol])) if allow_alias_fallback else [resolved_symbol]
 
     async def _read_rows() -> list[dict]:
         for symbol in candidate_symbols:
-            rows = await db.get_ohlcv_range(
-                symbol,
-                start_date=start_date,
-                end_date=end_bound,
-                interval=interval,
-            )
+            rows = await db.get_ohlcv(symbol, period="max", interval=interval, limit=lookback_bars)
             if rows:
                 return rows
         return []
@@ -133,16 +130,12 @@ async def _load_realtime_warmup_bars(
     rows = await _read_rows()
     if not rows:
         try:
-            await sync_futopt_intraday_ohlc(
-                fubon_futopt_provider,
-                db,
-                resolved_symbol,
-                period="1d",
-                interval=interval,
-            )
+            await asyncio.wait_for(sync_futopt_intraday_ohlc(
+                fubon_futopt_provider, db, resolved_symbol, period="1d", interval=interval), 15)
             rows = await _read_rows()
         except Exception as exc:
             log.warning("paper realtime warmup sync failed for %s: %s", resolved_symbol, exc)
+            if raise_on_error: raise
 
     rows = sorted(rows, key=lambda item: str(item.get("date") or item.get("timestamp") or ""))
     return rows[-lookback_bars:]
@@ -498,7 +491,7 @@ async def _start_paper_trading_bot_by_id(
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
         raise HTTPException(409, f'模擬帳戶續接失敗：{detail}；未重設帳戶。') from exc
     rollover_required = bot_instance._checkpoint_rollover_pending
-    warmup_options = {'allow_alias_fallback': False} if rollover_required or recovering else {}
+    warmup_options = {'allow_alias_fallback': False, 'raise_on_error':recovering} if rollover_required or recovering else {}
     try:
         tx_warmup_bars = await _load_realtime_warmup_bars(
             requested_symbol=requested_direction_symbol,
@@ -522,11 +515,12 @@ async def _start_paper_trading_bot_by_id(
                 return [values[t] for t in sorted(values)]
             tx_warmup_bars=completed(tx_warmup_bars,resolved_direction_symbol)
             tmf_warmup_bars=completed(tmf_warmup_bars,resolved_product_symbol)
-            if len({r['time'] for r in tx_warmup_bars}&{r['time'] for r in tmf_warmup_bars})<30:
-                raise ValueError('新模擬缺少30根可對齊的完整契約分鐘資料')
+            aligned=len({r['time'] for r in tx_warmup_bars}&{r['time'] for r in tmf_warmup_bars})
+            if aligned<30:
+                raise gap_recovery.WarmupPending(aligned)
         warmed = bot_instance.warm_up(tx_warmup_bars, tmf_warmup_bars)
         if recovering and (not tx_warmup_bars or warmed < 30):
-            raise ValueError('新模擬尚無足夠契約分鐘資料預熱（至少30根），等待來源恢復')
+            raise gap_recovery.WarmupPending(warmed)
         log.info(
             "Paper trading bot %s warmed up with %s bars (%s/%s)",
             bot_id,
@@ -534,6 +528,9 @@ async def _start_paper_trading_bot_by_id(
             resolved_direction_symbol,
             resolved_product_symbol,
         )
+    except gap_recovery.WarmupPending as exc:
+        gap_recovery.waiting_for_warmup(bot_id,exc)
+        raise HTTPException(409,str(exc)+'；每分鐘檢查，不計入故障重試次數。') from exc
     except Exception as exc:
         if recovering:
             gap_recovery.failed(bot_id,str(exc))

@@ -93,6 +93,9 @@ async def test_warmup_failure_is_retryable_but_does_not_attach_handler(runtime,m
     monkeypatch.setattr(api,'_load_realtime_warmup_bars',AsyncMock(return_value=[]))
     with pytest.raises(api.HTTPException):await api._start_paper_trading_bot_by_id(42,realtime_pool=pool)
     assert recovery.read(42)['phase']=='ready' and not pool.handlers
+    assert recovery.read(42)['attempts']==[]
+    assert recovery.read(42)['waiting_reason']=='warmup_pending'
+    assert recovery.read(42)['warmup_complete_bars']==0
     assert not recovery.eligible(recovery.read(42))
     await api.stop_paper_trading_bot(42)
     assert recovery.read(42)['phase']=='cancelled'
@@ -102,6 +105,28 @@ async def test_warmup_failure_is_retryable_but_does_not_attach_handler(runtime,m
 def test_retry_ceiling_and_unknown_errors_are_not_reset():
     assert not recovery.eligible({'attempts':[99,100,101]},now=102)
     assert recovery.eligible({'attempts':[99,100,101]},now=4000)
+
+
+@pytest.mark.anyio
+async def test_true_warmup_network_failure_still_counts_against_retry_ceiling(runtime,monkeypatch):
+    _,pool=runtime;api._active_bots[42]=failed_bot()
+    monkeypatch.setattr(api,'_load_realtime_warmup_bars',AsyncMock(side_effect=TimeoutError('network')))
+    with pytest.raises(api.HTTPException):await api._start_paper_trading_bot_by_id(42,realtime_pool=pool)
+    assert len(recovery.read(42)['attempts'])==1
+    assert recovery.read(42).get('waiting_reason') is None
+    assert not pool.handlers
+
+
+@pytest.mark.anyio
+async def test_data_wait_does_not_remove_earlier_faults(runtime,monkeypatch):
+    import time
+    _,pool=runtime;bot=failed_bot();api._active_bots[42]=bot
+    record=await api.db.get_paper_trading_bot(42)
+    meta=recovery.begin(42,record,bot._price_gap)
+    meta['attempts']=[time.time()-120];recovery.write(42,meta)
+    monkeypatch.setattr(api,'_load_realtime_warmup_bars',AsyncMock(return_value=[]))
+    with pytest.raises(api.HTTPException):await api._start_paper_trading_bot_by_id(42,realtime_pool=pool)
+    assert recovery.read(42)['attempts']==meta['attempts']
 
 
 @pytest.mark.anyio

@@ -310,6 +310,8 @@
                     <template v-else>恢復紀錄需檢查</template>
                     <br>{{ bot.recovery.notice }}
                     <span v-if="bot.recovery.last_error"><br>{{ bot.recovery.last_error }}</span>
+                    <span v-if="bot.recovery.waiting_reason === 'warmup_pending'"><br>完整分鐘棒 {{ bot.recovery.warmup_complete_bars }}／{{ bot.recovery.warmup_required_bars }}，資料不足不計入故障重試。</span>
+                    <span v-if="['pending','ready'].includes(bot.recovery.phase) && bot.recovery.next_check_at"><br>下次檢查：{{ new Date(bot.recovery.next_check_at).toLocaleString('zh-TW', {timeZone:'Asia/Taipei',hour12:false}) }}</span>
                   </p>
                 </td>
                 <td>{{ bot.bar_count }}</td>

@@ -92,6 +92,9 @@ class FakeDb:
         self.updated.append({"bot_id": bot_id, "data": data})
         return {"id": bot_id, **data}
 
+    async def get_ohlcv(self, ticker, *, period="max", interval="1m", limit=600):
+        return self.ohlcv.get(ticker, [])[-limit:]
+
     async def get_ohlcv_range(self, ticker, *, start_date, end_date, interval="1d"):
         return self.ohlcv.get(ticker, [])
 
@@ -113,6 +116,21 @@ class FakeRealtimePool:
 
     def untrack_ticker(self, ticker, *, source="ws"):
         self.untracked.append((ticker, source))
+
+
+@pytest.mark.anyio
+async def test_warmup_reads_bounded_actual_contract_history_across_weekend(monkeypatch):
+    from unittest.mock import AsyncMock
+    api=main.paper_trading
+    database=FakeDb()
+    friday=[{'date':f'2026-11-13T13:{m:02}:00+08:00','open':20000,'high':20010,'low':19990,'close':20000,'volume':1} for m in range(40)]
+    database.get_ohlcv=AsyncMock(return_value=friday)
+    monkeypatch.setattr(api,'db',database)
+    sync=AsyncMock();monkeypatch.setattr(api,'sync_futopt_intraday_ohlc',sync)
+    rows=await api._load_realtime_warmup_bars(requested_symbol='TMF',resolved_symbol='TMFK6',allow_alias_fallback=False,lookback_bars=60)
+    assert rows==friday
+    database.get_ohlcv.assert_awaited_once_with('TMFK6',period='max',interval='1m',limit=60)
+    sync.assert_not_awaited()
 
 
 async def fake_resolve_contract(symbol, *, session="REGULAR"):

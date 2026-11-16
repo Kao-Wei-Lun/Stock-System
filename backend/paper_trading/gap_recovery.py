@@ -12,6 +12,12 @@ TABLES=('paper_trading_positions','paper_trading_orders','paper_trading_fills',
         'paper_trading_equity_snapshots','paper_trading_risk_events','paper_trading_replay_runs')
 
 
+class WarmupPending(ValueError):
+    def __init__(self, available, required=30):
+        self.available, self.required = available, required
+        super().__init__(f'預熱資料累積中：{available}/{required} 根完整契約分鐘棒')
+
+
 def policy():
     value=os.getenv('PAPER_BOT_GAP_POLICY','pause').strip()
     if value not in ('pause','restart_experiment'):raise ValueError('invalid_paper_gap_policy')
@@ -46,7 +52,13 @@ def write(bot_id, value):
 
 
 def status(bot_id):
-    try:return read(bot_id)
+    try:
+        value=read(bot_id)
+        if value.get('phase') in ('pending','ready'):
+            recent=[t for t in value.get('attempts',[]) if time.time()-t<3600]
+            next_at=max(value.get('retry_after',0), min(recent)+3600 if len(recent)>=3 else 0)
+            value={**value,'next_check_at':datetime.fromtimestamp(next_at,timezone.utc).isoformat() if next_at else None}
+        return value
     except (OSError,ValueError,TypeError):
         return {'phase':'invalid','last_error':'模擬恢復紀錄無法讀取，已停止自動重設，需檢查檔案'}
 
@@ -105,9 +117,19 @@ async def prepare(db, record, meta, owner_id):
 def attempted(bot_id,meta):
     now=time.time()
     value={**meta,'attempts':[t for t in meta.get('attempts',[]) if now-t<3600]+[now],
-           'retry_after':now+60,'last_error':None}
+           'retry_after':now+60,'last_error':None,'waiting_reason':None}
     write(bot_id,value)
     return value
+
+
+def waiting_for_warmup(bot_id, error):
+    """Undo only this attempt's fault charge; retain pacing and old failures."""
+    meta=read(bot_id)
+    attempts=list(meta.get('attempts',[]))
+    if attempts:attempts.pop()
+    write(bot_id,{**meta,'attempts':attempts,'retry_after':time.time()+60,
+                  'waiting_reason':'warmup_pending','warmup_complete_bars':error.available,
+                  'warmup_required_bars':error.required,'last_error':str(error)})
 
 
 def failed(bot_id,error):
