@@ -1,0 +1,47 @@
+from datetime import datetime,timezone
+from unittest.mock import AsyncMock
+import httpx
+import pytest
+import market_news_sources as sources
+
+
+def calendar(day='Friday, July 10, 2026'):
+    return f'<p>NOTE: All times on calendar are Eastern Time.</p><table><tr><th>Date</th><th>Time</th><th>Release</th></tr><tr><td>{day}</td><td>08:30 AM</td><td>Employment Situation</td></tr></table>'
+
+
+def test_official_calendar_requires_timezone_schema_and_converts_dst():
+    row=sources.bls_html_calendar(calendar(),'https://www.bls.gov/schedule/2026/home.htm')[0]
+    assert row['event_time']=='2026-07-10T08:30:00-04:00'
+    row=sources.bls_html_calendar(calendar('Tuesday, November 10, 2026'),'https://www.bls.gov/schedule/2026/home.htm')[0]
+    assert row['event_time']=='2026-11-10T08:30:00-05:00'
+    with pytest.raises(ValueError):sources.bls_html_calendar('<html>Access denied</html>','https://www.bls.gov/')
+
+
+@pytest.mark.anyio
+async def test_bls_fallback_preserves_official_identity_and_denial():
+    async def fetch(url):
+        if url.endswith('.ics'):raise httpx.ConnectTimeout('timeout')
+        return calendar()
+    rows=await sources.collect_bls(fetch=fetch,now=datetime(2026,7,1,tzinfo=timezone.utc))
+    assert rows[0]['retrieval_method']=='official_html' and rows[0]['source_class']=='official'
+    request=httpx.Request('GET',sources.BLS)
+    async def denied(url):
+        raise httpx.HTTPStatusError('denied',request=request,response=httpx.Response(403,request=request))
+    with pytest.raises(httpx.HTTPStatusError) as exc:await sources.collect_bls(fetch=denied)
+    assert exc.value.source_diagnostics['access_restored'] is False
+
+
+@pytest.mark.anyio
+async def test_transient_retry_but_never_retry_denial_or_rate_limit(monkeypatch):
+    call=AsyncMock(side_effect=[httpx.ConnectTimeout('temporary'),'success'])
+    monkeypatch.setattr(sources,'_download_once',call)
+    monkeypatch.setattr(sources.asyncio,'sleep',AsyncMock())
+    assert await sources.download('https://example.com/')=='success'
+    assert call.await_count==2
+    for code in (403,429):
+        req=httpx.Request('GET','https://example.com/')
+        call=AsyncMock(side_effect=httpx.HTTPStatusError('no',request=req,response=httpx.Response(code,request=req)))
+        monkeypatch.setattr(sources,'_download_once',call)
+        with pytest.raises(httpx.HTTPStatusError) as exc:await sources.download(str(req.url))
+        assert call.await_count==1
+        assert exc.value.source_diagnostics['http_status']==code

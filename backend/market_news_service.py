@@ -50,7 +50,9 @@ class MarketNewsService:
                 for key, value in stats.items():
                     totals[key] += value
                 state.update(status='available' if items else 'no_results', last_success_at=utc(finished),
-                             counts=stats, failures=0, error=None, retry_at=None)
+                             counts=stats, failures=0, error=None, retry_at=None, error_detail=None,
+                             retrieval_methods=sorted({r['retrieval_method'] for r in items if r.get('retrieval_method')}),
+                             fallback_used=any(r.get('retrieval_method')=='official_html' for r in items))
             except Exception as exc:
                 totals['failed'] += 1
                 response = getattr(exc, 'response', None)
@@ -66,6 +68,7 @@ class MarketNewsService:
                     except (TypeError, ValueError):
                         pass
                 state.update(status='failed', failures=failures, error=f'HTTP {code}' if code else type(exc).__name__,
+                             error_detail=getattr(exc,'source_diagnostics',{'stage':type(exc).__name__}),
                              retry_at=utc(now + timedelta(seconds=delay)))
             await run_io('news-write', self.store.set_source, source, state)
         return {**await self.status(refresh_complete=True), 'run_counts': totals}
@@ -93,6 +96,12 @@ class MarketNewsService:
             if value['status'] == 'refreshing' and (self._task is None or self._task.done()):
                 value.update(status='failed', error='interrupted_refresh')
             sources.append(value)
+        # Alternative publishers supply complementary coverage, never count as
+        # recovery of the failed publisher or replace its identity in storage.
+        healthy_ids={s['source'] for s in sources if s['status'] in ('available','no_results')}
+        for source in sources:
+            if source['source']=='yahoo_market':
+                source['alternative_sources']=[k for k in ('cna_finance','twse_news') if k in healthy_ids]
         running = not refresh_complete and self._task is not None and not self._task.done()
         healthy = sum(s['status'] in ('available', 'no_results') for s in sources)
         return {'status': 'refreshing' if running else 'not_synced' if not sources or not states else

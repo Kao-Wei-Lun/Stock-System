@@ -25,8 +25,27 @@ BLS = 'https://www.bls.gov/schedule/news_release/bls.ics'
 
 
 async def download(url):
+    # Retry transient transport/5xx failures once, never repeat 403/429 here.
+    # Source-level backoff remains authoritative and has its own Retry-After.
+    for attempt in range(2):
+        try:
+            async with asyncio.timeout(15):
+                return await _download_once(url)
+        except (httpx.TransportError,httpx.HTTPStatusError,TimeoutError) as exc:
+            code=getattr(getattr(exc,'response',None),'status_code',None)
+            stage=('connect_timeout' if isinstance(exc,httpx.ConnectTimeout) else
+                   'read_timeout' if isinstance(exc,httpx.ReadTimeout) else
+                   'total_timeout' if isinstance(exc,TimeoutError) else
+                   'access_denied' if code==403 else 'rate_limited' if code==429 else
+                   'http_error' if code else 'connection_error')
+            exc.source_diagnostics={'stage':stage,'attempts':attempt+1,'http_status':code}
+            if attempt or code is not None and code<500:raise
+            await asyncio.sleep(1)
+
+
+async def _download_once(url):
     # Bounded time/size and ordinary TLS validation; no credential or quota changes.
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10,connect=5), follow_redirects=True) as client:
         async with client.stream('GET', url) as response:
             response.raise_for_status()
             chunks, size = [], 0
@@ -176,6 +195,53 @@ def bls_calendar(text):
     return rows
 
 
+def bls_html_calendar(text,url):
+    """Official list view only. Eastern Time uses DST-aware zone conversion."""
+    soup=BeautifulSoup(text,'html.parser')
+    if not re.search(r'all times.*?eastern time',soup.get_text(' ',strip=True),re.I):
+        raise ValueError('bls_calendar_timezone_not_verified')
+    rows=[]
+    for table in soup.find_all('table'):
+        headers=[h.get_text(' ',strip=True).lower() for h in table.find_all('th')]
+        if not all(any(word in h for h in headers) for word in ('date','time','release')):continue
+        for tr in table.find_all('tr'):
+            cells=tr.find_all('td',recursive=False)
+            if len(cells)!=3:continue
+            raw_date,raw_time,title=[c.get_text(' ',strip=True) for c in cells]
+            if not raw_time:continue  # Date-only holiday rows aren't releases.
+            date=datetime.strptime(raw_date,'%A, %B %d, %Y')
+            clock=datetime.strptime(raw_time,'%I:%M %p')
+            at=date.replace(hour=clock.hour,minute=clock.minute,tzinfo=ZoneInfo('America/New_York'))
+            if not title:raise ValueError('bls_calendar_missing_title')
+            rows.append(dict(source_id=f'html:{at.date()}:{title}',kind='event',event_type='macro',title=title,
+                url=url,published_at=None,event_date=at.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat(),
+                event_time=at.isoformat(),original_timezone='America/New_York',original_date=raw_date,
+                markets=['US','GLOBAL'],entities=[],importance='high',retrieval_method='official_html'))
+    if not rows:raise ValueError('bls_calendar_schema_changed')
+    return rows
+
+
+async def collect_bls(fetch=download,now=None):
+    now=now or datetime.now(timezone.utc)
+    try:
+        return [{**r,'source_class':'official','retrieval_method':'official_ics'} for r in bls_calendar(await fetch(BLS))]
+    except Exception as primary:
+        # An alternative official representation, using ordinary public access.
+        # If it is denied too, fail closed and retain the last successful cache.
+        url=f'https://www.bls.gov/schedule/{now.year}/home.htm'
+        try:
+            rows=bls_html_calendar(await fetch(url),url)
+            if now.month==12:
+                next_url=f'https://www.bls.gov/schedule/{now.year+1}/home.htm'
+                rows+=bls_html_calendar(await fetch(next_url),next_url)
+            return [{**r,'source_class':'official','fallback_reason':type(primary).__name__} for r in rows]
+        except Exception as fallback:
+            fallback.source_diagnostics={**getattr(fallback,'source_diagnostics',{}),
+                'primary_error':type(primary).__name__,'fallback_error':type(fallback).__name__,
+                'fallback':'official_html','access_restored':False}
+            raise
+
+
 def register_market_sources(service, evidence, futures):
     import json
     async def parsed(url, parser):
@@ -240,7 +306,7 @@ def register_market_sources(service, evidence, futures):
         service.register(source, lambda u=url,p=parser: parsed(u,p),label=label, markets=['TW'], interval=21600,
             coverage='官方完整回應；法說附件尚未結構化' if source=='twse_meetings' else '官方除權息預告表')
     async def fomc(): return [{**r,'source_class':'official'} for r in fomc_calendar(await download(FOMC))]
-    async def bls(): return [{**r,'source_class':'official'} for r in bls_calendar(await download(BLS))]
+    async def bls(): return await collect_bls()
     service.register('fomc',fomc,label='FOMC 會議日程',markets=['US','GLOBAL'],interval=86400,coverage='官方會議日期，時刻未定')
-    service.register('bls',bls,label='BLS 經濟數據日程',markets=['US','GLOBAL'],interval=86400,coverage='官方 ICS；拒絕存取時不繞過限制')
+    service.register('bls',bls,label='BLS 經濟數據日程',markets=['US','GLOBAL'],interval=86400,coverage='官方 ICS／官方年度日程備援；皆被拒絕時保留舊資料並標示失敗')
     service.register('taifex_expiry',expiry,label='台指期貨契約到期',markets=['TW'],interval=21600,coverage='富邦 TXF／MXF／TMF 月契約 metadata；非全部衍生品')
