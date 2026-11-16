@@ -56,6 +56,29 @@ describe("TaiwanHeatmap", () => {
   }
   const selectMode=(wrapper,label)=>wrapper.get('[aria-label="顯示模式"]').findAll('button').find(b=>b.text().includes(label)).trigger('click');
   const selectPeriod=(wrapper,label)=>wrapper.get('[aria-label="成交額區間"]').findAll('button').find(b=>b.text()===label).trigger('click');
+  it('explains sampling gaps separately from trial exclusions and baseline maturity',async()=>{
+    mockMarket({windows:{'5':{status:'unavailable',reason_code:'snapshot_gap',items:[],market_windows:{TSE:{reason_counts:{snapshot_gap:10}}}}}});
+    const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    expect(wrapper.get('.heatmap-empty').text()).toContain('區間中有缺少的觀察');
+    mockMarket({windows:{'5':{status:'partial',items:rows,market_windows:{TSE:{reason_counts:{trial:2},actual_seconds:300}}}}});
+    await wrapper.get('[aria-label="更新熱力圖"]').trigger('click');await flushPromises();
+    expect(wrapper.get('.quality-details').text()).toContain('試撮資料（品質排除） 2 檔');
+    expect(wrapper.get('.quality-details').text()).toContain('樣本不足 1 檔');
+    wrapper.unmount();
+  });
+
+  it('polls a preparing reconstruction and stops polling after unmount',async()=>{
+    vi.useFakeTimers();
+    globalThis.fetch.mockImplementation(()=>jsonResponse({status:'preparing',reason:'reconstruction_preparing',windows:{},notice:'重建中'},202));
+    const wrapper=mount(TaiwanHeatmap,{global:{stubs:{HeatmapReviewControls:true}}});await flushPromises();
+    expect(wrapper.text()).toContain('正在整理原始快照');
+    const calls=globalThis.fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);await flushPromises();
+    expect(globalThis.fetch.mock.calls.length).toBeGreaterThan(calls);
+    wrapper.unmount();const stopped=globalThis.fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(globalThis.fetch.mock.calls.length).toBe(stopped);
+  });
   it('shows source failure instead of warmup and retains an explicitly stale snapshot',async()=>{
     mockMarket();const wrapper=mount(TaiwanHeatmap);await flushPromises();
     mockMarket({source_errors:['TSE','OTC'],windows:{'5':{status:'unavailable',items:[]}}});

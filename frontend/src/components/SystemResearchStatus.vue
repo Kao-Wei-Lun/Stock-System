@@ -3,6 +3,7 @@
     <header><div><span class="eyebrow">SYSTEM · DATA · RESEARCH</span><h2>從資料到觀察機會</h2><p>服務就緒、資料完整與策略有效，分別核對。</p></div><button :disabled="busy" @click="load">{{ busy ? '更新中…' : '更新狀態' }}</button></header>
     <p v-if="errors.length" role="alert">部分狀態無法取得：{{ errors.join('、') }}。請勿將未取得資料視為正常。</p>
     <p v-if="jobs.data_health?.warnings?.length" role="alert">{{ jobs.data_health.warnings.join('；') }}</p>
+    <p v-for="note in jobs.data_health?.notes || []" :key="note">{{ note }}</p>
     <div class="status-grid">
       <article><span>01 / 系統運作</span><h3 :class="{good:healthy}">{{ healthy ? '服務與排程就緒' : '尚待確認' }}</h3><p>排程 {{ jobs.active_count ?? '—' }} / {{ jobs.task_count ?? '—' }}；失敗 {{ jobs.failed_count ?? '—' }}</p><small>啟動 {{ stamp(ops.process_started_at) }}</small><small>載入版本 {{ ops.code_revision?.slice(0,10) || '未知' }}</small></article>
       <article><span>02 / 市場採樣</span><h3>以最後採樣為準</h3><p>{{ stamp(ops.last_market_sample_at) }}</p><small>盤中涵蓋率見下方。歷史採樣不代表目前即時；資料完整性獨立驗收。</small></article>
