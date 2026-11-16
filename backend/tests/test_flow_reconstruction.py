@@ -54,7 +54,11 @@ async def test_background_reconstruction_is_single_flight(monkeypatch,tmp_path):
         first=await request(tmp_path,'2026-10-05',at)
         second=await request(tmp_path,'2026-10-05',at)
         assert first['status']==second['status']=='preparing'
+        other=await request(tmp_path,'2026-10-05',at+timedelta(minutes=1))
+        assert other['reason']=='reconstruction_busy'
         assert len(calls)==1
     finally:gate.set()
     await asyncio.sleep(.05)
     assert (await request(tmp_path,'2026-10-05',at))['status']=='available'
+    assert (await request(tmp_path,'2026-10-05',at+timedelta(minutes=1)))['status']=='available'
+    assert len(calls)==2

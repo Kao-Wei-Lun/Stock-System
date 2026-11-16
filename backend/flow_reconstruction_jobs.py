@@ -16,7 +16,10 @@ async def request(folder,day,cutoff):
              'review_valid':False,'reason':'reconstruction_preparing','notice':'正在以本機原始快照重建，稍後更新即可；未下載外部行情。'}
     if key in jobs and jobs[key][0].done() and monotonic()-jobs[key][1]>60:jobs.pop(key)
     if key not in jobs:
-        if sum(not task.done() for task,_ in jobs.values())>=2:return {**pending,'reason':'reconstruction_busy'}
+        # Match the single physical research worker. Do not submit a second
+        # build that would exhaust the I/O lane's admission timeout while a
+        # valid large archive is still being read. HTTP polling holds no slot.
+        if any(not task.done() for task,_ in jobs.values()):return {**pending,'reason':'reconstruction_busy'}
         for old in list(jobs):
             if len(jobs)<4:break
             if jobs[old][0].done():jobs.pop(old)
