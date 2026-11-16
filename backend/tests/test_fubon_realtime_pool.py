@@ -155,6 +155,23 @@ async def test_ack_timeout_has_explicit_reason_and_cancel_rolls_back_channels():
     assert not pool._physical_subscriptions
 
 
+@pytest.mark.anyio
+async def test_confirmed_delivery_and_freshness_are_distinct():
+    stamp=datetime(2026,11,16,2,tzinfo=timezone.utc)
+    manager=FakeManager(1);pool=FubonRealtimeSubscriptionPool(manager,utcnow=lambda:stamp)
+    pool._managers={1:manager}
+    await pool.set_source_tickers('test',['2330.TW'])
+    state=pool.get_source_assignment_status('test')
+    assert state['ready'] and not state['data_ready'] and state['awaiting_data_tickers']==['2330.TW']
+    pool.record_ws_message('2330.TW','quote',account_id=2)
+    assert not pool.get_source_assignment_status('test')['received_tickers']
+    pool.record_ws_message('2330.TW','quote',account_id=1)
+    assert pool.get_source_assignment_status('test')['data_ready']
+    stamp+=timedelta(minutes=10)
+    state=pool.get_source_assignment_status('test')
+    assert state['received_tickers']==['2330.TW'] and not state['fresh_tickers'] and state['ready']
+
+
 class WarmupManager(FakeManager):
     def __init__(self, account_id, *, release=None, fail=False):
         super().__init__(account_id)

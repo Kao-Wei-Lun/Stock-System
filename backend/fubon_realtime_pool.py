@@ -86,6 +86,7 @@ class FubonRealtimeSubscriptionPool:
         self._account_assignment_locks = {}
         self._subscription_failures = {}
         self._session_epochs = defaultdict(int)
+        self._assignment_confirmed_at = {}
         self._pending_tasks: dict[str, asyncio.Task] = {}
         self._last_shortage_notifications: dict[str, float] = {}
         self._ws_diagnostics: dict[str, dict[str, Any]] = {}
@@ -417,6 +418,7 @@ class FubonRealtimeSubscriptionPool:
                 account_id: manager for account_id, manager in self._managers.items() if manager is self._primary_manager
             }
         self._assignments.clear()
+        self._assignment_confirmed_at.clear()
         self._physical_subscriptions.clear()
         self._resolved_to_requested.clear()
         self._source_tickers.clear()
@@ -506,11 +508,32 @@ class FubonRealtimeSubscriptionPool:
             for ticker in assigned
             if self._assignment_channel_is_healthy(self._assignments[ticker])
         )
+        received=[];fresh=[]
+        for ticker in healthy:
+            assignment=self._assignments[ticker]
+            confirmed=self._assignment_confirmed_at.get(ticker)
+            channels=(self._ws_diagnostics.get(ticker) or {}).get('channels',{})
+            for item in channels.values():
+                stamp=item.get('last_seen_at')
+                # Old-session messages or another account's alias are not
+                # evidence of delivery for the current confirmed subscription.
+                if not confirmed or not stamp or stamp<confirmed or item.get('account_id')!=assignment.account_id:continue
+                if item.get('source_ticker')!=assignment.resolved_ticker:continue
+                received.append(ticker)
+                age=self._age_seconds(stamp,self._utcnow())
+                if age is not None and age<=self._full_quote_stale_seconds:fresh.append(ticker)
         return {
             "source": normalized_source,
             "desired_tickers": sorted(desired),
             "assigned_tickers": assigned,
             "healthy_tickers": healthy,
+            "confirmed_tickers":healthy,
+            "received_tickers":sorted(set(received)),
+            "fresh_tickers":sorted(set(fresh)),
+            "awaiting_data_tickers":sorted(set(healthy)-set(received)),
+            "data_ready":bool(desired) and len(set(fresh))==len(desired),
+            "freshness_seconds":self._full_quote_stale_seconds,
+            "data_notice":"訂閱確認與實際訊息分開；沒有新訊息可能是疏量成交，不單憑此反覆重連。收到訊息不代表區間側別完整。",
             "missing_tickers": sorted(desired - set(assigned)),
             "failure_details": {t:self._subscription_failures[t] for t in desired if t in self._subscription_failures},
             "unhealthy_tickers": sorted(set(assigned) - set(healthy)),
@@ -1322,6 +1345,7 @@ class FubonRealtimeSubscriptionPool:
                 # ticker must release its lease instead of being resurrected.
                 if self._session_epochs[account_id]!=epoch or self._managers.get(account_id) is not manager or not manager.connected:continue
                 self._assignments[normalized]=assignment
+                self._assignment_confirmed_at[normalized]=self._utcnow().isoformat()
                 self._resolved_to_requested[target['resolved_ticker']].add(normalized)
                 if not self._has_any_source(normalized):
                     self._remove_assignment_locked(normalized);return
@@ -1661,6 +1685,7 @@ class FubonRealtimeSubscriptionPool:
             log.warning("Failed to persist realtime shortage notification for %s: %s", normalized, exc)
 
     def _remove_assignment_locked(self, ticker: str) -> None:
+        self._assignment_confirmed_at.pop(ticker,None)
         assignment = self._assignments.pop(ticker, None)
         if not assignment:
             return

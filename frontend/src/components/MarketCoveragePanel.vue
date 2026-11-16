@@ -62,6 +62,7 @@
         <p v-for="market in data.flow_source_errors || []" :key="market">{{ componentLabel(market) }}：區間來源未通過時間或格式檢查。</p>
       </div>
       <div class="stream-coverage"><div><strong>重點股票串流</strong><p>候選最多 20 檔，含暫留追蹤最多 30 檔；並非全市場逐筆資料。</p></div><div><span>採樣時訂閱</span><strong>{{ count(data.stream?.healthy) }}<small> 健康 / {{ count(data.stream?.assigned) }} 已分配 / {{ count(data.stream?.desired) }} 需求</small></strong></div></div>
+      <p class="coverage-note">訂閱確認不等於實際收到資料：{{ count(data.stream?.received) }} 檔已收到本次訂閱訊息，{{ count(data.stream?.fresh) }} 檔在 {{ data.stream?.freshness_seconds ?? '—' }} 秒內更新。疏量成交可能暫無新訊息；收到訊息也不代表買賣側別完整。</p>
     </template>
     <footer>涵蓋範圍：上市／上櫃。普通股分母依有效名冊及當日排除，非官方全市場完整率。成交額不是淨流入；僅供觀察。</footer>
   </section>
