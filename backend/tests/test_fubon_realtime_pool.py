@@ -115,6 +115,46 @@ class FakeDb:
         return payload
 
 
+@pytest.mark.anyio
+async def test_blocked_account_does_not_hold_global_assignment_lock():
+    primary, second = FakeManager(1), FakeManager(2)
+    pool = FubonRealtimeSubscriptionPool(primary)
+    pool._managers = {1: primary, 2: second}
+    gate, entered = asyncio.Event(), asyncio.Event()
+    original = primary.subscribe_stock_async
+    async def slow(*args, **kwargs):
+        entered.set(); await gate.wait()
+        return await original(*args, **kwargs)
+    primary.subscribe_stock_async = slow
+    pool._source_tickers['test'] = {'2330.TW', '2317.TW'}
+    first = asyncio.create_task(pool._ensure_assignment('2330.TW'))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(pool._ensure_assignment('2317.TW'), 1)
+        assert pool._assignments['2317.TW'].account_id == 2
+        pool._source_tickers['test'].remove('2330.TW')
+        gate.set(); await first
+        assert '2330.TW' not in pool._assignments
+        assert primary.unsubscribed
+    finally:
+        gate.set(); await first
+
+
+@pytest.mark.anyio
+async def test_ack_timeout_has_explicit_reason_and_cancel_rolls_back_channels():
+    primary = FakeManager(1)
+    pool = FubonRealtimeSubscriptionPool(primary)
+    pool._managers = {1: primary}
+    async def timeout(symbol, channel, **kwargs):
+        if channel == 'books': raise TimeoutError()
+        return 'ack'
+    primary.subscribe_stock_async = timeout
+    await pool.set_source_tickers('test', ['2330.TW'])
+    assert pool._subscription_failures['2330.TW']['reason'] == 'ack_timeout'
+    assert primary.unsubscribed == [('stock', '2330', 'aggregates')]
+    assert not pool._physical_subscriptions
+
+
 class WarmupManager(FakeManager):
     def __init__(self, account_id, *, release=None, fail=False):
         super().__init__(account_id)
@@ -874,7 +914,7 @@ async def test_realtime_pool_creates_notification_when_no_connected_account_avai
     await pool.set_source_tickers("watchlist", ["2330.TW"])
 
     assert database.notifications
-    assert database.notifications[0]["title"] == "即時行情訂閱容量不足"
+    assert database.notifications[0]["title"] == "即時行情訂閱未完成"
 
 @pytest.mark.anyio
 async def test_realtime_pool_primes_stock_quote_after_assignment():

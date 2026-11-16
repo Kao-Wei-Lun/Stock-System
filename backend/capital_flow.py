@@ -136,12 +136,11 @@ class CapitalFlowService:
         from flow_baseline import SourceTimeBaselines
         self._baseline_service = SourceTimeBaselines(self.folder)
 
-    def ingest(self, snapshots, now, universe=()):
+    def capture(self, snapshots, now, universe=()):
         from flow_storage import check_storage
         check_storage(self.folder)
         now=instant(now);day=str(now.date());members={r['ticker']:r for r in universe or []}
-        if self._day!=day:self._frames={};self._day=day;self._tracked=None
-        errors=[]
+        errors=[]; captured={}
         for market,payload in snapshots.items():
             try:
                 stamp=frame_time(payload)
@@ -163,12 +162,23 @@ class CapitalFlowService:
                 path=folder/f'{market}_{stamp:%H%M%S}.json'
                 if archive_exists(path):frame=archive_read(path)
                 else:save_json(path,frame)
-                if market not in self._frames:
-                    self._frames[market]=[archive_read(p) for p in archive_files(folder,market+'_*.json')[-36:]]
-                history=self._frames[market]
-                if not history or frame['event_time']>history[-1]['event_time']:history.append(frame)
-                self._frames[market]=[f for f in history if f['event_time']<=now.isoformat() and f['available_at']<=now.isoformat()][-36:]
+                captured[market]=frame
             except (ValueError,TypeError,KeyError):errors.append(market)
+        return {'frames':captured, 'errors':errors, 'as_of':now.isoformat()}
+
+    def ingest(self, snapshots, now, universe=(), *, captured=None):
+        now=instant(now);day=str(now.date())
+        captured=captured if captured is not None else self.capture(snapshots,now,universe)
+        errors=captured['errors']
+        if self._day!=day:self._frames={};self._day=day;self._tracked=None
+        # Reload persisted raw observations: analysis may skip a queued revision,
+        # but source captures between analysed revisions must remain in the chain.
+        folder=self.folder/'flow_snapshots'/day
+        for market in captured['frames']:
+            paths=[p for p in archive_files(folder,market+'_*.json')
+                   if p.stem.split('_')[-1]<=now.strftime('%H%M%S')][-36:]
+            history=[archive_read(p) for p in paths]
+            self._frames[market]=[f for f in history if instant(f['event_time'])<=now and instant(f['available_at'])<=now]
         windows={}
         healthy={m:f for m,f in self._frames.items() if f and 0<=(now-instant(f[-1]['event_time'])).total_seconds()<=180 and m not in errors}
         aligned=len(healthy)==2 and abs((instant(healthy['TSE'][-1]['event_time'])-instant(healthy['OTC'][-1]['event_time'])).total_seconds())<=30

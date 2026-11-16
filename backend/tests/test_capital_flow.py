@@ -10,6 +10,21 @@ def snapshots(stamp, amount=100):
          'price':10,'trade_value':amount}]} for market,ticker in [('TSE','2330.TW'),('OTC','6488.TWO')]}
 
 
+def test_capture_survives_skipped_analysis_and_restart(tmp_path):
+    service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
+    for minute in range(6):
+        stamp=start+timedelta(minutes=minute)
+        captured=service.capture(snapshots(stamp,100+minute*100),stamp)
+    assert not service.latest
+    restored=CapitalFlowService(tmp_path)
+    result=restored.ingest({},stamp,captured=captured)
+    assert result['windows']['5']['valid']==2
+    assert result['windows']['5']['items'][0]['amount']==500
+    # Later raw samples cannot leak into an earlier analysis cutoff.
+    earlier=restored.ingest(snapshots(start+timedelta(minutes=1),200),start+timedelta(minutes=1))
+    assert earlier['windows']['5']['valid']==0
+
+
 def test_deltas_archive_identity_restart_and_cutoff(tmp_path):
     service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
     service.ingest(snapshots(start),start)

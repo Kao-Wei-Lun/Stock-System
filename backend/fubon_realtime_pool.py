@@ -81,6 +81,11 @@ class FubonRealtimeSubscriptionPool:
         self._physical_subscriptions: dict[tuple, int] = {}
         self._resolved_to_requested: dict[str, set[str]] = defaultdict(set)
         self._assignment_lock = asyncio.Lock()
+        from weakref import WeakValueDictionary
+        self._ticker_assignment_locks = WeakValueDictionary()
+        self._account_assignment_locks = {}
+        self._subscription_failures = {}
+        self._session_epochs = defaultdict(int)
         self._pending_tasks: dict[str, asyncio.Task] = {}
         self._last_shortage_notifications: dict[str, float] = {}
         self._ws_diagnostics: dict[str, dict[str, Any]] = {}
@@ -390,6 +395,7 @@ class FubonRealtimeSubscriptionPool:
         self._warmup_completed_at = self._utcnow().isoformat()
 
     def shutdown(self, *, shutdown_primary: bool = False) -> None:
+        for account_id in self._managers:self._session_epochs[account_id] += 1
         for task in list(self._pending_tasks.values()):
             if not task.done():
                 task.cancel()
@@ -506,6 +512,7 @@ class FubonRealtimeSubscriptionPool:
             "assigned_tickers": assigned,
             "healthy_tickers": healthy,
             "missing_tickers": sorted(desired - set(assigned)),
+            "failure_details": {t:self._subscription_failures[t] for t in desired if t in self._subscription_failures},
             "unhealthy_tickers": sorted(set(assigned) - set(healthy)),
             "ready": bool(desired) and len(healthy) == len(desired),
         }
@@ -823,6 +830,7 @@ class FubonRealtimeSubscriptionPool:
                 manager.unregister_message_handler(bridge)
             if hasattr(manager, "set_ws_recovery_handler"):
                 manager.set_ws_recovery_handler(None)
+            self._session_epochs[int(account_id)] += 1
             manager.shutdown()
 
             success = await manager._init_with_account(account, repo)
@@ -1270,62 +1278,56 @@ class FubonRealtimeSubscriptionPool:
 
     async def _ensure_assignment(self, ticker: str) -> None:
         normalized = normalize_ticker(ticker)
-        if not normalized or not self._has_any_source(normalized):
-            return
+        if not normalized or not self._has_any_source(normalized):return
+        lock=self._ticker_assignment_locks.setdefault(normalized,asyncio.Lock())
+        async with lock:
+            await self._ensure_assignment_once(normalized)
 
-        target = await self._resolve_target(normalized)
-        if not target:
-            # Keep a working assignment when the contract lookup is temporarily
-            # unavailable; a later refresh can safely retry the rollover.
-            return
-
-        created_assignment: tuple[FubonSDKManager, RealtimeAssignment] | None = None
+    async def _ensure_assignment_once(self, normalized):
+        target=await self._resolve_target(normalized)
+        if not target:return
+        # Network waits are serialized per account, never under the global
+        # assignment lock. Distinct accounts can restore independent tickers.
         async with self._assignment_lock:
-            if not self._has_any_source(normalized):
-                return
-            existing = self._assignments.get(normalized)
+            if not self._has_any_source(normalized):return
+            existing=self._assignments.get(normalized)
             if existing:
-                manager = self._managers.get(existing.account_id)
-                if (
-                    manager
-                    and manager.connected
-                    and self._assignment_matches_target(existing, target)
-                    and self._assignment_satisfies_preference(normalized, existing)
-                ):
-                    return
+                manager=self._managers.get(existing.account_id)
+                if manager and manager.connected and self._assignment_matches_target(existing,target) and self._assignment_satisfies_preference(normalized,existing):return
                 self._remove_assignment_locked(normalized)
-
-            errors: list[str] = []
-            for account_id, manager in self._candidate_managers(normalized, target=target):
+        errors=[]
+        candidates=self._candidate_managers(normalized,target=target)
+        # Preserve preference among idle accounts; a busy account must not
+        # monopolize restoration while another eligible session is idle.
+        candidates.sort(key=lambda pair:self._account_assignment_locks.get(pair[0],asyncio.Lock()).locked())
+        for account_id,manager in candidates:
+            account_lock=self._account_assignment_locks.setdefault(account_id,asyncio.Lock())
+            async with account_lock:
+                if not self._has_any_source(normalized):return
+                if self._managers.get(account_id) is not manager or not manager.connected:continue
+                epoch=self._session_epochs[account_id]
                 try:
-                    channels = await self._subscribe_target_on_manager(account_id, manager, target)
+                    channels=await self._subscribe_target_on_manager(account_id,manager,target)
                 except Exception as exc:
-                    log.warning(
-                        "Fubon realtime subscribe failed category=%s message=%s",
-                        classify_fubon_error(exc),
-                        exc,
-                    )
-                    errors.append(classify_fubon_error(exc))
-                    continue
-
-                assignment = RealtimeAssignment(
-                    requested_ticker=normalized,
-                    resolved_ticker=target["resolved_ticker"],
-                    market_type=target["market_type"],
-                    symbol=target["symbol"],
-                    channels=channels,
-                    account_id=account_id,
-                    after_hours=bool(target.get("after_hours")),
-                )
-                self._assignments[normalized] = assignment
-                self._resolved_to_requested[target["resolved_ticker"]].add(normalized)
-                created_assignment = (manager, assignment)
-                break
-
-        if created_assignment:
-            await self._prime_assignment_quote(*created_assignment)
+                    category='ack_timeout' if isinstance(exc,TimeoutError) else classify_fubon_error(exc)
+                    self._subscription_failures[normalized]={'reason':category,'exception_type':type(exc).__name__,
+                        'checked_at':self._utcnow().isoformat()}
+                    log.warning('Fubon realtime subscription failed category=%s exception_type=%s',category,type(exc).__name__)
+                    errors.append(category);continue
+                assignment=RealtimeAssignment(requested_ticker=normalized,resolved_ticker=target['resolved_ticker'],
+                    market_type=target['market_type'],symbol=target['symbol'],channels=channels,
+                    account_id=account_id,after_hours=bool(target.get('after_hours')))
+                # No await between ACK validation and publication. A removed
+                # ticker must release its lease instead of being resurrected.
+                if self._session_epochs[account_id]!=epoch or self._managers.get(account_id) is not manager or not manager.connected:continue
+                self._assignments[normalized]=assignment
+                self._resolved_to_requested[target['resolved_ticker']].add(normalized)
+                if not self._has_any_source(normalized):
+                    self._remove_assignment_locked(normalized);return
+                self._subscription_failures.pop(normalized,None)
+            await self._prime_assignment_quote(manager,assignment)
             return
-        await self._notify_shortage(normalized, errors)
+        await self._notify_shortage(normalized,errors)
 
     @staticmethod
     def _assignment_matches_target(
@@ -1587,6 +1589,7 @@ class FubonRealtimeSubscriptionPool:
             after_hours,
             channels,
         )
+        epoch = self._session_epochs[account_id]
         reference_count = self._physical_subscriptions.get(subscription_key, 0)
         if reference_count > 0:
             self._physical_subscriptions[subscription_key] = reference_count + 1
@@ -1607,9 +1610,11 @@ class FubonRealtimeSubscriptionPool:
                         after_hours=after_hours,
                         timeout=self._subscription_timeout_seconds,
                     )
+                if self._session_epochs[account_id] != epoch or self._managers.get(account_id) is not manager or not manager.connected:
+                    raise RuntimeError('subscription_session_changed')
                 subscribed.append(channel)
-        except Exception:
-            for channel in subscribed:
+        except BaseException:
+            for channel in subscribed if self._session_epochs[account_id] == epoch else ():
                 if target["market_type"] == "stock":
                     manager.unsubscribe_stock(target["symbol"], channel)
                 else:
@@ -1631,7 +1636,7 @@ class FubonRealtimeSubscriptionPool:
 
         message = (
             f"{normalized} 無法再分配到可用的富邦即時行情帳號。"
-            " 請檢查現有 API KEY 連線狀態，必要時新增可用的 API KEY。"
+            " 請查看訂閱確認、連線狀態與容量；系統會依既有恢復排程補訂閱。"
         )
         if errors:
             message = f"{message} 最後錯誤：{errors[-1]}"
@@ -1641,7 +1646,7 @@ class FubonRealtimeSubscriptionPool:
                 {
                     "category": "system",
                     "level": "warning",
-                    "title": "即時行情訂閱容量不足",
+                    "title": "即時行情訂閱未完成",
                     "message": message,
                     "payload": {
                         "ticker": normalized,

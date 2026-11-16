@@ -32,6 +32,9 @@ class OpportunityService:
         self.capital_flow = capital_flow
         self.flow_stream = None
         self.stock_plans = None
+        self._flow_task = None
+        self._flow_pending = None
+        self._flow_coalesced = 0
 
     def _open(self, now):
         return calendar.session(now.date())['status'] == 'open' and time(9) <= now.time().replace(tzinfo=None) <= time(13, 35)
@@ -59,7 +62,7 @@ class OpportunityService:
             if self.flow_stream:
                 selected,_=self._select(now)
                 self.flow_stream.set_candidates(selected)
-            self._health['market'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3), 'status': self._breadth['status']}
+            self._health['market'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3), 'status': self._breadth['status'], 'source_errors': self._breadth.get('source_errors', [])}
             return 0
 
     async def collect_minutes(self, now=None):
@@ -200,18 +203,25 @@ class OpportunityService:
                     if isinstance(results[i],dict):results[i]={**results[i],'data':[q for q in results[i].get('data',[]) if q.get('ticker') not in excluded]}
             except Exception as exc:
                 errors.append({'component':'dated_eligibility','error_type':type(exc).__name__})
+        captured = None
         if self.capital_flow is not None:
-            await run_io('flow-write', self.capital_flow.ingest,dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
+            captured = await run_io('flow-capture', self.capital_flow.capture, dict(zip(('TSE','OTC'),results[1:])), as_of, results[0])
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), as_of)
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors
         result['collection'] = {'requested_at': requested_at.isoformat(), 'received_at': receipts,
                                 'duration_seconds': round(monotonic()-started, 3)}
         if self.capital_flow is not None:
-            from market_coverage import build_coverage, save_coverage
-            coverage=build_coverage(self.capital_flow.latest,result,
-                                    self.flow_stream.view(as_of) if self.flow_stream else {},as_of)
-            await asyncio.to_thread(save_coverage,self.log_dir,coverage)
+            work=(captured, as_of, result)
+            if self.pipeline_mode and now is None:
+                # One active analysis + one latest pending revision, never an
+                # unbounded queue. Every raw capture was durably saved above.
+                if self._flow_pending is not None:self._flow_coalesced += 1
+                self._flow_pending=work
+                if self._flow_task is None or self._flow_task.done():
+                    self._flow_task=asyncio.create_task(self._drain_flow(), name='flow-analysis')
+            else:
+                await self._analyse_flow(work)
         from market_discovery import discover, save_discovery
         # Persist collection evidence first; observation analysis/file reads must
         # not block the event loop (and all other runtime schedules).
@@ -219,6 +229,24 @@ class OpportunityService:
             return save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of,features=self._features(as_of)))
         self._discovery = await asyncio.to_thread(analyse)
         return result
+
+    async def _analyse_flow(self, work):
+        captured, as_of, breadth = work
+        from market_coverage import build_coverage, save_coverage
+        result=await run_io('flow-write', self.capital_flow.ingest, {}, as_of, captured=captured)
+        coverage=build_coverage(result,breadth,self.flow_stream.view(as_of) if self.flow_stream else {},as_of)
+        await run_io('flow-write',save_coverage,self.log_dir,coverage)
+        self._health['flow_analysis']={'status':'available','as_of':as_of.isoformat(),
+                                      'coalesced':self._flow_coalesced}
+
+    async def _drain_flow(self):
+        while self._flow_pending is not None:
+            work=self._flow_pending;self._flow_pending=None
+            try:
+                await self._analyse_flow(work)
+            except Exception as exc:
+                self._health['flow_analysis']={'status':'failed','error_type':type(exc).__name__,
+                    'as_of':work[1].isoformat(),'notice':'原始快照已保存；區間分析失敗，不視為完整資料。'}
 
     async def evaluate(self, now=None):
         explicit_now = now
