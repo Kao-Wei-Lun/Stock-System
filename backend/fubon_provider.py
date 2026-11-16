@@ -1,4 +1,5 @@
 from __future__ import annotations
+from isolated_io import run_io
 
 import asyncio
 import hashlib
@@ -292,7 +293,7 @@ class FubonSDKManager:
         self._reset_runtime_state()
 
         try:
-            sdk, ws_stock, ws_futopt, login_accounts = await asyncio.to_thread(self._login_sync, account)
+            sdk, ws_stock, ws_futopt, login_accounts = await run_io('market-connect', self._login_sync, account)
         except Exception as exc:
             safe_error = redact_sensitive_text(exc, secrets=secret_values_from_account(account))
             for target in old_targets:
@@ -522,10 +523,10 @@ class FubonSDKManager:
         return self._start_ws_target(self._ws_futopt, "futopt")
 
     async def start_ws_stock_async(self) -> bool:
-        return bool(await asyncio.to_thread(self.start_ws_stock))
+        return bool(await run_io('market-connect', self.start_ws_stock))
 
     async def start_ws_futopt_async(self) -> bool:
-        return bool(await asyncio.to_thread(self.start_ws_futopt))
+        return bool(await run_io('market-connect', self.start_ws_futopt))
 
     def get_rest_stock(self):
         if not self.connected or not self._sdk:
@@ -675,7 +676,7 @@ class FubonSDKManager:
                     current_client = client_getter()
                     if current_client is None:
                         return None
-                    return await asyncio.to_thread(lambda: request(current_client))
+                    return await run_io('market-rest', lambda: request(current_client))
 
                 if candle_budget is not None:
                     return await candle_budget.run(dispatch, account_id=self.active_account_id, operation=operation)
@@ -776,7 +777,7 @@ class FubonSDKManager:
                 raise last_error
             return last_response
 
-        return await asyncio.to_thread(_query_sync)
+        return await run_io('market-rest', _query_sync)
 
     async def fetch_stock_quote(self, symbol: str) -> Optional[dict]:
         def _fetch_sync(rest_stock):
@@ -1723,7 +1724,7 @@ async def test_fubon_login(account: dict) -> dict:
     manager = FubonSDKManager()
     targets = ()
     try:
-        targets = await asyncio.to_thread(manager._login_sync, account)
+        targets = await run_io('market-connect', manager._login_sync, account)
         return {"success": True, "message": "連線測試成功"}
     except Exception as exc:
         return {

@@ -1,5 +1,6 @@
 """Bounded scheduled minute-data refresh for frozen stock watch plans."""
 import asyncio
+from isolated_io import run_io
 import json
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -200,7 +201,7 @@ class OpportunityService:
             except Exception as exc:
                 errors.append({'component':'dated_eligibility','error_type':type(exc).__name__})
         if self.capital_flow is not None:
-            await asyncio.to_thread(self.capital_flow.ingest,dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
+            await run_io('flow-write', self.capital_flow.ingest,dict(zip(('TSE','OTC'),results[1:])),as_of,results[0])
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), as_of)
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors

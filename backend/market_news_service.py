@@ -1,5 +1,6 @@
 """Market-source collection is independent of watchlists and UI selection."""
 import asyncio
+from isolated_io import run_io
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from email.utils import parsedate_to_datetime
@@ -26,7 +27,7 @@ class MarketNewsService:
             return await self._refresh(force=force)
 
     async def _refresh(self, *, force=False):
-        states = await asyncio.to_thread(self.store.source_states)
+        states = await run_io('news-read', self.store.source_states)
         totals = dict(fetched=0, new=0, updated=0, unchanged=0, failed=0, checked_sources=0)
         for source, config in self.collectors.items():
             now = datetime.now(timezone.utc)
@@ -39,13 +40,13 @@ class MarketNewsService:
                 continue
             state = {**old, 'checked_at': utc(now), 'status': 'refreshing'}
             totals['checked_sources'] += 1
-            await asyncio.to_thread(self.store.set_source, source, state)
+            await run_io('news-write', self.store.set_source, source, state)
             try:
                 items = await config['collect']()
                 if self.enricher:
                     items = await self.enricher(items)
                 finished = datetime.now(timezone.utc)
-                stats = await asyncio.to_thread(self.store.ingest, source, items, now=finished)
+                stats = await run_io('news-write', self.store.ingest, source, items, now=finished)
                 for key, value in stats.items():
                     totals[key] += value
                 state.update(status='available' if items else 'no_results', last_success_at=utc(finished),
@@ -66,7 +67,7 @@ class MarketNewsService:
                         pass
                 state.update(status='failed', failures=failures, error=f'HTTP {code}' if code else type(exc).__name__,
                              retry_at=utc(now + timedelta(seconds=delay)))
-            await asyncio.to_thread(self.store.set_source, source, state)
+            await run_io('news-write', self.store.set_source, source, state)
         return {**await self.status(refresh_complete=True), 'run_counts': totals}
 
     def request_refresh(self, *, force=False):
@@ -78,7 +79,7 @@ class MarketNewsService:
         return 'queued'
 
     async def status(self, *, refresh_complete=False):
-        states = await asyncio.to_thread(self.store.source_states)
+        states = await run_io('news-read', self.store.source_states)
         now = datetime.now(timezone.utc)
         sources = []
         for key, config in self.collectors.items():
@@ -104,7 +105,7 @@ class MarketNewsService:
                 'notice': '涵蓋已列出的來源；未接入的市場及個股資訊不視為完整。'}
 
     async def overview(self, **filters):
-        result = await asyncio.to_thread(self.store.query, **filters)
+        result = await run_io('news-read', self.store.query, **filters)
         status = await self.status()
         if status['status'] == 'available' and not result['total']:
             status['status'] = 'no_results'
@@ -113,7 +114,7 @@ class MarketNewsService:
     async def legacy_events(self, *, ticker=None, date_from=None, date_to=None, limit=100):
         """Direct event projection for existing event alerts; never infer issuer
         events from family or market-context relationships."""
-        rows = await asyncio.to_thread(self.store.query, kind='event', ticker=ticker,
+        rows = await run_io('news-read', self.store.query, kind='event', ticker=ticker,
                                        days=90, future_days=180, limit=100000)
         result=[]
         for row in rows['items']:

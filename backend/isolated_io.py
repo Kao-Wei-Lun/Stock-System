@@ -1,0 +1,74 @@
+"""Bounded I/O lanes: a stalled SDK must not starve local page reads.
+
+Cancellation cannot stop a native call. Keep its physical slot until completion;
+history callers additionally retain StockCandleBudget's existing shield/lock.
+"""
+import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from time import monotonic
+from weakref import WeakKeyDictionary
+
+
+class IOLane:
+    def __init__(self, name, workers=2, queue_limit=4, admission_timeout=5):
+        self.name, self.workers = name, workers
+        self.queue_limit, self.admission_timeout = queue_limit, admission_timeout
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='qv-'+name)
+        self.slots = WeakKeyDictionary()
+        self.active = self.waiting = self.rejected = self.completed = 0
+        self.last_wait_seconds = self.last_execution_seconds = 0.0
+
+    async def run(self, function, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        semaphore = self.slots.setdefault(loop, asyncio.Semaphore(self.workers))
+        if self.waiting >= self.queue_limit:
+            self.rejected += 1
+            raise TimeoutError(self.name + ' queue is full')
+        queued = monotonic()
+        self.waiting += 1
+        try:
+            await asyncio.wait_for(semaphore.acquire(), self.admission_timeout)
+        except TimeoutError:
+            self.rejected += 1
+            raise
+        finally:
+            self.waiting -= 1
+        self.last_wait_seconds = monotonic() - queued
+        self.active += 1
+        started = monotonic()
+        context = contextvars.copy_context()
+        try:
+            future = loop.run_in_executor(self.executor, context.run, partial(function, *args, **kwargs))
+        except BaseException:
+            self.active -= 1
+            semaphore.release()
+            raise
+
+        def completed(done):
+            self.active -= 1
+            self.completed += 1
+            self.last_execution_seconds = monotonic() - started
+            semaphore.release()
+            if not done.cancelled():
+                done.exception()  # Consume exceptions even after caller cancellation.
+        future.add_done_callback(completed)
+        return await asyncio.shield(future)
+
+    def status(self):
+        return {k: getattr(self, k) for k in ('workers', 'active', 'waiting', 'rejected',
+                'completed', 'last_wait_seconds', 'last_execution_seconds')}
+
+
+lanes = {name: IOLane(name, workers) for name, workers in
+         [('market-rest', 4), ('market-connect', 2), ('news-read', 2),
+          ('news-write', 1), ('flow-read', 2), ('flow-write', 1)]}
+
+
+async def run_io(lane, function, *args, **kwargs):
+    return await lanes[lane].run(function, *args, **kwargs)
+
+
+def metrics():
+    return {name: lane.status() for name, lane in lanes.items()}

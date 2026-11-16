@@ -149,6 +149,7 @@ async def system_performance():
     )
     return {
         "api": http_performance_metrics.snapshot(),
+        "io_workloads": __import__("isolated_io").metrics(),
         "database": database,
         "realtime": realtime_performance_metrics.snapshot(),
         "quote_persistence": (
