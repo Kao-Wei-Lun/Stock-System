@@ -95,7 +95,7 @@ def build_coverage(flow, breadth, stream, now):
                   'assigned':len(subscriptions['assigned_tickers']) if 'assigned_tickers' in subscriptions else None,
                   'healthy':len(subscriptions['healthy_tickers']) if 'healthy_tickers' in subscriptions else None,
                   'received':len(subscriptions['received_tickers']) if 'received_tickers' in subscriptions else None,
-                  'fresh':len(subscriptions['fresh_tickers']) if 'fresh_tickers' in subscriptions else None,
+                  'fresh_count':len(subscriptions['fresh_tickers']) if 'fresh_tickers' in subscriptions else None,
                   'freshness_seconds':subscriptions.get('freshness_seconds'),
                   'observed_windows':observed,'scope':'selected_stocks','candidate_limit':20,'tracking_limit':30},
         'notice':'普通股分母依本機有效名冊及當日排除；區間分母依來源快照，均非官方全市場完整率。成交額不是淨流入。',

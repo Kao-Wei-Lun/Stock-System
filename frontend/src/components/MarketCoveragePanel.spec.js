@@ -12,6 +12,13 @@ const response=value=>({ok:true,json:async()=>structuredClone(value)});
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
 describe('MarketCoveragePanel',()=>{
+  it('shows sampled delivery counts separately from snapshot freshness',async()=>{
+    const value=payload();Object.assign(value.stream,{received:3,fresh_count:2,fresh:true,freshness_seconds:30});
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response(value)));
+    const w=mount(MarketCoveragePanel);await flushPromises();
+    expect(w.text()).toContain('3 檔已收到本次訂閱訊息，2 檔在 30 秒內更新');
+    w.unmount();
+  });
   it('shows observation quality separately and explains collection failures',async()=>{
     const value=payload();value.runtime_version='market-coverage-v2';
     Object.assign(value.markets[0],{received_coverage_pct:95,observation_coverage_pct:94,

@@ -74,6 +74,21 @@ def test_missing_legacy_fields_stay_unknown_and_never_claim_complete():
     assert result['status']!='available'
 
 
+def test_delivery_counts_survive_presentation_and_archive_aging(tmp_path):
+    flow,breadth=payloads()
+    stream={'as_of':NOW.isoformat(),'health':{'subscriptions':{
+        'received_tickers':['A','B','C'],'fresh_tickers':['A','B'],
+        'freshness_seconds':30}}}
+    result=build_coverage(flow,breadth,stream,NOW)
+    assert result['stream']['received']==3
+    assert result['stream']['fresh_count']==2
+    assert result['stream']['fresh'] is True
+    save_coverage(tmp_path,result)
+    later=read_coverage(tmp_path,NOW+timedelta(minutes=4))
+    assert later['stream']['fresh'] is False
+    assert later['stream']['fresh_count']==2  # Sampling count, never a boolean.
+
+
 def test_archive_clock_is_not_refreshed_on_read_and_closed_session_is_historical(tmp_path):
     flow,breadth=payloads();result=build_coverage(flow,breadth,{},NOW)
     save_coverage(tmp_path,result)
