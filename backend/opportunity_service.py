@@ -212,7 +212,7 @@ class OpportunityService:
         result['collection'] = {'requested_at': requested_at.isoformat(), 'received_at': receipts,
                                 'duration_seconds': round(monotonic()-started, 3)}
         if self.capital_flow is not None:
-            work=(captured, as_of, result)
+            work=(captured, as_of, result, results[0], dict(zip(('TSE','OTC'),results[1:])))
             if self.pipeline_mode and now is None:
                 # One active analysis + one latest pending revision, never an
                 # unbounded queue. Every raw capture was durably saved above.
@@ -222,22 +222,25 @@ class OpportunityService:
                     self._flow_task=asyncio.create_task(self._drain_flow(), name='flow-analysis')
             else:
                 await self._analyse_flow(work)
-        from market_discovery import discover, save_discovery
-        # Persist collection evidence first; observation analysis/file reads must
-        # not block the event loop (and all other runtime schedules).
-        def analyse():
-            return save_discovery(self.log_dir, discover(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of,features=self._features(as_of)))
-        self._discovery = await asyncio.to_thread(analyse)
+        if self.capital_flow is None:
+            await self._analyse_discovery(results[0],dict(zip(('TSE','OTC'),results[1:])),as_of)
         return result
 
     async def _analyse_flow(self, work):
-        captured, as_of, breadth = work
+        captured, as_of, breadth, universe, snapshots = work
         from market_coverage import build_coverage, save_coverage
         result=await run_io('flow-write', self.capital_flow.ingest, {}, as_of, captured=captured)
         coverage=build_coverage(result,breadth,self.flow_stream.view(as_of) if self.flow_stream else {},as_of)
         await run_io('flow-write',save_coverage,self.log_dir,coverage)
+        await self._analyse_discovery(universe,snapshots,as_of)
         self._health['flow_analysis']={'status':'available','as_of':as_of.isoformat(),
                                       'coalesced':self._flow_coalesced}
+
+    async def _analyse_discovery(self, universe, snapshots, as_of):
+        from market_discovery import discover, save_discovery
+        def analyse():
+            return save_discovery(self.log_dir,discover(universe,snapshots,as_of,features=self._features(as_of)))
+        self._discovery=await run_io('flow-write',analyse)
 
     async def _drain_flow(self):
         while self._flow_pending is not None:

@@ -1259,6 +1259,7 @@ class FubonRealtimeSubscriptionPool:
         if not normalized or self._has_any_source(normalized):
             return
         await self._remove_assignment(normalized)
+        self._subscription_failures.pop(normalized,None)
 
     async def _refresh_ticker_assignment(self, ticker: str) -> None:
         normalized = normalize_ticker(ticker)

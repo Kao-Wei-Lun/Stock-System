@@ -51,7 +51,7 @@ class FlowReview:
                 stamp=path.stem.split('_')[-1]
                 at=aware(f'{day}T{stamp[:2]}:{stamp[2:4]}:{stamp[4:6]}+08:00')
                 boundary=at.replace(second=0,microsecond=0)+(timedelta(minutes=1) if at.second else timedelta())
-                if boundary.isoformat() not in known:
+                if boundary<=datetime.now(TZ) and boundary.isoformat() not in known:
                     points.append({'file':f'{boundary:%H%M}.json','as_of':boundary.isoformat(),
                         'cutoff':boundary.isoformat(),'availability_status':'reconstruction_candidate'})
                     known.add(boundary.isoformat())
