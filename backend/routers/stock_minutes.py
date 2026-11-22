@@ -10,6 +10,7 @@ from stock_bar_time import TZ
 from stock_minute_dataset import aware, select_observations, dataset_manifest, digest
 from stock_minute_coverage import assess, aggregate, VERSION
 from tw_trading_calendar import calendar
+from stock_minute_ingestion import SUPPORTED
 
 router=APIRouter(prefix='/api/market-data/minutes',tags=['stock-minute-research'])
 TICKER=r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$'
@@ -59,11 +60,20 @@ async def coverage(date:date, market:str|None=None, type:str|None=None, status:s
     items=[{**r,**quality.get(r['ticker'],{'status':'unknown','coverage_pct':None,'reason_codes':['not_collected']})} for r in members
            if (market is None or r.get('market')==market) and (type is None or r.get('instrument_type')==type)]
     counts=Counter(r['status'] for r in items);total=len(items)
+    # Preserve the frozen roster and legacy denominator. Unsupported instruments
+    # are a collection boundary, never evidence of complete/no-trade minutes.
+    for row in items:
+        row['collection_supported']=row.get('instrument_type') in SUPPORTED
+    supported=[r for r in items if r['collection_supported']]
+    scope={'supported_count':len(supported),'unsupported_count':total-len(supported),
+           'supported_counts':dict(Counter(r['status'] for r in supported)),
+           'unsupported_by_type':dict(Counter(r.get('instrument_type') or 'unclassified' for r in items if not r['collection_supported']))}
     applicable=sum(r.get('applicable_minutes',0) for r in items);resolved=sum(r.get('resolved_minutes',0) for r in items)
     filtered=[r for r in items if status is None or r['status']==status]
     return {'schema_version':VERSION,'date':str(date),'status':'available' if manifests else 'universe_unavailable',
             'universe_id':digest(manifests[0]) if manifests else None,
             'universe_count':total,'counts':dict(counts),'complete_instrument_pct':100*counts['complete']/total if total else None,
+            'collection_scope':scope,
             'assessed_minute_coverage_pct':100*resolved/applicable if applicable else None,
             'notice':'分鐘比例僅含已稽核區間；未收集標的仍列未知，不能視為全市場完整。',
             'items':filtered[(page-1)*page_size:page*page_size],'total':len(filtered),'page':page,

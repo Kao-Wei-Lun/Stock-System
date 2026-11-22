@@ -8,12 +8,13 @@
       <button :disabled="busy" @click="load">重新整理</button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
-    <div class="metrics"><div>研究母體<strong>{{ data.universe_count ?? '未知' }}</strong></div><div>完整標的<strong>{{ data.counts?.complete ?? '未知' }}</strong></div><div>尚待確認<strong>{{ data.counts?.unknown ?? '未知' }}</strong></div></div>
+    <div class="metrics"><div>完整名冊<strong>{{ data.universe_count ?? '未知' }}</strong></div><div>完整標的<strong>{{ data.counts?.complete ?? '未知' }}</strong></div><div>收集範圍內待確認<strong>{{ data.collection_scope ? (data.collection_scope.supported_counts.unknown ?? 0) : (data.counts?.unknown ?? '未知') }}</strong></div></div>
+    <p v-if="data.collection_scope" class="collection-scope">收集範圍 {{ data.collection_scope.supported_count }} 檔；另有 {{ data.collection_scope.unsupported_count }} 檔尚未支援收集（含其他類型或未分類商品），仍保留在完整名冊，不視為已補齊。</p>
     <p v-if="data.status === 'universe_unavailable'" role="status">該日尚未建立研究母體，不能推定沒有缺漏。</p>
     <p>{{ data.notice || '有資料不代表完整；無成交與漏收必須分開驗證。' }}</p>
     <MinuteQueueStatus v-if="expanded" :day="day" />
     <MinuteEvidenceInspector v-if="expanded" :day="day" @repair="selectRepair" />
-    <div class="table-wrap"><table v-if="data.items?.length"><thead><tr><th>標的</th><th>品質</th><th>已解釋分鐘</th><th>涵蓋率</th><th>研究資料集</th></tr></thead><tbody><tr v-for="row in data.items" :key="row.ticker"><td>{{ row.ticker }}</td><td>{{ labels[row.status] || '待查核' }}</td><td>{{ row.resolved_minutes ?? '未知' }} / {{ row.applicable_minutes ?? '未知' }}</td><td>{{ row.coverage_pct == null ? '未知' : `${row.coverage_pct.toFixed(1)}%` }}</td><td><button :disabled="busy || !data.universe_id" @click="freezeDataset(row.ticker)">保存資料集</button></td></tr></tbody></table></div>
+    <div class="table-wrap"><table v-if="data.items?.length"><thead><tr><th>標的</th><th>品質</th><th>已解釋分鐘</th><th>涵蓋率</th><th>研究資料集</th></tr></thead><tbody><tr v-for="row in data.items" :key="row.ticker"><td>{{ row.ticker }}</td><td>{{ row.collection_supported === false ? '尚未支援收集' : (labels[row.status] || '待查核') }}</td><td>{{ row.resolved_minutes ?? '未知' }} / {{ row.applicable_minutes ?? '未知' }}</td><td>{{ row.coverage_pct == null ? '未知' : `${row.coverage_pct.toFixed(1)}%` }}</td><td><button :disabled="busy || !data.universe_id || row.collection_supported === false" @click="freezeDataset(row.ticker)">保存資料集</button></td></tr></tbody></table></div>
     <p v-if="datasetId" role="status">資料集編號（供次日計畫與研究引用）：<code style="overflow-wrap:anywhere">{{ datasetId }}</code>。此編號固定保存當下版本，不代表資料完整。</p>
     <div v-if="data.total > 100" class="controls"><button :disabled="page <= 1 || busy" @click="page--; load(false)">上一頁</button><span>第 {{ page }} 頁</span><button :disabled="page*100 >= data.total || busy" @click="page++; load(false)">下一頁</button></div>
     <details ref="repairDetails"><summary>安排缺漏回補</summary><p>使用既有共用限速，先預覽範圍與請求數；不會提高下載速率。</p>
