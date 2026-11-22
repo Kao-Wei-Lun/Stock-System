@@ -23,6 +23,7 @@ MEETINGS = 'https://www.twse.com.tw/news/eventList?response=json'
 FOMC = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm'
 BLS = 'https://www.bls.gov/schedule/news_release/bls.ics'
 BEA = 'https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'
+YAHOO_MARKET = 'https://tw.stock.yahoo.com/rss?category=tw-market'
 
 
 async def download(url):
@@ -46,7 +47,11 @@ async def download(url):
 
 async def _download_once(url):
     # Bounded time/size and ordinary TLS validation; no credential or quota changes.
-    async with httpx.AsyncClient(timeout=httpx.Timeout(10,connect=5), follow_redirects=True) as client:
+    # The published Yahoo RSS endpoint serves XML to the named application
+    # client, while the default HTTPX request receives a 404 on this host.
+    headers = {'User-Agent': 'Stock-System market news reader/1.0'} if url == YAHOO_MARKET else None
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10,connect=5), follow_redirects=True,
+                                 headers=headers) as client:
         async with client.stream('GET', url) as response:
             response.raise_for_status()
             chunks, size = [], 0
@@ -304,7 +309,7 @@ def register_market_sources(service, evidence, futures):
         # CNA explicitly permits personal noncommercial RSS reading. Retain the
         # required attribution; only the headline/link is stored, not full text.
         ('cna_finance', '中央通訊社 · 產經證券', 'https://feeds.feedburner.com/rsscna/finance', ['TW','GLOBAL'], 'news'),
-        ('yahoo_market', 'Yahoo 股市市場新聞', 'https://tw.stock.yahoo.com/rss?category=tw-market', ['TW','GLOBAL'], 'news'),
+        ('yahoo_market', 'Yahoo 股市市場新聞', YAHOO_MARKET, ['TW','GLOBAL'], 'news'),
         ('twse_news', '證交所新聞', 'https://www.twse.com.tw/rwd/zh/news/feed?type=rss', ['TW'], 'news'),
         ('fed_press', 'Fed 官方發布', 'https://www.federalreserve.gov/feeds/press_all.xml', ['US','GLOBAL'], 'announcement'),
     ]

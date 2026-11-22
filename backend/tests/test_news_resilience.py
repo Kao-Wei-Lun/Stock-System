@@ -5,6 +5,26 @@ import pytest
 import market_news_sources as sources
 
 
+@pytest.mark.anyio
+async def test_yahoo_uses_named_client_only_on_published_rss_endpoint(monkeypatch):
+    async def serve(request):
+        named = request.headers['user-agent'].startswith('Stock-System ')
+        if str(request.url) == sources.YAHOO_MARKET and not named:
+            return httpx.Response(404)
+        if str(request.url) != sources.YAHOO_MARKET:
+            assert not named
+        return httpx.Response(200, text='<rss><channel><item><title>Example</title>'
+                              '<link>https://tw.stock.yahoo.com/news/example</link>'
+                              '</item></channel></rss>')
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(sources.httpx, 'AsyncClient',
+                        lambda **kwargs: client(transport=httpx.MockTransport(serve), **kwargs))
+    rows = await sources.collect_feed(sources.YAHOO_MARKET, ['TW', 'GLOBAL'])
+    assert [row['title'] for row in rows] == ['Example']
+    await sources.download('https://example.com/rss')
+
+
 def calendar(day='Friday, July 10, 2026'):
     return f'<p>NOTE: All times on calendar are Eastern Time.</p><table><tr><th>Date</th><th>Time</th><th>Release</th></tr><tr><td>{day}</td><td>08:30 AM</td><td>Employment Situation</td></tr></table>'
 
