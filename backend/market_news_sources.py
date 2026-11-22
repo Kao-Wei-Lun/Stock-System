@@ -16,6 +16,7 @@ import httpx
 from bs4 import BeautifulSoup
 from company_evidence import SOURCES, roc_date
 from market_importance import revenue_evidence
+from omb_calendar import INDEX as OMB_INDEX, documents as omb_documents, read_pdf as read_omb_pdf
 
 TWSE_DIV = 'https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL'
 TPEX_DIV = 'https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost'
@@ -26,13 +27,13 @@ BEA = 'https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'
 YAHOO_MARKET = 'https://tw.stock.yahoo.com/rss?category=tw-market'
 
 
-async def download(url):
+async def download(url, *, binary=False):
     # Retry transient transport/5xx failures once, never repeat 403/429 here.
     # Source-level backoff remains authoritative and has its own Retry-After.
     for attempt in range(2):
         try:
             async with asyncio.timeout(15):
-                return await _download_once(url)
+                return await _download_once(url, binary=True) if binary else await _download_once(url)
         except (httpx.TransportError,httpx.HTTPStatusError,TimeoutError) as exc:
             code=getattr(getattr(exc,'response',None),'status_code',None)
             stage=('connect_timeout' if isinstance(exc,httpx.ConnectTimeout) else
@@ -45,7 +46,7 @@ async def download(url):
             await asyncio.sleep(1)
 
 
-async def _download_once(url):
+async def _download_once(url, *, binary=False):
     # Bounded time/size and ordinary TLS validation; no credential or quota changes.
     # The published Yahoo RSS endpoint serves XML to the named application
     # client, while the default HTTPX request receives a 404 on this host.
@@ -57,10 +58,11 @@ async def _download_once(url):
             chunks, size = [], 0
             async for chunk in response.aiter_bytes():
                 size += len(chunk)
-                if size > 8_000_000:
+                if size > (2_000_000 if binary else 8_000_000):
                     raise ValueError('source_size_limit')
                 chunks.append(chunk)
-            return b''.join(chunks).decode('utf-8-sig')
+            payload = b''.join(chunks)
+            return payload if binary else payload.decode('utf-8-sig')
 
 
 def rss_page(text, url, markets, kind='news'):
@@ -260,6 +262,18 @@ async def collect_bls(fetch=download,now=None):
             raise
 
 
+async def collect_omb(fetch=download, now=None):
+    from isolated_io import run_io
+
+    today = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo('America/New_York')).date()
+    urls = omb_documents(await fetch(OMB_INDEX), {today.year, today.year + 1})
+    rows = []
+    for year, url in sorted(urls.items()):
+        payload = await fetch(url, binary=True)
+        rows.extend(await run_io('official-data', read_omb_pdf, payload, year, url))
+    return [row for row in rows if row['event_date'] >= today.isoformat()]
+
+
 def register_market_sources(service, evidence, futures):
     import json
     async def parsed(url, parser):
@@ -328,6 +342,8 @@ def register_market_sources(service, evidence, futures):
     async def bls(): return await collect_bls()
     service.register('fomc',fomc,label='FOMC 會議日程',markets=['US','GLOBAL'],interval=86400,coverage='官方會議日期，時刻未定')
     service.register('bls',bls,label='BLS 經濟數據日程',markets=['US','GLOBAL'],interval=86400,coverage='官方 ICS／官方年度日程備援；皆被拒絕時保留舊資料並標示失敗')
+    service.register('omb_pfei',collect_omb,label='OMB 美國經濟指標預定日程',markets=['US','GLOBAL'],interval=86400,
+        coverage='官方年度 PDF 的 CPI、PPI 與就業報告預定日期；以 BLS 最新公告為準')
     service.register('bea',collect_bea,label='BEA 經濟數據日程',markets=['US','GLOBAL'],interval=21600,
         coverage='BEA 官方 GDP、個人所得與支出等發布日程；不包含 BLS CPI／就業日程')
     service.register('taifex_expiry',expiry,label='台指期貨契約到期',markets=['TW'],interval=21600,coverage='富邦 TXF／MXF／TMF 月契約 metadata；非全部衍生品')

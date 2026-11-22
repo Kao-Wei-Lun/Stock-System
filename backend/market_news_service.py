@@ -105,6 +105,8 @@ class MarketNewsService:
         for source in sources:
             if source['source']=='yahoo_market':
                 source['alternative_sources']=[k for k in ('cna_finance','twse_news') if k in healthy_ids]
+            if source['source']=='bls' and 'omb_pfei' in healthy_ids:
+                source['alternative_sources']=['omb_pfei']
         running = not refresh_complete and self._task is not None and not self._task.done()
         healthy = sum(s['status'] in ('available', 'no_results') for s in sources)
         return {'status': 'refreshing' if running else 'not_synced' if not sources or not states else

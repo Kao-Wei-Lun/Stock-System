@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from zoneinfo import ZoneInfo
 from market_news_entities import relate
 from market_importance import with_assessment
+from omb_calendar import bls_release_key
 from collections import Counter
 
 from news_identity import canonicalize_news_url
@@ -148,7 +149,12 @@ class MarketIntelligenceStore:
         now = datetime.fromisoformat(utc(cutoff)).astimezone(ZoneInfo('Asia/Taipei'))
         low, high = (now - timedelta(days=days)).date().isoformat(), (now + timedelta(days=future_days)).date().isoformat()
         records = []
-        for item in self.records(cutoff=now, kind=kind):
+        latest = self.records(cutoff=now, kind=kind)
+        confirmed_releases = {bls_release_key(item) for item in latest
+                              if item['source'] == 'bls' and item['kind'] == 'event' and item.get('event_time')}
+        for item in latest:
+            if item['source'] == 'omb_pfei' and (item.get('release_series'), item.get('release_month')) in confirmed_releases:
+                continue
             stamp = item.get('event_date') if item['kind'] == 'event' else datetime.fromisoformat(item.get('published_at') or item['available_at']).astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
             if not stamp or not low <= stamp <= (high if item['kind'] == 'event' else now.date().isoformat()):
                 continue

@@ -12,3 +12,4 @@ cryptography==44.0.2
 yfinance>=0.2.55,<0.3.0
 FinMind>=1.7.0,<2.0.0
 SQLAlchemy>=2.0.0,<3.0.0
+pypdf==6.21.4

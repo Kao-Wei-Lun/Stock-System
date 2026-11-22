@@ -50,6 +50,20 @@ def test_official_calendar_requires_timezone_schema_and_converts_dst():
     with pytest.raises(ValueError):sources.bls_html_calendar('<html>Access denied</html>','https://www.bls.gov/')
 
 
+def test_omb_calendar_keeps_tentative_dates_and_rejects_incomplete_month_columns():
+    from omb_calendar import SERIES, parse_schedule
+
+    page = ('PRINCIPAL FEDERAL ECONOMIC INDICATORS FOR 2027\n'
+            'DEPT JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC\nBUREAU OF LABOR STATISTICS\n')
+    page += ''.join(f'{name} \n(Data are for previous month) \n' + ' 8' * 12 + '\n' for name in SERIES)
+    rows = parse_schedule([page], 2027, 'https://www.whitehouse.gov/sample.pdf', 'hash')
+    assert len(rows) == 36
+    assert rows[0]['release_month'] == '2027-01' and rows[0]['event_date'] == '2027-01-08'
+    assert rows[0]['event_time'] is None and rows[0]['document_sha256'] == 'hash'
+    with pytest.raises(ValueError, match='month_columns'):
+        parse_schedule([page.replace(' 8' * 12, ' 8' * 11, 1)], 2027, 'url', 'hash')
+
+
 @pytest.mark.anyio
 async def test_bls_fallback_preserves_official_identity_and_denial():
     async def fetch(url):
