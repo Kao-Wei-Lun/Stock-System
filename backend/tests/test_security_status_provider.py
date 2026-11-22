@@ -102,3 +102,17 @@ def test_corporate_action_uses_trading_dates_not_shareholder_book_closure():
     assert not parse_events('twse_corporate_halts',payload,date(2026,10,16))
     payload['data'][0][2]='Trading of the old stocks will be suspended; dates not confirmed.'
     with pytest.raises(ValueError):parse_events('twse_corporate_halts',payload,date(2026,10,16))
+
+
+@pytest.mark.parametrize('dates', ['12/3, 2026 to 12/11, 2026', '12/3 ,2026 to 12/11 , 2026'])
+def test_corporate_numeric_dates_preserve_trading_interval(dates):
+    subject = ('Example (code:2431) transfer book closed from 12/7, 2026 to 12/11, 2026. '
+               'Trading of the old stocks will be suspended during the period of '+dates+'.')
+    payload = {'stat':'ok','fields':['Issuing Date','Reference No.','Subject','id'],'total':1,
+               'data':[['2026/11/18','1150023254',subject,'notice-id']]}
+    event = parse_events('twse_corporate_halts',payload,date(2026,11,23))[0]
+    assert event['ticker']=='2431.TW'
+    assert event['effective_from']==datetime(2026,12,3)
+    assert event['effective_to']==datetime(2026,12,12)
+    payload['data'][0][2]=subject.replace(dates,'13/3, 2026 to 13/11, 2026')
+    with pytest.raises(ValueError):parse_events('twse_corporate_halts',payload,date(2026,11,23))

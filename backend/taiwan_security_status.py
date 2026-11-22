@@ -7,6 +7,7 @@ import unicodedata
 from datetime import date, datetime, time, timedelta
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+from isolated_io import run_io
 
 
 def exchange_date(value):
@@ -140,7 +141,9 @@ def parse_events(kind, payload, as_of):
     elif kind == 'twse_corporate_halts':
         rows = table_rows(payload,['Issuing Date','Reference No.','Subject','id'])
         if payload.get('total') != len(rows): raise ValueError('Incomplete official announcement list')
-        stamp = r'([A-Za-z]+\s+\d{1,2},\s*\d{4})'
+        # The official English feed also uses month/day, year. Only accept
+        # explicit dated trading suspensions; never guess a missing year/date.
+        stamp = r'((?:[A-Za-z]+\s+\d{1,2}|\d{1,2}/\d{1,2})\s*,\s*\d{4})'
         for r in rows:
             subject = re.sub(r'\s+',' ',r['Subject']).strip()
             # Only an explicit old-share TRADING suspension qualifies. Transfer
@@ -152,7 +155,8 @@ def parse_events(kind, payload, as_of):
             code = re.search(r'\bcode\s*[:：]\s*(\d{4})\b',subject,re.I)
             if not match or not code or exchange_date(r['Issuing Date']) > as_of:
                 raise ValueError('Corporate trading suspension needs review')
-            start, last = [datetime.strptime(re.sub(r',\s*',', ',v),'%B %d, %Y') for v in match.groups()]
+            start, last = [datetime.strptime(re.sub(r'\s*,\s*',', ',v),
+                          '%m/%d, %Y' if '/' in v else '%B %d, %Y') for v in match.groups()]
             add(code[1],'TSE','suspended',start,last+timedelta(days=1),r)
     else:
         raise ValueError('Unsupported official status source')
@@ -197,7 +201,7 @@ class TaiwanSecurityStatusService:
             for source, kind, url in specs:
                 payload = None
                 try:
-                    payload = await asyncio.to_thread(self.fetch,url)
+                    payload = await run_io('official-data',self.fetch,url)
                     if kind == 'tpex_delisted' and str(payload.get('date')) != source.rsplit('_',1)[1]:
                         raise ValueError('Delisting response year mismatch')
                     events = parse_events(kind,payload,day)
