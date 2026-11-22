@@ -18,9 +18,12 @@ class MarketNewsService:
         self._lock = asyncio.Lock()
         self.enricher = None
 
-    def register(self, source, collector, *, label, markets, interval=600, coverage='latest_feed'):
+    def register(self, source, collector, *, label, markets, interval=600, coverage='latest_feed',
+                 request_profile=None):
         self.collectors[source] = {'collect': collector, 'label': label, 'markets': markets,
                                    'interval_seconds': interval, 'coverage': coverage}
+        if request_profile:
+            self.collectors[source]['request_profile'] = request_profile
 
     async def refresh(self, *, force=False):
         async with self._lock:
@@ -32,13 +35,21 @@ class MarketNewsService:
         for source, config in self.collectors.items():
             now = datetime.now(timezone.utc)
             old = states.get(source, {})
-            # User refresh never bypasses rate-limit backoff or the minimum gap.
-            if old.get('retry_at') and old['retry_at'] > utc(now):
+            # A changed request may recheck a cached missing resource once.
+            # Server Retry-After and access/rate-limit failures remain binding.
+            profile = config.get('request_profile')
+            error_detail = old.get('error_detail') or {}
+            stale_not_found = (profile and profile != old.get('request_profile')
+                               and error_detail.get('http_status') == 404
+                               and not error_detail.get('retry_after_supplied'))
+            if old.get('retry_at') and old['retry_at'] > utc(now) and not stale_not_found:
                 continue
-            gap = max(60, 60 if force else config['interval_seconds'])
+            gap = 60 if force or stale_not_found else max(60, config['interval_seconds'])
             if old.get('checked_at') and (now - datetime.fromisoformat(old['checked_at'])).total_seconds() < gap:
                 continue
             state = {**old, 'checked_at': utc(now), 'status': 'refreshing'}
+            if profile:
+                state['request_profile'] = profile
             totals['checked_sources'] += 1
             await run_io('news-write', self.store.set_source, source, state)
             try:
@@ -71,7 +82,8 @@ class MarketNewsService:
                     except (TypeError, ValueError):
                         pass
                 state.update(status='failed', failures=failures, error=f'HTTP {code}' if code else type(exc).__name__,
-                             error_detail=getattr(exc,'source_diagnostics',{'stage':type(exc).__name__}),
+                             error_detail={**getattr(exc,'source_diagnostics',{'stage':type(exc).__name__}),
+                                           'retry_after_supplied':bool(retry)},
                              retry_at=utc(now + timedelta(seconds=delay)))
             await run_io('news-write', self.store.set_source, source, state)
         return {**await self.status(refresh_complete=True), 'run_counts': totals}

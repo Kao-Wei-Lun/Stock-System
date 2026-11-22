@@ -1,4 +1,4 @@
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 from unittest.mock import AsyncMock
 import httpx
 import pytest
@@ -23,6 +23,27 @@ async def test_yahoo_uses_named_client_only_on_published_rss_endpoint(monkeypatc
     rows = await sources.collect_feed(sources.YAHOO_MARKET, ['TW', 'GLOBAL'])
     assert [row['title'] for row in rows] == ['Example']
     await sources.download('https://example.com/rss')
+
+
+@pytest.mark.anyio
+async def test_changed_news_request_rechecks_only_cached_404_once(tmp_path):
+    from market_news_service import MarketNewsService
+
+    service=MarketNewsService(tmp_path/'archive.sqlite')
+    now=datetime.now(timezone.utc)
+    calls={}
+    for name,code,retry_after in [('old_404',404,False),('retry_after',404,True),('rate_limit',429,False),('denied',403,False)]:
+        request=httpx.Request('GET','https://example.com/rss')
+        error=httpx.HTTPStatusError('failed',request=request,response=httpx.Response(code,request=request))
+        error.source_diagnostics={'http_status':code}
+        calls[name]=AsyncMock(side_effect=error)
+        service.register(name,calls[name],label=name,markets=['TW'],request_profile='new')
+        service.store.set_source(name,{'checked_at':(now-timedelta(minutes=2)).isoformat(),
+            'retry_at':(now+timedelta(minutes=10)).isoformat(),'status':'failed',
+            'error_detail':{'http_status':code,'retry_after_supplied':retry_after}})
+    await service.refresh()
+    await service.refresh(force=True)
+    assert {name:call.await_count for name,call in calls.items()}=={'old_404':1,'retry_after':0,'rate_limit':0,'denied':0}
 
 
 def calendar(day='Friday, July 10, 2026'):

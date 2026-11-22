@@ -329,7 +329,8 @@ def register_market_sources(service, evidence, futures):
     ]
     for source, label, url, markets, kind in feeds:
         service.register(source, lambda u=url,m=markets,k=kind: collect_feed(u,m,k), label=label,
-            markets=markets, interval=600, coverage='來源最新 feed 全頁；不保證歷史回補或所有公司新聞')
+            markets=markets, interval=600, coverage='來源最新 feed 全頁；不保證歷史回補或所有公司新聞',
+            **({'request_profile':'named_yahoo_rss_v1'} if source=='yahoo_market' else {}))
     for source in SOURCES:
         service.register(source, lambda s=source: company(s), label=('上市' if source.startswith('twse') else '上櫃') + ('月營收' if 'revenue' in source else '重大訊息'),
             markets=['TW'], interval=1800, coverage='既有官方整批公司證據；每 30 分鐘檢查')
