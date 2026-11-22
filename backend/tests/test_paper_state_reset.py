@@ -43,13 +43,19 @@ class Db:
 async def test_preview_then_targeted_reset_keeps_configuration_and_other_bots(tmp_path):
     for name in ('4.json', '4.tmp', '4.rollover-abc.json', '5.json', '14.json', 'unrelated.json'):
         (tmp_path / name).write_text('old')
+    recovery = tmp_path / 'recovery'
+    recovery.mkdir()
+    for name in ('4.json', '5.json'):
+        (recovery / name).write_text('prior experiment')
     db, guard = Db(), Mock()
-    preview = await reset_selected(db, [4], tmp_path, guard=guard)
+    preview = await reset_selected(db, [4], tmp_path, guard=guard, recovery_folder=recovery)
     assert not db.commands and (tmp_path / '4.json').exists()
-    result = await reset_selected(db, [4], tmp_path, apply=True, guard=guard)
+    assert preview['recovery_files'] == ['4.json'] and (recovery / '4.json').exists()
+    result = await reset_selected(db, [4], tmp_path, apply=True, guard=guard, recovery_folder=recovery)
     assert result['verified'] and result['config_sha256'] == preview['config_sha256']
     assert db.committed and not db.rolled_back
-    assert sorted(p.name for p in tmp_path.iterdir()) == ['14.json', '5.json', 'unrelated.json']
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['14.json', '5.json', 'recovery', 'unrelated.json']
+    assert sorted(p.name for p in recovery.iterdir()) == ['5.json']
     assert len(db.commands) == len(TABLES) + 1
     for sql, params in db.commands:
         assert 'owner_id' in sql and params[-2:] == (1, 4)

@@ -62,7 +62,23 @@ def config_hash(rows):
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def reset_selected(db, ids, folder, *, apply=False, guard=assert_service_stopped):
+def recovery_files(folder, ids):
+    if folder is None:
+        return []
+    root = Path(folder).resolve()
+    files = []
+    for bot_id in ids:
+        path = root / f'{bot_id}.json'
+        if path.is_symlink() or path.resolve().parent != root:
+            raise ValueError('恢復紀錄路徑超出指定目錄')
+        if path.exists():
+            if not path.is_file():
+                raise ValueError('恢復紀錄不是一般檔案')
+            files.append(path)
+    return files
+
+
+async def reset_selected(db, ids, folder, *, apply=False, guard=assert_service_stopped, recovery_folder=None):
     ids = normalize_ids(ids)
     guard()
     placeholders = ','.join(['%s'] * len(ids))
@@ -73,12 +89,14 @@ async def reset_selected(db, ids, folder, *, apply=False, guard=assert_service_s
     if [row['id'] for row in rows] != ids or any(row['mode'] != 'realtime' for row in rows):
         raise ValueError('找不到指定的本機即時模擬 Bot；未修改資料')
     files = checkpoint_files(folder, ids)
+    recovery = recovery_files(recovery_folder, ids)
     counts = {}
     for table in TABLES:
         result = await db._fetchall(f'SELECT COUNT(*) AS n FROM `{table}` WHERE {where}', params)
         counts[table] = int(result[0]['n'])
     result = {'mode': 'apply' if apply else 'preview', 'bot_ids': ids,
               'rows': counts, 'checkpoint_files': [p.name for p in files],
+              'recovery_files': [p.name for p in recovery],
               'config_sha256': config_hash(rows)}
     if not apply:
         return result
@@ -95,9 +113,9 @@ async def reset_selected(db, ids, folder, *, apply=False, guard=assert_service_s
             f'WHERE `owner_id`=%s AND `id` IN ({placeholders})', ('idle', *params))
     # Service remains stopped throughout. A filesystem failure is explicit;
     # the command can be rerun, and must not start a bot with leftover state.
-    for path in files:
+    for path in files + recovery:
         path.unlink()
-    if checkpoint_files(folder, ids):
+    if checkpoint_files(folder, ids) or recovery_files(recovery_folder, ids):
         raise RuntimeError('仍有續接檔；保持停機並重新執行清理')
     after = await db._fetchall(query, params)
     if config_hash(after) != result['config_sha256']:
@@ -112,7 +130,8 @@ async def run(args):
     assert_service_stopped()
     await db.connect()
     try:
-        return await reset_selected(db, args.bot, ROOT / '.runtime/paper-checkpoints', apply=args.apply)
+        return await reset_selected(db, args.bot, ROOT / '.runtime/paper-checkpoints', apply=args.apply,
+                                    recovery_folder=ROOT / '.runtime/paper-recovery')
     finally:
         await db.close()
 
