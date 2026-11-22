@@ -22,6 +22,7 @@ TPEX_DIV = 'https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost'
 MEETINGS = 'https://www.twse.com.tw/news/eventList?response=json'
 FOMC = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm'
 BLS = 'https://www.bls.gov/schedule/news_release/bls.ics'
+BEA = 'https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'
 
 
 async def download(url):
@@ -166,7 +167,7 @@ def fomc_calendar(text):
     return items
 
 
-def bls_calendar(text):
+def bls_calendar(text, *, default_url=BLS):
     if 'BEGIN:VCALENDAR' not in text:
         raise ValueError('invalid_ics')
     text = re.sub(r'\r?\n[ \t]', '', text)
@@ -189,9 +190,21 @@ def bls_calendar(text):
         if 'RRULE' in fields:
             raise ValueError('ics_recurrence_requires_expansion')
         rows.append(dict(source_id=fields['UID'], kind='event', event_type='macro',
-            title=fields['SUMMARY'], url=fields.get('URL', BLS), published_at=None,
+            title=fields['SUMMARY'], url=fields.get('URL', default_url), published_at=None,
             event_date=day, event_time=event_time, original_timezone=tz.group(1) if tz else 'UTC' if event_time else 'date_only',
             original_date=stamp, markets=['US', 'GLOBAL'], entities=[], importance='high'))
+    return rows
+
+
+async def collect_bea(fetch=download):
+    # BEA is a distinct official publisher; its GDP/PCE calendar does not
+    # replace missing BLS CPI/employment releases or imply BLS has recovered.
+    rows=bls_calendar(await fetch(BEA),default_url=BEA)
+    if not rows:raise ValueError('bea_calendar_empty')
+    for row in rows:
+        row.update(source_class='official',retrieval_method='official_ics',
+            title=re.sub(r'\\([,;\\])',r'\1',row['title']),
+            summary='美國經濟分析局官方發布日程；發布時間採來源時區，非數據公布結果，不能取代 BLS 日程。')
     return rows
 
 
@@ -310,4 +323,6 @@ def register_market_sources(service, evidence, futures):
     async def bls(): return await collect_bls()
     service.register('fomc',fomc,label='FOMC 會議日程',markets=['US','GLOBAL'],interval=86400,coverage='官方會議日期，時刻未定')
     service.register('bls',bls,label='BLS 經濟數據日程',markets=['US','GLOBAL'],interval=86400,coverage='官方 ICS／官方年度日程備援；皆被拒絕時保留舊資料並標示失敗')
+    service.register('bea',collect_bea,label='BEA 經濟數據日程',markets=['US','GLOBAL'],interval=21600,
+        coverage='BEA 官方 GDP、個人所得與支出等發布日程；不包含 BLS CPI／就業日程')
     service.register('taifex_expiry',expiry,label='台指期貨契約到期',markets=['TW'],interval=21600,coverage='富邦 TXF／MXF／TMF 月契約 metadata；非全部衍生品')

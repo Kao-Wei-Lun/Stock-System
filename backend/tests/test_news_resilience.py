@@ -9,6 +9,19 @@ def calendar(day='Friday, July 10, 2026'):
     return f'<p>NOTE: All times on calendar are Eastern Time.</p><table><tr><th>Date</th><th>Time</th><th>Release</th></tr><tr><td>{day}</td><td>08:30 AM</td><td>Employment Situation</td></tr></table>'
 
 
+@pytest.mark.anyio
+async def test_bea_keeps_own_identity_unfolding_and_utc_dates():
+    text='BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:gdp\nSUMMARY:GDP\\, 3rd Quar\n ter\nDTSTART;VALUE=DATE-TIME:20261125T133000Z\nEND:VEVENT\nEND:VCALENDAR'
+    rows=await sources.collect_bea(fetch=AsyncMock(return_value=text))
+    assert rows[0]['url']==sources.BEA
+    assert rows[0]['title']=='GDP, 3rd Quarter'
+    assert rows[0]['event_time']=='2026-11-25T13:30:00+00:00'
+    assert rows[0]['source_class']=='official'
+    assert 'BLS' in rows[0]['summary']
+    with pytest.raises(ValueError):
+        await sources.collect_bea(fetch=AsyncMock(return_value='<html>unavailable</html>'))
+
+
 def test_official_calendar_requires_timezone_schema_and_converts_dst():
     row=sources.bls_html_calendar(calendar(),'https://www.bls.gov/schedule/2026/home.htm')[0]
     assert row['event_time']=='2026-07-10T08:30:00-04:00'
