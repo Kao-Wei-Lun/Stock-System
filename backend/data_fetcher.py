@@ -87,8 +87,9 @@ def ticker_candidates(ticker: str) -> List[str]:
 
 
 class DataFetcher:
-    def __init__(self):
+    def __init__(self, *, quote_lane=None):
         self._semaphore = asyncio.Semaphore(1)
+        self._quote_lane = quote_lane
 
     async def fetch_and_store(
         self,
@@ -197,7 +198,11 @@ class DataFetcher:
             last_exc = None
             for candidate in candidates:
                 try:
-                    data = await loop.run_in_executor(None, self._quote_sync, candidate)
+                    if self._quote_lane:
+                        from isolated_io import run_io
+                        data = await run_io(self._quote_lane, self._quote_sync, candidate)
+                    else:
+                        data = await loop.run_in_executor(None, self._quote_sync, candidate)
                     if data:
                         break
                 except Exception as exc:

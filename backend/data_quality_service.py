@@ -46,7 +46,8 @@ class DataQualityService:
 
         if self.flow_storage_provider is not None:
             try:
-                components['flow_storage'] = await asyncio.to_thread(self.flow_storage_provider)
+                from isolated_io import run_io
+                components['flow_storage'] = await run_io('flow-read',self.flow_storage_provider)
             except Exception:
                 components['flow_storage'] = _component('error','封存容量檢查失敗，請檢查容量設定與檔案存取權限')
 

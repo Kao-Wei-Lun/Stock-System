@@ -248,7 +248,8 @@ def register_market_sources(service, evidence, futures):
         return [{**r, 'source_class':'official'} for r in parser(json.loads(await download(url)))]
     async def company(source):
         await evidence.refresh()
-        snapshot = await asyncio.to_thread(evidence.read, datetime.now(timezone.utc))
+        from isolated_io import run_io
+        snapshot = await run_io('news-read', evidence.read, datetime.now(timezone.utc))
         state = next((s for s in snapshot['sources'] if s['source'] == source), {})
         if snapshot['status'] != 'available' or state.get('status') != 'available':
             raise RuntimeError('company_evidence_source_unavailable')

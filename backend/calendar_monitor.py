@@ -78,7 +78,9 @@ def status(directory=None):
     except (OSError,ValueError):return {'status':'not_checked','notice':'官方公告尚未檢查，無法確認臨時異動。'}
 
 
-async def refresh_async():return await asyncio.to_thread(refresh)
+async def refresh_async():
+    from isolated_io import run_io
+    return await run_io('calendar', refresh)
 
 
 def confirm_notice(notice_id,day,decision,directory=None,overrides=None):

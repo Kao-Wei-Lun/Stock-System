@@ -3,6 +3,8 @@ def scheduler_data_health(summary):
     warnings = [];notes=[]
     for name, job in summary.get('jobs', {}).items():
         details = job.get('details') or {}
+        if job.get('last_error'):
+            warnings.append(f"資料工作 {name} 最近失敗：{job['last_error']}")
         if name == 'opportunity-market':
             market=details.get('market') or {}
             if market.get('source_errors'):

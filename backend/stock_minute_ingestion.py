@@ -51,6 +51,7 @@ class MinuteIngestion:
         self.lock=asyncio.Lock();self.budget=budget;self.last_status={'version':VERSION,'state':'not_started'}
         self._seeded_dates=set()
         self._storage_cache=None
+        self._storage_task=None
         from minute_archive import MinuteArchive
         self.archive=MinuteArchive(self.folder/'minute_evidence')
         self.db.minute_archive=self.archive
@@ -81,12 +82,19 @@ class MinuteIngestion:
     async def storage_status(self):
         now=monotonic()
         if self._storage_cache and now-self._storage_cache[0]<60:return self._storage_cache[1]
-        value=await asyncio.to_thread(self.capacity)
+        if self._storage_task is None or self._storage_task.done():
+            self._storage_task=asyncio.create_task(self._refresh_storage())
+            self._storage_task.add_done_callback(lambda t:t.exception() if not t.cancelled() else None)
+        return await asyncio.shield(self._storage_task)
+
+    async def _refresh_storage(self):
+        from isolated_io import run_io
+        value=await run_io('minute-storage',self.capacity)
         value['database_bytes']=await self.db.minute_storage_bytes()
         value['allowed']=value['allowed'] and value['database_bytes']+value['used_bytes']<value['budget_bytes']
         value['used_pct']=100*(value['database_bytes']+value['used_bytes'])/value['budget_bytes']
         value['warning']=value['used_pct']>=80
-        self._storage_cache=(now,value)
+        self._storage_cache=(monotonic(),value)
         return value
 
     async def capture(self, payload, ticker, *, contract=None):

@@ -47,6 +47,7 @@ class BackgroundTaskService:
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger(__name__))
     _tracked_sync_lock: asyncio.Lock = field(init=False, repr=False)
     _macro_checked_at: float = field(default=-3600, init=False, repr=False)
+    _macro_task: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._tracked_sync_lock = asyncio.Lock()
@@ -192,16 +193,27 @@ class BackgroundTaskService:
         market_news_service.request_refresh()
         refresh_task = market_news_service._task
         macro_items = []
-        if time.monotonic() - getattr(self, '_macro_checked_at', -3600) >= 3600:
+        if (self._macro_task is None or self._macro_task.done()) and time.monotonic() - self._macro_checked_at >= 3600:
             self._macro_checked_at = time.monotonic()
+            self._macro_task = asyncio.create_task(self.macro_snapshot_provider.sync_macro_snapshots(), name='macro-snapshot-refresh')
+            self._macro_task.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
+        macro_status = 'not_started'
+        if self._macro_task is not None:
             try:
-                macro_items = await self.macro_snapshot_provider.sync_macro_snapshots()
+                # Never let slow macro quotes prevent the next news dispatch.
+                # Shield retains the one real task; no duplicate request after timeout.
+                macro_items = await asyncio.wait_for(asyncio.shield(self._macro_task), timeout=2)
+                macro_status = 'available'
+            except TimeoutError:
+                macro_status = 'running'
             except Exception as exc:
+                macro_status = 'failed'
                 self.logger.warning('Macro snapshot failed: %s', type(exc).__name__)
         summary = await refresh_task
         return {
             "reason": reason,
             "macro_count": len(macro_items),
+            "macro_status": macro_status,
             "scope": "market_wide",
             "counts": summary.get('run_counts', {}),
             "source_status": summary['status'],

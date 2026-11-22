@@ -53,7 +53,7 @@ async def _enrich_market_items(items):
     from market_news_entities import enrich
     # One bulk local metadata read, no remote ticker queries or watchlist limit.
     roster = await db._fetchall('SELECT ticker,name,sector FROM stock_info')
-    return await __import__('asyncio').to_thread(enrich, items, roster)
+    return await __import__('isolated_io').run_io('news-enrich', enrich, items, roster)
 market_news_service.enricher = _enrich_market_items
 
 
@@ -99,7 +99,7 @@ external_notifier = ExternalNotificationDispatcher.from_env()
 alert_engine = AlertEngine(db, quote_provider, external_notifier=external_notifier)
 market_event_provider = MarketEventProvider()
 news_provider = NewsProvider()
-macro_snapshot_provider = MacroSnapshotProvider(fetcher)
+macro_snapshot_provider = MacroSnapshotProvider(DataFetcher(quote_lane='macro-read'))
 fundamentals_provider = FundamentalsProvider()
 taiwan_chip_provider = TaiwanChipProvider(fetcher)
 from report_data_repair import ReportDataRepair

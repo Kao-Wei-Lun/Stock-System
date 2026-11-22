@@ -69,7 +69,8 @@ class CompanyEvidenceService:
                 with urllib.request.urlopen(url,context=context,timeout=15) as response:return json.load(response)
             for source,(url,_,_) in SOURCES.items():
                 try:
-                    payload=await asyncio.to_thread(fetch,url)
+                    from isolated_io import run_io
+                    payload=await run_io('official-data',fetch,url)
                     rows=parse(payload,source,now.isoformat())
                     for r in rows:
                         if r['evidence_id'] in known:r['available_at']=known[r['evidence_id']]['available_at']

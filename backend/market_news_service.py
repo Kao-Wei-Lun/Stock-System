@@ -42,9 +42,12 @@ class MarketNewsService:
             totals['checked_sources'] += 1
             await run_io('news-write', self.store.set_source, source, state)
             try:
-                items = await config['collect']()
-                if self.enricher:
-                    items = await self.enricher(items)
+                # One unresponsive source must not stop every later publisher.
+                # No partially collected source is committed on timeout.
+                async with asyncio.timeout(config.get('timeout_seconds', 90)):
+                    items = await config['collect']()
+                    if self.enricher:
+                        items = await self.enricher(items)
                 finished = datetime.now(timezone.utc)
                 stats = await run_io('news-write', self.store.ingest, source, items, now=finished)
                 for key, value in stats.items():
