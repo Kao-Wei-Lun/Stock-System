@@ -212,9 +212,18 @@ async def diagnostics(ticker:str=Query(pattern=TICKER), date:date=Query(), cutof
 
 
 @router.get('/source-gaps')
-async def source_gaps(ticker:str=Query(pattern=TICKER),date:date=Query()):
-    from stock_minute_gap_audit import audit
-    try:return await audit(minute_ingestion,ticker,str(date))
+async def source_gaps(ticker:str=Query(pattern=TICKER),date:date=Query(),include_stream:bool=False):
+    from stock_minute_gap_audit import audit, stream_evidence
+    try:
+        result = await audit(minute_ingestion,ticker,str(date))
+        if include_stream and result['status']=='checked':
+            from isolated_io import run_io
+            try:
+                result['stream_evidence'] = await run_io('flow-read', stream_evidence, minute_ingestion.folder,
+                                                         ticker, str(date), result['issues'])
+            except (ValueError, KeyError, TypeError, OSError, EOFError):
+                result['stream_evidence'] = {'status':'archive_unavailable','counts':{},'items':[]}
+        return result
     except (ValueError,KeyError,TypeError,OSError) as exc:
         raise HTTPException(409,getattr(exc,'reason_code','source_evidence_invalid')) from exc
 

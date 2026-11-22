@@ -39,6 +39,22 @@ def test_missing_raw_middle_or_wrong_duration_never_interpolated(tmp_path):
     assert result['windows']['15']['valid']==0
 
 
+def test_historical_source_time_can_be_after_reference_minute_label(tmp_path):
+    service=CapitalFlowService(tmp_path)
+    start=datetime(2026,10,5,9,tzinfo=TZ)
+    for day in range(6):
+        for minute in range(16):
+            seconds=15 if day<5 else 0
+            capture(service,start+timedelta(days=day,minutes=minute,seconds=seconds),100+minute*100)
+    # The earlier dates have authentic observations 15 seconds later on the
+    # clock. Their availability precedes the actual review date by days.
+    result=reconstruct(tmp_path,'2026-10-10','2026-10-10T09:15:00+08:00')
+    items=result['windows']['15']['items']
+    assert len(items)==2
+    assert all(row['same_time_history']['sample_count']==5 for row in items)
+    assert result['windows']['15']['market_windows']['TSE']['end']=='2026-10-10T09:15:00+08:00'
+
+
 @pytest.mark.anyio
 async def test_background_reconstruction_is_single_flight(monkeypatch,tmp_path):
     from flow_reconstruction_jobs import request

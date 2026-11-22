@@ -2,8 +2,12 @@
 import asyncio
 from collections import Counter
 from datetime import date, datetime, timedelta
+import gzip
+import json
 from math import isclose
+from pathlib import Path
 import re
+from capital_flow import finite
 from stock_bar_time import TZ
 from stock_minute_dataset import aware, digest
 from stock_minute_history import MinuteDataError, historical_availability, validated_minutes
@@ -47,6 +51,67 @@ def compare(quality, one, five):
                             one_minute_volume=sum(r['volume'] for r in bars),five_minute_volume=group['volume'])
         item['reason_code']=reason;issues.append(item)
     return {'counts':dict(Counter(r['reason_code'] for r in issues)),'issues':issues}
+
+
+def stream_evidence(folder, ticker, day, issues):
+    """Find auditable candidates in an existing, selectively recorded stream."""
+    starts={aware(row['start']) for row in issues if row['local_status']=='missing'}
+    if not starts:
+        return {'status':'not_needed','counts':{},'items':[]}
+    root=Path(folder)/'flow_stream_events'/day
+    paths=[root/f'{day}T{hour:02}.jsonl.gz' for hour in range(9,14)]
+    market='OTC' if ticker.endswith('.TWO') else 'TSE'
+    previous={}; flat={}; trades={}; records=0; bytes_read=0
+    for path in paths:
+        if not path.is_file():
+            continue
+        with gzip.open(path, 'rb') as stream:
+            for raw in stream:
+                bytes_read+=len(raw)
+                if bytes_read>128_000_000:
+                    return {'status':'scan_limit','counts':{},'items':[]}
+                row=json.loads(raw)
+                if (row.get('ticker')!=ticker or row.get('market')!=market or row.get('source')!='fubon_neo'
+                        or row.get('scope')!='regular_lot_excludes_block' or row.get('is_trial') is not False
+                        or row.get('channel') not in ('aggregates','trades')):
+                    continue
+                stamp=aware(row['event_time']); received=aware(row['received_at'])
+                if str(stamp.date())!=day or str(received.date())!=day or stamp>received+timedelta(seconds=1):
+                    continue
+                records+=1
+                minute=stamp.replace(second=0,microsecond=0)
+                ref={'file':path.name,'event_time':stamp.isoformat(),'sha256':digest(row)}
+                if row['channel']=='trades' and finite(row.get('price'),.000001) and finite(row.get('size'),.000001):
+                    if minute in starts:
+                        trades.setdefault(minute,ref)
+                    continue
+                unit=row.get('volume_unit')
+                if row['channel']!='aggregates' or unit!='lot_1000' or not row.get('segment'):
+                    continue
+                if not finite(row.get('volume')) or not finite(row.get('amount')):
+                    continue
+                reading=(row['volume'],row['amount'])
+                prior=previous.get(row['segment'])
+                previous[row['segment']]=(stamp,reading,ref)
+                if not prior:
+                    continue
+                before,counts,first=prior
+                boundary=before.replace(second=0,microsecond=0)+timedelta(minutes=1)
+                if (boundary in starts and stamp>=boundary+timedelta(minutes=1)
+                        and (stamp-before).total_seconds()<=95 and reading==counts):
+                    flat[boundary]=[first,ref]
+    items=[]
+    for stamp in sorted(starts):
+        if stamp in trades:
+            status='conflicting_stream_evidence' if stamp in flat else 'trade_observed'
+            items.append({'start':stamp.isoformat(),'status':status,'trade':trades[stamp],
+                          'cumulative_observations':flat.get(stamp,[])})
+        elif stamp in flat:
+            items.append({'start':stamp.isoformat(),'status':'flat_cumulative_candidate',
+                          'cumulative_observations':flat[stamp]})
+    return {'status':'checked' if records else 'ticker_not_archived','stream_records':records,
+            'unresolved_minutes':len(starts)-len(items),'counts':dict(Counter(r['status'] for r in items)),'items':items,
+            'notice':'串流只涵蓋曾訂閱的標的與時段。單筆成交僅證明曾成交；累計相同仍需核對來源，不改寫歷史分鐘。'}
 
 
 async def audit(ingestion,ticker,day,*,now=None):

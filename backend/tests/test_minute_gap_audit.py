@@ -3,9 +3,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import asyncio
 import json
+import gzip
 import pytest
 from stock_bar_time import TZ
-from stock_minute_gap_audit import audit, compare, source_index
+from stock_minute_gap_audit import audit, compare, source_index, stream_evidence
 from stock_minute_dataset import digest
 from test_minute_evidence import CONTRACT
 
@@ -81,3 +82,23 @@ def test_read_only_source_gaps_route(client,monkeypatch):
     r=client.get('/api/market-data/minutes/source-gaps?ticker=2330.TW&date=2026-10-29')
     assert r.status_code==200 and r.json()['requests']==0
     assert method.call_args.args[1:]==('2330.TW','2026-10-29')
+
+
+def test_stream_evidence_requires_same_segment_and_flags_conflicting_trade(tmp_path):
+    path = tmp_path/'flow_stream_events'/DAY/f'{DAY}T09.jsonl.gz'
+    path.parent.mkdir(parents=True)
+    base = dict(ticker='2330.TW', market='TSE', source='fubon_neo',
+                scope='regular_lot_excludes_block', is_trial=False, volume_unit='lot_1000', volume=22, amount=100)
+    entries = [('01:59', 'first', 'aggregates'), ('03:01', 'first', 'aggregates'),
+               ('03:59', 'first', 'aggregates'), ('05:01', 'second', 'aggregates'),
+               ('05:59', 'second', 'aggregates'), ('06:30', 'second', 'trades'), ('07:01', 'second', 'aggregates')]
+    with gzip.open(path, 'wt', encoding='utf8') as out:
+        for clock, segment, channel in entries:
+            stamp_at = f'{DAY}T09:{clock}+08:00'
+            out.write(json.dumps(dict(base, segment=segment, channel=channel, event_time=stamp_at,
+                received_at=stamp_at, price=100, size=1))+'\n')
+    issues = [{'start':stamp(m), 'local_status':'missing'} for m in (2,4,6)]
+    result = stream_evidence(tmp_path, '2330.TW', DAY, issues)
+    assert result['counts']=={'flat_cumulative_candidate':1,'conflicting_stream_evidence':1}
+    assert result['unresolved_minutes']==1
+    assert result['items'][0]['cumulative_observations'][0]['file']==path.name

@@ -17,6 +17,18 @@ test('unpublished history cannot execute even with a verified contract',async()=
  expect(w.findAll('button').find(b=>b.text()==='執行這一檔修復').attributes('disabled')).toBeDefined();
  expect(w.text()).toContain('16:35');expect(fetch).toHaveBeenCalledTimes(1);w.unmount();
 });
+test('compares existing stream evidence and keeps unresolved minutes visible',async()=>{
+ const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'checked',
+  stream_evidence:{status:'checked',counts:{trade_observed:1,flat_cumulative_candidate:2},unresolved_minutes:3}})});
+ vi.stubGlobal('fetch',fetch);
+ const w=mount(Panel,{props:{day:'2026-11-20'}});
+ await w.get('input').setValue('00679B.TWO');
+ await w.findAll('button').find(b=>b.text()==='比對本機逐筆封存').trigger('click');
+ await flushPromises();
+ expect(fetch.mock.calls[0][0]).toContain('include_stream=true');
+ expect(w.get('[role="status"]').text()).toContain('仍缺證據 3 分鐘');
+ w.unmount();
+});
 test('source repair requires a matching preview and preserves unresolved wording',async()=>{
  const fetch=vi.fn(async(url,opt)=>{const body=JSON.parse(opt.body);return {ok:true,json:async()=>body.dry_run ? {...body,contract_verified:true,estimated_requests:0} : {counts:{repaired:1,source_not_returned:2,conflict:0},after:{status:'partial'},notice:'來源未提供不等於已驗證無成交'}};});vi.stubGlobal('fetch',fetch);
  const w=mount(Panel,{props:{day:'2026-10-29'}});await w.get('input[aria-label="診斷標的"]').setValue('2330.TW');

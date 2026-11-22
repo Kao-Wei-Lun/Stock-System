@@ -2,8 +2,22 @@
   <details class="inspector"><summary>逐檔缺漏診斷與來源驗證</summary><p>選定日期 {{ day }} · 09:00–13:25，排除收盤集合競價。讀取診斷不會發送行情請求。</p>
     <div class="tools"><label>完整代碼<input v-model="ticker" placeholder="2330.TW" aria-label="診斷標的"></label><button :disabled="busy || !ticker" @click="inspect">讀取缺漏</button><label>來源驗證方式<select v-model="method"><option value="dense">一般密集分鐘比對</option><option value="sparse_v1">ETN／REIT 稀疏比對</option></select></label><button :disabled="busy || !ticker" @click="verify">驗證來源契約</button></div>
     <p class="note">來源驗證優先沿用已封存回應；沒有封存時最多取得 1 分與 5 分資料各一次，遵守既有共用限速。稀疏契約需要三個不同完成日期，不會補造缺棒。</p>
-    <button :disabled="busy || !ticker" @click="inspectSourceGaps">讀取來源缺口診斷</button>
+    <div class="tools">
+      <button :disabled="busy || !ticker" @click="inspectSourceGaps(false)">讀取來源缺口診斷</button>
+      <button :disabled="busy || !ticker" @click="inspectSourceGaps(true)">比對本機逐筆封存</button>
+    </div>
     <div v-if="gapAudit" class="result"><strong>來源與本機缺口比對</strong><p>{{ gapAudit.notice }}</p><p v-if="gapAudit.reason_code">{{ researchReason(gapAudit.reason_code) }}</p><ul><li v-for="(count,reason) in gapAudit.counts" :key="reason">{{ researchReason(reason) }}：{{ count }} 分鐘</li></ul><p v-if="gapAudit.status==='checked' && !gapAudit.issues?.length">本次本機品質檢查沒有未解決分鐘。</p><ul><li v-for="r in gapAudit.issues?.slice(0,25)" :key="r.start">{{ r.start.slice(11,16) }} · {{ researchReason(r.reason_code) }}</li></ul><p v-if="gapAudit.issues?.length>25">僅顯示前25筆；完整結果包含 {{ gapAudit.issues.length }} 個未解決分鐘。</p><p>本機缺漏且來源有棒：使用下方單檔修復。來源缺棒或聚合衝突：需核對券商成交範圍或獨立成交證據，重複下載不代表能補齊。</p></div>
+    <div v-if="gapAudit?.stream_evidence" class="result" role="status">
+      <strong>本機逐筆與累計行情</strong>
+      <p v-if="gapAudit.stream_evidence.status==='not_needed'">目前沒有需要比對串流的缺漏分鐘。</p>
+      <p v-else-if="gapAudit.stream_evidence.status==='ticker_not_archived'">這檔當日沒有相符的串流封存。</p>
+      <p v-else-if="gapAudit.stream_evidence.status==='checked'">
+        找到成交 {{ gapAudit.stream_evidence.counts?.trade_observed ?? 0 }} 分鐘，累計量額相同待核對 {{ gapAudit.stream_evidence.counts?.flat_cumulative_candidate ?? 0 }} 分鐘，
+        證據互相衝突 {{ gapAudit.stream_evidence.counts?.conflicting_stream_evidence ?? 0 }} 分鐘，仍缺證據 {{ gapAudit.stream_evidence.unresolved_minutes }} 分鐘。
+      </p>
+      <p v-else>本機封存無法完成比對，請查看交易日與檔案狀態。</p>
+      <p>{{ gapAudit.stream_evidence.notice }}</p>
+    </div>
     <div class="tools"><label><span>歷史缺口修復</span><span><input v-model="refreshSource" type="checkbox">重新向來源核對（每日每檔日期最多一次）</span></label><button :disabled="busy || !ticker" @click="previewRepair">預覽單檔修復</button></div>
     <div v-if="repairPreview" class="result"><p>修復 {{ repairPreview.ticker }} · {{ repairPreview.date }}；預估 {{ repairPreview.estimated_requests }} 次請求。{{ repairPreview.notice }}</p><p v-if="repairPreview.availability">歷史來源開放檢查時間 {{ repairPreview.availability.available_at }}；{{ repairPreview.availability.ready ? '已到更新時間，完整性仍須驗證' : researchReason(repairPreview.availability.reason_code) }}</p><button :disabled="busy || !repairPreview.contract_verified || repairPreview.can_execute===false" @click="executeRepair">執行這一檔修復</button><p v-if="!repairPreview.contract_verified">先完成來源契約驗證，才可修復。</p></div>
     <div v-if="repairResult" class="result"><strong>單檔修復比對結果</strong><p>已補回 {{ repairResult.counts?.repaired ?? 0 }} 分鐘 · 來源仍未提供 {{ repairResult.counts?.source_not_returned ?? 0 }} · 衝突 {{ repairResult.counts?.conflict ?? 0 }}</p><p>{{ repairResult.notice }}</p><p>完整性：{{ repairResult.after?.status==='complete' ? '本次分鐘範圍完整' : '仍有待解釋缺口' }}；不改寫過去資料截止時間。</p></div>
@@ -27,7 +41,7 @@ let serial=0,controller;
 watch([()=>props.day,ticker,method,refreshSource,()=>historyDates.value.join(',')],()=>{serial++;controller?.abort();busy.value=false;diagnostic.value=null;contract.value=null;gapAudit.value=null;error.value='';repairPreview.value=null;repairResult.value=null;historyPreview.value=null;historyResult.value=null;});
 async function request(url,options={}){controller?.abort();controller=new AbortController();const id=++serial;busy.value=true;error.value='';const timer=setTimeout(()=>controller.abort(),30000);try{const r=await secureFetch(url,{...options,signal:controller.signal});const value=await r.json();if(!r.ok)throw Error(typeof value.detail==='string'?researchReason(value.detail):'資料檢查未通過');return id===serial?value:null;}catch(e){if(id===serial)error.value=e.name==='AbortError'?'請求逾時，請稍後查核既有結果。':e.message;return null;}finally{clearTimeout(timer);if(id===serial)busy.value=false;}}
 async function inspect(){diagnostic.value=null;const q=new URLSearchParams({ticker:ticker.value.trim(),date:props.day,cutoff:new Date().toISOString()});const value=await request(`/api/market-data/minutes/diagnostics?${q}`);if(value)diagnostic.value=value;}
-async function inspectSourceGaps(){gapAudit.value=null;const q=new URLSearchParams({ticker:ticker.value.trim(),date:props.day});const value=await request(`/api/market-data/minutes/source-gaps?${q}`);if(value)gapAudit.value=value;}
+async function inspectSourceGaps(includeStream=false){gapAudit.value=null;const q=new URLSearchParams({ticker:ticker.value.trim(),date:props.day});if(includeStream)q.set('include_stream','true');const value=await request(`/api/market-data/minutes/source-gaps?${q}`);if(value)gapAudit.value=value;}
 async function verify(){contract.value=null;const value=await request('/api/market-data/minutes/verify-source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticker:ticker.value.trim(),date:props.day,method:method.value})});if(value)contract.value=value;}
 function post(url,value){return request('/api/market-data/minutes/'+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});}
 async function previewRepair(){repairResult.value=null;const v=await post('repair-check',{ticker:ticker.value.trim(),date:props.day,dry_run:true,refresh_source:refreshSource.value});if(v)repairPreview.value=v;}
