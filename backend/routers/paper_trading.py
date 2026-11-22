@@ -504,9 +504,8 @@ async def _start_paper_trading_bot_by_id(
             resolved_symbol=resolved_product_symbol,
             **warmup_options,
         )
-        if recovering:
-            # Only distinct completed bars may qualify a new experiment.
-            # Partial/future rows or duplicates cannot satisfy the warmup gate.
+        if recovering or rollover_required:
+            # Only distinct completed bars qualify a new contract or experiment.
             cutoff=datetime.now(APP_TZ).replace(second=0,microsecond=0)
             def completed(rows,symbol):
                 values={}
@@ -517,7 +516,7 @@ async def _start_paper_trading_bot_by_id(
             tx_warmup_bars=completed(tx_warmup_bars,resolved_direction_symbol)
             tmf_warmup_bars=completed(tmf_warmup_bars,resolved_product_symbol)
             aligned=len({r['time'] for r in tx_warmup_bars}&{r['time'] for r in tmf_warmup_bars})
-            if aligned<30:
+            if recovering and aligned<30:
                 raise gap_recovery.WarmupPending(aligned)
         warmed = bot_instance.warm_up(tx_warmup_bars, tmf_warmup_bars)
         if recovering and (not tx_warmup_bars or warmed < 30):
