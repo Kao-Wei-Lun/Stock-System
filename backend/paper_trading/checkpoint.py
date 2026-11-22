@@ -171,7 +171,7 @@ def _save_locked(bot):
             temp.unlink(missing_ok=True)
 
 
-def enable(bot, folder=None):
+def enable(bot, folder=None, *, settlement_lookup=None):
     path=Path(folder or DEFAULT_DIR)/f'{int(bot.bot_id)}.json'
     expected=fingerprint(bot)
     if path.exists():
@@ -185,8 +185,14 @@ def enable(bot, folder=None):
         if rollover:
             previous = _previous_contracts(data, state)
             _validate_rollover(bot, previous, data['fingerprint'])
+            settlement = None
             if state['account'].position or state['broker'].pending_orders:
-                raise ValueError('換月前仍有持倉或待成交委託，需人工核對；原紀錄已保留')
+                if settlement_lookup is None or previous['tmf'] == bot.tmf_symbol:
+                    raise ValueError('換月前仍有持倉或待成交委託，需人工核對；原紀錄已保留')
+                from paper_trading.expiry import reconcile_expiry
+                # Only the decoded copy changes. Warmup and a successful atomic
+                # checkpoint publication commit the rollover and settlement together.
+                settlement = reconcile_expiry(state, previous['tmf'], settlement_lookup)
             backup = _backup_rollover(path, raw)
             # Preserve financial/risk history and cumulative bar count. Only
             # contract-dependent strategy/market state is replaced by fresh state.
@@ -198,6 +204,8 @@ def enable(bot, folder=None):
             bot._checkpoint_rollover_pending = True
             bot._checkpoint_rollover = {'from':previous, 'to':_contracts(bot),
                 'restored_at':datetime.now().astimezone().isoformat(), 'backup':backup}
+            if settlement:
+                bot._checkpoint_rollover['expiry_settlement'] = settlement
         else:
             bot._checkpoint_rollover = data.get('rollover')
         for k,v in state.items():setattr(bot,k,v)

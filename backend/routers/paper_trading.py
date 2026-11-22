@@ -484,8 +484,9 @@ async def _start_paper_trading_bot_by_id(
 
     # Restore before warmup; failures must never silently create fresh capital.
     from paper_trading.checkpoint import enable as enable_checkpoint
+    from paper_trading.expiry import fetch_final_settlement
     try:
-        enable_checkpoint(bot_instance)
+        await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=fetch_final_settlement)
     except Exception as exc:
         log.warning('Paper bot %s checkpoint restore rejected: %s', bot_id, exc)
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'

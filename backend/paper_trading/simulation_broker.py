@@ -46,6 +46,7 @@ class FillReason(str, Enum):
     FORCED_FLATTEN = "forced_flatten"
     SESSION_CLOSE = "session_close_flatten"
     RISK_FLATTEN = "risk_forced_flatten"
+    CONTRACT_EXPIRY = "contract_expiry_settlement"
 
 
 # ─── 委託 ─────────────────────────────────────────────────────
@@ -343,6 +344,18 @@ class SimulationBroker:
             return self._fill_marketable_limit(order, bar, session)
 
         return None
+
+    def record_expiry_settlement(self, symbol, position_side, quantity, price, effective_at) -> Fill:
+        """Account for cash settlement at the published price, without matching an order."""
+        side = OrderSide.SELL if position_side == OrderSide.BUY else OrderSide.BUY
+        fill = Fill(fill_id=f"FILL-{self._next_fill_id:06d}", order_id="EXPIRY", symbol=symbol,
+                    side=side, fill_qty=quantity, fill_price=price, slippage_ticks=0,
+                    fee_amount=self.cost_model.fee_per_side(price, self.product) * quantity,
+                    fill_reason=FillReason.CONTRACT_EXPIRY, fill_time=effective_at,
+                    order_reason=FillReason.CONTRACT_EXPIRY.value)
+        self._next_fill_id += 1
+        self._all_fills.append(fill)
+        return fill
 
     def _fill_market(self, order: Order, bar: Bar, session: SessionType) -> Fill:
         """市價單：以 bar.open ± 滑價成交"""

@@ -203,6 +203,14 @@ class PaperTradingBot:
         if self._checkpoint_rollover_pending:
             raise ValueError('新契約資料不足，尚未完成換月預熱')
 
+        requires_durable_settlement = bool(self._checkpoint_rollover and
+                                           self._checkpoint_rollover.get('expiry_settlement'))
+        if requires_durable_settlement:
+            # Do not attach live feeds unless accounting and the new contract
+            # are durably published together. A failed write can be retried.
+            from paper_trading.checkpoint import save
+            save(self)
+
         self.status = BotStatus.RUNNING
         self.started_at = datetime.now()
         if not self._warmup_bar_count and not self._checkpoint_restored:
@@ -210,7 +218,8 @@ class PaperTradingBot:
             self._current_session_key = None
         if not self._checkpoint_restored:
             self._bar_count = 0
-        self.save_checkpoint()
+        if not requires_durable_settlement:
+            self.save_checkpoint()
 
         if realtime_pool is not None:
             self._realtime_pool = realtime_pool

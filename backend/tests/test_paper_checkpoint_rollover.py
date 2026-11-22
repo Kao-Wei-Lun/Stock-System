@@ -7,6 +7,7 @@ import pytest
 from paper_trading.bot_runner import PaperTradingBot
 from paper_trading.checkpoint import canonical, decode, enable, encode, save
 from paper_trading.cost_model import OrderSide
+from paper_trading.expiry import final_settlement
 from paper_trading.simulation_broker import Bar
 from paper_trading.strategy_engine import StrategyConfig
 
@@ -126,3 +127,61 @@ def test_missing_new_contract_bars_preserve_old_checkpoint(tmp_path):
     with pytest.raises(ValueError, match='K 線'): new.warm_up([], bars('TMFK6'))
     with pytest.raises(ValueError): new.start()
     assert path.read_bytes() == raw
+
+
+SETTLEMENT_CSV = ('到期日,商品代號,商品名稱,契約月份,最後結算價\n'
+                  '20261021,TX/MTX/TMF,臺股期貨,202610,20500\n'
+                  '20261028,TX/MTX/TMF,臺股期貨,202610W4,21100\n')
+
+
+@pytest.mark.parametrize('side', [OrderSide.BUY, OrderSide.SELL])
+def test_expiry_settlement_is_committed_once_only_after_new_contract_warmup(tmp_path, monkeypatch, side):
+    old, path = old_checkpoint(tmp_path)
+    old.broker.create_market_order(old.tmf_symbol, side, 1)
+    for fill in old.broker.process_bar(Bar(datetime(2026, 10, 21, 9), 20000, 20000, 20000, 20000, 100, old.tmf_symbol)):
+        old.account.on_fill(fill)
+    pending = old.broker.create_market_order(old.tmf_symbol, side, 1)
+    pending.created_at = datetime(2026, 10, 21, 10)
+    save(old)
+    raw = path.read_bytes()
+    now = datetime.fromisoformat('2026-10-21T16:00:00+08:00')
+    lookups = []
+
+    def lookup(symbol):
+        lookups.append(symbol)
+        return final_settlement(SETTLEMENT_CSV, symbol, now=now)
+
+    new = bot('K6')
+    assert enable(new, tmp_path, settlement_lookup=lookup)
+    assert path.read_bytes() == raw
+    assert new.account.position is None and not new.broker.pending_orders
+    assert new.broker.all_orders[-1].status.value == 'cancelled'
+    fill = new.broker.all_fills[-1]
+    assert fill.fill_price == 20500 and fill.slippage_ticks == 0
+    assert fill.fill_reason.value == 'contract_expiry_settlement'
+    sign = 1 if side == OrderSide.BUY else -1
+    assert new.account.cash == pytest.approx(old.account.cash +
+        sign * (20500 - old.account.position.avg_entry_price) * old.product.point_value - fill.fee_amount)
+    assert new.warm_up(bars('TXFK6'), bars('TMFK6')) == 1
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError('disk write failed')
+        patch.setattr('paper_trading.checkpoint.save', fail)
+        with pytest.raises(OSError): new.start()
+        assert new.status.value != 'running' and path.read_bytes() == raw
+    new.start()
+
+    resumed = bot('K6')
+    assert enable(resumed, tmp_path, settlement_lookup=lookup)
+    assert lookups == ['TMFJ6']
+    assert resumed.account.cash == new.account.cash
+    assert [row.fill_id for row in resumed.broker.all_fills].count(fill.fill_id) == 1
+
+
+def test_settlement_rejects_wrong_month_duplicates_and_same_day_before_publication():
+    before = datetime.fromisoformat('2026-10-21T14:29:59+08:00')
+    after = datetime.fromisoformat('2026-10-21T15:00:00+08:00')
+    with pytest.raises(ValueError): final_settlement(SETTLEMENT_CSV, 'TMFJ6', now=before)
+    with pytest.raises(ValueError): final_settlement(SETTLEMENT_CSV, 'TMFK6', now=after)
+    with pytest.raises(ValueError):
+        final_settlement(SETTLEMENT_CSV + SETTLEMENT_CSV.splitlines()[1], 'TMFJ6', now=after)
