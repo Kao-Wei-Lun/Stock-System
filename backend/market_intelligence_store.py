@@ -139,7 +139,7 @@ class MarketIntelligenceStore:
             # Scheduled events can occur later; their publication must be known.
             if item.get('published_at') and item['published_at'] > cutoff:
                 continue
-            result.append({**item, 'item_id': row['item_id'], 'revision': row['revision'],
+            result.append({**item, 'source': row['source'], 'item_id': row['item_id'], 'revision': row['revision'],
                            'available_at': row['available_at'], 'group_id': hashlib.sha256(item['url'].encode()).hexdigest()})
         return result
 
