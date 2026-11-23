@@ -40,7 +40,7 @@ def final_settlement(csv_text, symbol, *, now=None):
             'effective_at': effective.isoformat(), 'source_url': SETTLEMENT_URL}
 
 
-def fetch_final_settlement(symbol):
+def settlement_document():
     with httpx.stream('GET', SETTLEMENT_URL, timeout=5) as response:
         response.raise_for_status()
         payload = bytearray()
@@ -48,7 +48,24 @@ def fetch_final_settlement(symbol):
             payload.extend(chunk)
             if len(payload) > 250_000:
                 raise ValueError('期交所最後結算檔大小超出預期')
-    return final_settlement(payload.decode('utf-8-sig'), symbol)
+    return payload.decode('utf-8-sig')
+
+
+def fetch_final_settlement(symbol):
+    return final_settlement(settlement_document(),symbol)
+
+
+def receipt_due(symbol,now):
+    match=re.fullmatch(r'TMF([A-L])(\d)',symbol)
+    if not match:
+        return False
+    # Attempts are bounded to the expiry part of the month for live bots. The
+    # actual date and price still come exclusively from the exchange document.
+    years=[year for year in (now.year-1,now.year,now.year+1) if year%10==int(match[2])]
+    if not years:
+        return False
+    delta=(years[0]-now.year)*12+ord(match[1])-ord('A')+1-now.month
+    return delta<0 or (delta==0 and now.day>=15)
 
 
 def reconcile_expiry(state, symbol, lookup):

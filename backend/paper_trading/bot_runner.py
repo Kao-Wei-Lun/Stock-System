@@ -190,6 +190,22 @@ class PaperTradingBot:
         self._checkpoint_rollover = None
         self._resume_needs_check = False
         self._resume_first_tick_minutes = {}
+        self._persistence_offsets = {'fills':0,'equity':0,'risk':0}
+
+    @serialized_state
+    def persistence_batch(self,limit=80):
+        sources={'fills':self.broker.all_fills,'equity':self.account.equity_snapshots,
+                 'risk':self.risk.get_risk_events()}
+        values={}
+        for key,source in sources.items():
+            start=self._persistence_offsets[key]
+            values[key]=[row if isinstance(row,dict) else row.to_dict() for row in source[start:start+limit]]
+        return values
+
+    @serialized_state
+    def mark_persisted(self,batch):
+        for key,rows in batch.items():
+            self._persistence_offsets[key]+=len(rows)
 
     @serialized_state
     def start(self, realtime_pool=None) -> bool:

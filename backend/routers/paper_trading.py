@@ -58,6 +58,8 @@ router = APIRouter(prefix="/api/paper-trading", tags=["paper-trading"])
 
 # 全域 bot 實例管理
 _active_bots: dict[int, "PaperTradingBot"] = {}
+_pending_rollovers: dict[int, str] = {}
+_settlement_cache: tuple[datetime, str] | None = None
 _bot_lifecycle_locks = WeakKeyDictionary()
 
 
@@ -380,7 +382,7 @@ async def update_paper_trading_bot(bot_id: int, payload: PaperTradingBotUpdate):
 @router.delete("/bots/{bot_id}")
 @serialized_bot_lifecycle
 async def delete_paper_trading_bot(bot_id: int):
-    if bot_id in _active_bots:
+    if bot_id in _active_bots or bot_id in _pending_rollovers:
         raise HTTPException(409, "Stop the paper trading bot before deleting it")
 
     deleted = await db.delete_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
@@ -397,6 +399,7 @@ async def _start_paper_trading_bot_by_id(
     *,
     realtime_pool=_REALTIME_POOL_UNSET,
     _recover_only=False,
+    _expiry=None,
 ) -> dict:
     """Start one realtime paper trading bot and return the API payload."""
     from paper_trading.bot_runner import PaperTradingBot, BotStatus
@@ -405,11 +408,28 @@ async def _start_paper_trading_bot_by_id(
     if not bot_record:
         raise HTTPException(404, "Paper trading bot not found")
 
-    if bot_id in _active_bots and _active_bots[bot_id].status == BotStatus.RUNNING:
+    previous = _active_bots.get(bot_id)
+    if _expiry is None and previous and previous.status == BotStatus.RUNNING:
         return {"status": "already_running", "bot": _active_bots[bot_id].get_state()}
 
+    requested_product_symbol = str(bot_record.get("product_symbol") or "TMF").strip().upper()
+    requested_direction_symbol = str(bot_record.get("direction_symbol") or "TXF").strip().upper()
+    resolved_for_expiry=None
+    if _expiry is not None:
+        old_symbol=_expiry['symbol']
+        if requested_product_symbol!='TMF' or not (
+            (previous and previous.status==BotStatus.RUNNING and previous.tmf_symbol==old_symbol)
+            or _pending_rollovers.get(bot_id)==old_symbol
+        ):
+            return {'status':'skipped'}
+        product=await _resolve_nearest_futopt_contract(requested_product_symbol,role='paper rollover product')
+        direction=await _resolve_nearest_futopt_contract(requested_direction_symbol,role='paper rollover direction')
+        if product['resolved_symbol']==old_symbol:
+            return {'status':'waiting'}
+        resolved_for_expiry=(product,direction)
+        _pending_rollovers[bot_id]=old_symbol
+
     from paper_trading import gap_recovery
-    previous = _active_bots.get(bot_id)
     previous_state = previous.get_state() if previous else {}
     meta = gap_recovery.read(bot_id)
     has_gap = previous_state.get('checkpoint',{}).get('error_code') == 'exposure_price_gap'
@@ -460,10 +480,11 @@ async def _start_paper_trading_bot_by_id(
     if strategy_config.strategy_type in {'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'}:
         raise HTTPException(400, '此策略目前僅供歷史研究，尚未開放即時 Bot')
     cost_model = CostModel.for_new_run(account.get("cost_model", {}))
-    requested_product_symbol = str(bot_record.get("product_symbol") or "TMF").strip().upper()
-    requested_direction_symbol = str(bot_record.get("direction_symbol") or "TXF").strip().upper()
-    product_resolution = await _resolve_nearest_futopt_contract(requested_product_symbol, role="paper trading product")
-    direction_resolution = await _resolve_nearest_futopt_contract(requested_direction_symbol, role="direction filter")
+    if resolved_for_expiry:
+        product_resolution,direction_resolution=resolved_for_expiry
+    else:
+        product_resolution = await _resolve_nearest_futopt_contract(requested_product_symbol, role="paper trading product")
+        direction_resolution = await _resolve_nearest_futopt_contract(requested_direction_symbol, role="direction filter")
     resolved_product_symbol = product_resolution["resolved_symbol"]
     resolved_direction_symbol = direction_resolution["resolved_symbol"]
     product = get_product_spec(requested_product_symbol)
@@ -486,7 +507,11 @@ async def _start_paper_trading_bot_by_id(
     from paper_trading.checkpoint import enable as enable_checkpoint
     from paper_trading.expiry import fetch_final_settlement
     try:
-        await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=fetch_final_settlement)
+        def lookup(symbol):
+            if _expiry is not None and _expiry['symbol']==symbol:
+                return _expiry
+            return fetch_final_settlement(symbol)
+        await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup)
     except Exception as exc:
         log.warning('Paper bot %s checkpoint restore rejected: %s', bot_id, exc)
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
@@ -570,8 +595,63 @@ async def _start_paper_trading_bot_by_id(
         "stopped_at": None,
         "error_message": None,
     }, owner_id=DEFAULT_OWNER_ID)
+    _pending_rollovers.pop(bot_id,None)
 
     return {"status": "started", "bot": bot_instance.get_state()}
+
+
+async def _persist_bot(bot,account_id):
+    batch=bot.persistence_batch()
+    if any(batch.values()):
+        await db.persist_paper_bot_batch(bot.bot_id,account_id,DEFAULT_OWNER_ID,batch)
+        bot.mark_persisted(batch)
+    return sum(map(len,batch.values()))
+
+
+@serialized_bot_lifecycle
+async def persist_active_bot(bot_id):
+    instance=_active_bots.get(bot_id)
+    if not instance:
+        return 0
+    row=await db.get_paper_trading_bot(bot_id,owner_id=DEFAULT_OWNER_ID)
+    return await _persist_bot(instance,row['account_id']) if row else 0
+
+
+async def maintain_paper_bots(now=None):
+    from paper_trading.expiry import final_settlement, receipt_due, settlement_document
+    from paper_trading.bot_runner import BotStatus
+    global _settlement_cache
+    now=now or datetime.now(APP_TZ)
+    persisted=0
+    persistence_failures=0
+    candidates=dict(_pending_rollovers)
+    for identity,bot in list(_active_bots.items()):
+        try:
+            persisted+=await persist_active_bot(identity)
+        except Exception:
+            persistence_failures+=1
+            log.warning('Paper bot %s ledger persistence deferred',identity,exc_info=True)
+        if bot.status==BotStatus.RUNNING and bot.tmf_requested_symbol=='TMF' and receipt_due(bot.tmf_symbol,now):
+            candidates[identity]=bot.tmf_symbol
+    if candidates and (not _settlement_cache or now-_settlement_cache[0]>=timedelta(minutes=5)):
+        _settlement_cache=(now,await asyncio.to_thread(settlement_document))
+    pending=0
+    for identity,symbol in candidates.items():
+        try:
+            receipt=final_settlement(_settlement_cache[1],symbol,now=now)
+        except ValueError:
+            # Most days no matching expiration exists yet.
+            pending+=int(identity in _pending_rollovers)
+            continue
+        try:
+            result=await _start_paper_trading_bot_by_id(identity,_expiry=receipt)
+            pending+=int(result['status']=='waiting')
+        except (HTTPException,ValueError) as exc:
+            pending+=1
+            log.warning('Paper bot %s expiry rollover is waiting: %s',identity,type(exc).__name__)
+    status='partial' if persistence_failures else 'waiting' if pending else 'ready'
+    return {'status':status,'persisted':persisted,'pending_rollovers':pending,
+            'persistence_failures':persistence_failures}
 
 
 async def recover_paper_gap_bots():
@@ -849,6 +929,14 @@ async def shutdown_paper_trading_runtime(realtime_pool=None) -> None:
             bot_instance.stop(realtime_pool)
         except Exception:
             log.exception("Failed to detach paper trading bot %s during shutdown", bot_id)
+        try:
+            row = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
+            if row:
+                async with asyncio.timeout(3):
+                    while await _persist_bot(bot_instance, row['account_id']):
+                        pass
+        except Exception:
+            log.warning("Paper bot %s will retry ledger persistence from its checkpoint", bot_id, exc_info=True)
     _active_bots.clear()
 
 
@@ -881,10 +969,11 @@ async def start_paper_trading_bot(bot_id: int):
 @serialized_bot_lifecycle
 async def stop_paper_trading_bot(bot_id: int):
     """停止即時模擬交易 Bot"""
+    pending_expiry=_pending_rollovers.pop(bot_id,None)
     bot_instance = _active_bots.get(bot_id)
     if not bot_instance:
         from paper_trading import gap_recovery
-        if gap_recovery.read(bot_id).get('phase') in ('pending','ready'):
+        if pending_expiry or gap_recovery.read(bot_id).get('phase') in ('pending','ready'):
             gap_recovery.cancel(bot_id)
             await db.update_paper_trading_bot(bot_id,{'status':'stopped'},owner_id=DEFAULT_OWNER_ID)
             return {'status':'stopped','bot_id':bot_id}
@@ -905,15 +994,10 @@ async def stop_paper_trading_bot(bot_id: int):
         "bar_count": bot_instance._bar_count,
     }, owner_id=DEFAULT_OWNER_ID)
 
-    # 儲存 bot 的 fills 和 equity
     account_id = (await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID) or {}).get("account_id")
     if account_id:
-        fills = [f.to_dict() for f in bot_instance.broker.all_fills]
-        await db.save_paper_trading_fills(fills, account_id, DEFAULT_OWNER_ID, bot_id)
-        equity = [s.to_dict() for s in bot_instance.account.equity_snapshots]
-        await db.save_paper_trading_equity_snapshots(equity, account_id, DEFAULT_OWNER_ID, bot_id)
-        risk_events = bot_instance.risk.get_risk_events()
-        await db.save_paper_trading_risk_events(risk_events, account_id, DEFAULT_OWNER_ID, bot_id)
+        while await _persist_bot(bot_instance,account_id):
+            await asyncio.sleep(0)
 
     state = bot_instance.get_state()
     _active_bots.pop(bot_id, None)

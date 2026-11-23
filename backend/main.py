@@ -472,7 +472,7 @@ async def sync_paper_trading_margins(reason: str = "scheduled") -> dict:
 
 
 def get_mysql_backup_health() -> dict:
-    return latest_backup_status(DEFAULT_BACKUP_DIR, max_age_hours=AUTO_BACKUP_MAX_AGE_HOURS)
+    return latest_backup_status(DEFAULT_BACKUP_DIR, max_age_hours=AUTO_BACKUP_MAX_AGE_HOURS,scope='critical')
 
 
 def get_scheduled_mysql_backup_health() -> dict:
@@ -494,6 +494,18 @@ def create_scheduled_mysql_backup() -> dict:
     )
     verification = verify_backup(Path(result["backup_dir"]) / result["manifest_file"])
     return {**result, "verified": bool(verification.get("valid"))}
+
+
+def create_market_history_backup(start,end):
+    result=create_backup(MysqlSettings.from_env(),backup_dir=DEFAULT_BACKUP_DIR,scope='market-history',
+                         start_date=start,end_date=end,retention_days=AUTO_BACKUP_RETENTION_DAYS,
+                         timeout_seconds=AUTO_BACKUP_TIMEOUT_SECONDS)
+    if not verify_backup(Path(result['backup_dir'])/result['manifest_file']).get('valid'):
+        raise ValueError('market_history_backup_not_verified')
+
+
+from evidence_backup_schedule import EvidenceBackupSchedule
+evidence_backup_schedule=EvidenceBackupSchedule(Path(__file__).resolve().parents[1],DEFAULT_BACKUP_DIR,create_market_history_backup)
 
 
 background_scheduler = BackgroundScheduler(
@@ -558,10 +570,12 @@ background_scheduler = BackgroundScheduler(
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
     maintain_flow_archives=__import__('flow_archive_maintenance').tick,
     recover_paper_gap_bots=paper_trading.recover_paper_gap_bots,
+    maintain_paper_bots=paper_trading.maintain_paper_bots,
     backfill_stock_minutes=opportunity_service.backfill_plan_history,
     collect_minute_archive=__import__('providers').minute_ingestion.tick,
     run_stock_research_pipeline=__import__('providers').stock_research_pipeline.tick,
     prepare_afterhours_report=__import__('providers').afterhours_context_service.prepare,
+    maintain_evidence_backups=evidence_backup_schedule.tick if AUTO_BACKUP_ENABLED else None,
     refresh_opportunity_market=opportunity_service.refresh_market,
     collect_opportunity_minutes=opportunity_service.collect_minutes,
     refresh_company_evidence=__import__('providers').company_evidence_service.refresh,
@@ -602,6 +616,7 @@ data_quality_service = DataQualityService(
     futopt_recorder=futopt_candle_recorder,
     futopt_enabled=FUTOPT_RECORDER_ENABLED,
     backup_status_provider=get_mysql_backup_health,
+    backup_evidence_provider=evidence_backup_schedule.health,
     flow_storage_provider=lambda: __import__('flow_storage').health(Path(__file__).resolve().parents[1]/'log'),
     quote_refresh_service=quote_refresh_service,
 )

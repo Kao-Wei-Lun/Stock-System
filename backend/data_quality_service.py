@@ -30,6 +30,7 @@ class DataQualityService:
     futopt_recorder: Any = None
     futopt_enabled: bool = True
     backup_status_provider: Any = None
+    backup_evidence_provider: Any = None
     quote_refresh_service: Any = None
     flow_storage_provider: Any = None
     _stock_cache: Any = field(default_factory=lambda: AsyncTTLCache(ttl_seconds=120, max_entries=2), init=False)
@@ -123,6 +124,19 @@ class DataQualityService:
                 **backup_details,
                 error=backup_error,
             )
+
+        if self.backup_evidence_provider is not None:
+            try:
+                scopes = await asyncio.to_thread(self.backup_evidence_provider)
+            except Exception:
+                scopes={key:{'healthy':False,'reason':'backup_status_unavailable'} for key in ('market_history','research_evidence')}
+            labels={'market_history':'市場歷史備份','research_evidence':'研究與封存備份'}
+            for key,label in labels.items():
+                data=scopes[key]
+                status='healthy' if data.get('healthy') else 'warning'
+                details={k:data[k] for k in ('scope','date','created_at','age_hours','verified_at','file_count',
+                                             'reason','business_date_range','restore_drill') if k in data}
+                components['backup_'+key]=_component(status,label+('已驗證' if status=='healthy' else '待補齊'),**details)
 
         ws_status = self._safe_sync(self.ws_manager.get_status, fallback={
             "client_count": 0,

@@ -71,3 +71,28 @@ def test_research_backup_restore_and_corruption(tmp_path):
     assert drill(backup)['production_writes'] is False
     next(backup.rglob('*.gz')).write_bytes(b'corrupt')
     with pytest.raises(ValueError):verify(backup)
+
+
+def test_closed_day_backup_receipt_and_runtime_database(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from evidence_backup_schedule import EvidenceBackupSchedule
+
+    runtime=tmp_path/'.runtime'
+    runtime.mkdir()
+    with closing(sqlite3.connect(runtime/'market-intelligence.sqlite3')) as conn:
+        conn.execute('CREATE TABLE records(name TEXT)')
+        conn.execute("INSERT INTO records VALUES ('verified evidence')")
+        conn.commit()
+    log=tmp_path/'log'
+    log.mkdir()
+    (log/'signals_2026-11-20.json').write_text('[]',encoding='utf-8')
+    (log/'signals_2026-11-23.json').write_text('[]',encoding='utf-8')
+    schedule=EvidenceBackupSchedule(tmp_path,tmp_path/'mysql',None)
+    schedule._publish('2026-11-20')
+    root=schedule.folder/'2026-11-20'
+    assert not (root/'signals_2026-11-23.json').exists()
+    with closing(sqlite3.connect(root/'runtime/market-intelligence.sqlite3')) as conn:
+        assert conn.execute('SELECT name FROM records').fetchone() == ('verified evidence',)
+    health=schedule.health()['research_evidence']
+    assert health['file_count']==2 and health['restore_drill']['restored_to_isolated_directory']

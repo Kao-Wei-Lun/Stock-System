@@ -7,11 +7,34 @@ QuantVision Pro — Paper Trading Repository Mixin
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+
+def paper_time(value):
+    if not value:
+        return None
+    stamp = value if isinstance(value,datetime) else datetime.fromisoformat(value)
+    if stamp.tzinfo is not None:
+        stamp=stamp.astimezone(ZoneInfo('Asia/Taipei')).replace(tzinfo=None)
+    return stamp.replace(microsecond=0)
 
 
 class PaperTradingMixin:
     """Paper Trading 資料庫操作 mixin，混入 Database 類別"""
+
+    async def persist_paper_bot_batch(self, bot_id, account_id, owner_id, batch):
+        async with self.transaction():
+            # This row serializes periodic, stop, and recovery writers even
+            # across connections. A successful checkpoint can safely be replayed.
+            row=await self._fetchone('SELECT id FROM paper_trading_bots WHERE id=%s AND account_id=%s AND owner_id=%s FOR UPDATE',
+                                     (bot_id,account_id,owner_id))
+            if not row:
+                raise ValueError('paper_bot_identity_changed')
+            await self.save_paper_trading_fills(batch['fills'],account_id,owner_id,bot_id,dedupe=True)
+            await self.save_paper_trading_equity_snapshots(batch['equity'],account_id,owner_id,bot_id,dedupe=True)
+            await self.save_paper_trading_risk_events(batch['risk'],account_id,owner_id,bot_id,dedupe=True)
 
     async def get_replay_contract_rows(self, symbol: str, start_date: str, end_date: str) -> list[dict]:
         """Read exact dated-contract bars with an unambiguous stored expiry."""
@@ -335,6 +358,7 @@ class PaperTradingMixin:
         account_id: int,
         owner_id: int = 1,
         bot_id: Optional[int] = None,
+        *, dedupe: bool = False,
     ) -> int:
         if not fills:
             return 0
@@ -348,7 +372,8 @@ class PaperTradingMixin:
         """
         count = 0
         for f in fills:
-            await self._execute_insert(sql, (
+            stamp=paper_time(f.get('fill_time')) if dedupe else f.get('fill_time')
+            params=(
                 owner_id, account_id, bot_id,
                 f.get("order_id"), f.get("fill_id"),
                 f.get("symbol", ""), f.get("side", ""),
@@ -356,10 +381,24 @@ class PaperTradingMixin:
                 f.get("slippage_ticks", 0), f.get("fee_amount", 0),
                 f.get("fill_reason", ""), f.get("session", "day"),
                 f.get("bar_open"), f.get("bar_high"), f.get("bar_low"), f.get("bar_close"),
-                f.get("fill_time"),
-            ))
-            count += 1
+                stamp,
+            )
+            if dedupe:
+                count += await self._paper_insert_once(sql,params,'paper_trading_fills',
+                    'fill_id=%s AND fill_time<=>%s AND symbol=%s AND fill_reason=%s',
+                    (f.get('fill_id'),stamp,f.get('symbol',''),f.get('fill_reason','')))
+            else:
+                await self._execute_insert(sql,params); count+=1
         return count
+
+    async def _paper_insert_once(self,sql,params,table,identity,keys):
+        # Internal SQL fragments only. The caller holds the owning bot row lock.
+        if not self.in_transaction or not params[2]:
+            raise ValueError('paper_incremental_write_requires_bot_transaction')
+        sql=sql.replace('VALUES (','SELECT ',1).rstrip()[:-1]
+        return await self._execute(sql+f''' WHERE NOT EXISTS (
+            SELECT 1 FROM {table} WHERE owner_id=%s AND account_id=%s AND bot_id=%s AND {identity})''',
+            (*params,*params[:3],*keys))
 
     async def list_paper_trading_fills(
         self,
@@ -391,6 +430,7 @@ class PaperTradingMixin:
         owner_id: int = 1,
         bot_id: Optional[int] = None,
         replay_run_id: Optional[int] = None,
+        *, dedupe: bool = False,
     ) -> int:
         if not snapshots:
             return 0
@@ -404,15 +444,20 @@ class PaperTradingMixin:
         """
         count = 0
         for s in snapshots:
-            await self._execute_insert(sql, (
+            stamp=paper_time(s.get('timestamp')) if dedupe else s.get('timestamp')
+            params=(
                 owner_id, account_id, bot_id, replay_run_id,
-                s.get("timestamp"), s.get("equity", 0), s.get("cash", 0),
+                stamp, s.get("equity", 0), s.get("cash", 0),
                 s.get("margin_used", 0), s.get("unrealized_pnl", 0),
                 s.get("realized_pnl", 0), s.get("position_qty", 0),
                 s.get("position_side"), s.get("close_price"),
                 s.get("drawdown_pct", 0),
-            ))
-            count += 1
+            )
+            if dedupe:
+                count+=await self._paper_insert_once(sql,params,'paper_trading_equity_snapshots',
+                    'snapshot_time=%s AND equity=%s AND position_qty=%s',(stamp,s.get('equity',0),s.get('position_qty',0)))
+            else:
+                await self._execute_insert(sql,params); count+=1
         return count
 
     async def list_paper_trading_equity_snapshots(
@@ -445,6 +490,7 @@ class PaperTradingMixin:
         owner_id: int = 1,
         bot_id: Optional[int] = None,
         replay_run_id: Optional[int] = None,
+        *, dedupe: bool = False,
     ) -> int:
         if not events:
             return 0
@@ -457,13 +503,20 @@ class PaperTradingMixin:
         count = 0
         for e in events:
             details = e.get("details", {})
-            await self._execute_insert(sql, (
+            stamp=e.get('timestamp') or details.get('bar_time')
+            if dedupe:stamp=paper_time(stamp)
+            content=json.dumps(details,ensure_ascii=False) if details else None
+            params=(
                 owner_id, account_id, bot_id, replay_run_id,
                 e.get("event_type", "unknown"),
-                json.dumps(details, ensure_ascii=False) if details else None,
-                e.get("timestamp") or details.get("bar_time"),
-            ))
-            count += 1
+                content, stamp,
+            )
+            if dedupe:
+                count+=await self._paper_insert_once(sql,params,'paper_trading_risk_events',
+                    'event_type=%s AND event_time<=>%s AND CAST(details_json AS JSON)<=>CAST(%s AS JSON)',
+                    (e.get('event_type','unknown'),stamp,content))
+            else:
+                await self._execute_insert(sql,params); count+=1
         return count
 
     async def list_paper_trading_risk_events(
