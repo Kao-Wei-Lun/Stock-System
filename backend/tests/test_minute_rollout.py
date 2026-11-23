@@ -71,6 +71,10 @@ def test_research_backup_restore_and_corruption(tmp_path):
     assert drill(backup)['production_writes'] is False
     next(backup.rglob('*.gz')).write_bytes(b'corrupt')
     with pytest.raises(ValueError):verify(backup)
+    fresh=tmp_path/'fresh'
+    create(source,fresh,previous=backup)
+    assert verify(fresh)['status']=='passed'
+    assert next(fresh.rglob('*.gz')).read_bytes()==next(source.rglob('*.gz')).read_bytes()
 
 
 def test_closed_day_backup_receipt_and_runtime_database(tmp_path):

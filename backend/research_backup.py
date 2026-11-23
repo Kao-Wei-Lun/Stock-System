@@ -45,7 +45,12 @@ def create(folder,destination,*,runtime=None,closed_day=None,previous=None):
         files.append(relative)
     index=destination/'minute_evidence/index.sqlite3'
     previous=Path(previous) if previous is not None else None
-    previous_files=json.loads((previous/'manifest.json').read_text(encoding='utf-8'))['files'] if previous else {}
+    previous_files={}
+    if previous is not None:
+        try:
+            previous_files=json.loads((previous/'manifest.json').read_text(encoding='utf-8'))['files']
+        except (OSError,ValueError,KeyError,TypeError):
+            previous=None  # An unusable older package cannot block a fresh backup.
     if index.exists():
         with closing(sqlite3.connect(index)) as c:keys=[r[0] for r in c.execute('SELECT DISTINCT blob FROM observations')]
         for key in keys:
@@ -54,8 +59,8 @@ def create(folder,destination,*,runtime=None,closed_day=None,previous=None):
             existing=previous/relative if previous is not None else None
             # Minute blobs are immutable and content addressed. Reuse a verified
             # copy on the backup volume where supported, with a copy fallback.
-            if (existing is not None and existing.is_file() and not existing.is_symlink()
-                    and file_hash(existing)==previous_files.get(relative,{}).get('sha256')):
+            if (existing is not None and relative in previous_files and existing.is_file() and not existing.is_symlink()
+                    and file_hash(existing)==previous_files[relative]['sha256']):
                 try:
                     os.link(existing,target)
                 except OSError:
