@@ -22,3 +22,13 @@ export function pressureView(item, window, asOf, now) {
   return {known:true,label:`${p.label} ${p.imbalance_pct.toFixed(1)}%`,basis:p.basis,
     color:p.imbalance_pct>=20?'#b44d61':p.imbalance_pct<=-20?'#218879':'#59677d'};
 }
+
+export function pressureReason(item, window, asOf, now) {
+  if (!item) return '未納入串流訂閱';
+  if (item.status === 'awaiting_subscription') return '等待訂閱成交資料';
+  if (!freshAt(asOf, now, 10)) return '串流快照已過期';
+  const period = item.windows?.[window];
+  const pressure = pressureView(item, window, asOf, now);
+  if (pressure.known) return pressure.label;
+  return period?.reason || (period?.volume === 0 ? '區間沒有新增成交' : pressure.label);
+}

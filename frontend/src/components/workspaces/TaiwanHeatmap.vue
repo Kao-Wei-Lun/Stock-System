@@ -30,6 +30,21 @@
     <div v-if="error && marketData.length" class="update-warning" role="alert">{{ error }} <button @click="fetchHeatmapData">重新整理</button></div>
     <p v-if="sourceNote" class="update-warning" role="status">{{ sourceNote }}</p>
     <details v-if="qualityNotes.length" class="quality-details"><summary>資料品質與未納入原因</summary><p v-for="note in qualityNotes" :key="note">{{ note }}</p></details>
+    <section v-if="displayMode==='pressure'" class="pressure-summary" aria-label="買賣力道涵蓋與重點標的">
+      <p v-if="streamError" class="pressure-message">{{ streamError }}</p>
+      <p v-if="stream.as_of">{{ pressureCountsText }} · {{ formatSourceTime(stream.as_of) }}</p>
+      <p v-else-if="!streamError">等待串流快照。</p>
+      <details v-if="pressureRows.length" open>
+        <summary>重點標的</summary>
+        <label>排序 <select v-model="pressureSort" aria-label="買賣力道排序"><option value="strength">力道絕對值</option><option value="buy">偏買優先</option><option value="sell">偏賣優先</option><option value="ticker">代碼</option></select></label>
+        <ul>
+          <li v-for="row in pressureRows" :key="row.ticker">
+            <button @click="emit('select-ticker',{ticker:row.ticker,name:row.name})">{{ row.ticker }} {{ row.name }}</button>
+            <span>{{ row.reason }}<template v-if="row.basis"> · {{ row.basis }}</template><template v-if="row.filtered"> · 未通過畫面篩選</template></span>
+          </li>
+        </ul>
+      </details>
+    </section>
     <div class="flow-legend">
       <span class="area-label">{{ displayMode==='activity' ? '面積 · 活躍倍數' : '面積 · 成交額' }}</span>
       <span v-for="entry in legend" :key="entry.label" class="legend-entry"><i :style="{background:entry.color}"></i>{{ entry.label }}</span>
@@ -74,7 +89,7 @@ import { TreemapChart } from "echarts/charts";
 import { TooltipComponent } from "echarts/components";
 import VChart, { THEME_KEY } from "vue-echarts";
 import { secureFetch } from "../../utils/lanAccess";
-import { activityView, exclusionText, freshAt, pressureView } from '../../utils/flowPresentation';
+import { activityView, exclusionText, freshAt, pressureReason, pressureView } from '../../utils/flowPresentation';
 import HeatmapReviewControls from '../HeatmapReviewControls.vue';
 import AfterhoursReviewPanel from '../AfterhoursReviewPanel.vue';
 import {heatmapReview as review} from '../../composables/useHeatmapReview';
@@ -117,10 +132,35 @@ const periods=computed(()=>[
 const sourceReason=ref(''),sourceNote=ref(''),marketWindows=ref({});
 const sourceAsOf = ref(null), sourceStale = ref(false), clock = ref(Date.now());
 const sectorData=ref([]), stream=ref({}), streamError=ref('');
+const pressureSort=ref('strength');
 const streamItems=computed(()=>Object.fromEntries((stream.value.items || []).map(r=>[r.ticker,r])));
 let streamController, streamTimer;
 const stale = computed(()=>sourceStale.value || !freshAt(sourceAsOf.value,clock.value,180));
 const visibleData = computed(()=>marketData.value.filter(r=>displayMode.value==='size' || r.trade_value>=minimumAmount.value));
+const pressureRows=computed(()=>{
+  if(displayMode.value!=='pressure')return [];
+  const market=new Map(marketData.value.map(row=>[row.ticker,row]));
+  const shown=new Set(visibleData.value.map(row=>row.ticker));
+  return (stream.value.items || []).filter(row=>{
+    const type=row.instrument_type || market.get(row.ticker)?.instrument_type || 'stock';
+    return props.mode==='stocks' ? type==='stock' : ['etf','etn','fund','reit'].includes(type);
+  }).map(row=>{
+    const pressure=pressureView(row,windowMinutes.value,stream.value.as_of,clock.value);
+    return {ticker:row.ticker,name:market.get(row.ticker)?.name || '',known:pressure.known,basis:pressure.basis,
+      value:row.windows?.[windowMinutes.value]?.pressure?.imbalance_pct,
+      observed:Boolean(row.last_market_observation_at || Object.values(row.windows || {}).some(w=>w.end)),
+      filtered:pressure.known && !shown.has(row.ticker),reason:pressureReason(row,windowMinutes.value,stream.value.as_of,clock.value)};
+  }).sort((a,b)=>{
+    if(pressureSort.value==='ticker')return a.ticker.localeCompare(b.ticker);
+    const direction=pressureSort.value;
+    const magnitude=direction==='strength' ? Math.abs(b.value)-Math.abs(a.value) : direction==='buy' ? b.value-a.value : a.value-b.value;
+    return Number(b.known)-Number(a.known) || (a.known && b.known ? magnitude : 0) || a.ticker.localeCompare(b.ticker);
+  });
+});
+const pressureCountsText=computed(()=>{
+  const rows=pressureRows.value;
+  return `追蹤 ${rows.length} 檔 · 已收行情 ${rows.filter(row=>row.observed).length} 檔 · 區間可判讀 ${rows.filter(row=>row.known).length} 檔 · 通過畫面篩選 ${rows.filter(row=>row.known && !row.filtered).length} 檔`;
+});
 const comparableCount = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known).length);
 const activityCandidates = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known && r.same_time_history.ratio>=2).sort((a,b)=>b.same_time_history.ratio-a.same_time_history.ratio || b.trade_value-a.trade_value));
 const activityLeaders=computed(()=>activityCandidates.value.slice(0,10));
@@ -289,7 +329,7 @@ const chartOption = computed(() => {
           `同市場占比相對倍數：${data.history.relative_market_ratio == null ? '未提供' : Number(data.history.relative_market_ratio).toFixed(2)}`,
           exclusionText(data.history.excluded_days),
         ] : displayMode.value==='pressure' ? [
-          `買賣力道：${data.pressure.label}`,
+          `買賣力道：${data.pressure.known ? data.pressure.label : pressureReason(streamItems.value[data.ticker],windowMinutes.value,stream.value.as_of,clock.value)}`,
           data.pressure.basis || '沒有有效側別',
         ] : displayMode.value==='rotation' ? [
           `產業占比變化：${data.modeLabel}`,
@@ -561,6 +601,7 @@ onUnmounted(()=>{clearTimeout(reconstructionTimer);clearInterval(refreshTimer);c
 
 <style scoped>
 .quality-details{margin:8px 16px;padding:10px 12px;border:1px solid #2a3c50;border-radius:10px;font-size:12px;color:#b0c4da;line-height:1.7}.quality-details summary{cursor:pointer;color:#9fdad9}
+.pressure-summary{margin:0 18px 12px;padding:8px 12px;border:1px solid #2a3c50;border-radius:9px;color:#b0c4da;font-size:12px}.pressure-summary p{margin:4px 0}.pressure-summary summary{cursor:pointer;margin:6px 0}.pressure-summary ul{list-style:none;padding:0;margin:6px 0;max-height:170px;overflow:auto}.pressure-summary li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;border-top:1px solid #2a3c50;padding:5px 0}.pressure-summary button,.pressure-summary select{background:#162131;color:#cde3f1;border:1px solid #344356;border-radius:4px;padding:3px 6px}.pressure-message{color:#edbb92}
 .tw-heatmap-container{--flow-border:rgba(148,163,184,.12);--flow-muted:#91a1b7;--flow-text:#e2ebf5;--flow-accent:#89e0df;container-type:inline-size;position:relative;display:flex;flex-direction:column;gap:0;width:100%;min-width:0;min-height:590px;flex:1;box-sizing:border-box;color:var(--flow-text);border:1px solid var(--flow-border);border-radius:16px;background:linear-gradient(145deg,#101a27 0%,#0e1622 45%,#0c131d 100%);font-family:"Segoe UI","Microsoft JhengHei",sans-serif;font-size:13px;overflow:hidden}
 button,select{font:inherit}button{cursor:pointer}button:disabled{cursor:wait;opacity:.5}button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--flow-accent);outline-offset:3px}svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
 .mode-switch{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:8px;border-bottom:1px solid var(--flow-border);background:rgba(0,0,0,.13)}

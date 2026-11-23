@@ -200,7 +200,14 @@ class StockFlowStream:
                 target=now-timedelta(minutes=minutes)
                 eligible=[r for r in history if instant(r['event_time'])<=target]
                 base=eligible[-1] if eligible else None;end=history[-1] if history else None
-                result={'status':'warming_up','reason':'尚無完整且新鮮的區間資料'}
+                if not end:
+                    result={'status':'warming_up','reason_code':'awaiting_trade','reason':'等待有效成交或內外盤觀察'}
+                elif not 0 <= (now-instant(end['event_time'])).total_seconds() <= 10:
+                    result={'status':'unavailable','reason_code':'stale','reason':'最新觀察已超過時效或時間不一致'}
+                elif not base:
+                    result={'status':'warming_up','reason_code':'warming_up','reason':'尚未累積完整觀察區間'}
+                else:
+                    result={'status':'unavailable','reason_code':'missing_boundary','reason':'區間起點附近缺少來源紀錄'}
                 if base and end and (target-instant(base['event_time'])).total_seconds()<=5 and 0<=(now-instant(end['event_time'])).total_seconds()<=10:
                     delta=float(end['volume'])-float(base['volume'])
                     if delta>=0:
@@ -213,30 +220,35 @@ class StockFlowStream:
                                     result.update(method='provider_cumulative_volume',at_bid=bid,at_ask=ask,unclassified_volume=unknown,
                                         at_ask_pct=ask/delta*100 if delta>0 else None,classified_pct=(ask+bid)/delta*100 if delta>0 else None,
                                         amount=float(end['amount'])-float(base['amount']))
-                                else:result={'status':'inconsistent','reason':'內外盤與總量不一致'}
-                            else:result={'status':'unavailable','reason':'來源未提供完整內外盤量'}
+                                else:result={'status':'inconsistent','reason_code':'inconsistent','reason':'內外盤與總量不一致'}
+                            else:result={'status':'unavailable','reason_code':'missing_side','reason':'來源未提供完整內外盤量'}
                         else:
                             # Serial identity, not timestamp alone: several executions
                             # may have the same microsecond at the window boundary.
                             batch=trades[trades.index(base)+1:]
                             observed=sum(float(r['size']) for r in batch)
                             if abs(observed-delta)>1e-6:
-                                result={'status':'gap','reason':'逐筆單量與累計量未對上','observed_volume':observed,'expected_volume':delta}
+                                result={'status':'gap','reason_code':'volume_gap','reason':'逐筆單量與累計量未對上','observed_volume':observed,'expected_volume':delta}
                             else:
                                 factor=(state.get('unit') or {}).get('factor')
                                 amounts={side:sum(float(r['price'])*float(r['size'])*factor for r in batch if r['side']==side) if factor else None for side in ('buy_estimate','sell_estimate','unknown')}
                                 result.update(method='quote_rule_estimate',amounts=amounts,unit_verified=bool(factor),
                                     estimated_net_amount=amounts['buy_estimate']-amounts['sell_estimate'] if factor else None,
                                     classified_pct=sum(float(r['size']) for r in batch if r['side']!='unknown')/observed*100 if observed>0 else None)
+                                if not factor:
+                                    result.update(reason_code='unit_unverified',reason='成交單位尚未對帳')
+                    else:
+                        result={'status':'inconsistent','reason_code':'inconsistent','reason':'累計成交量倒退'}
                 if state['generation']!=self._drop_generation or self._health.get('archive_error'):
-                    result={'status':'gap','reason':'串流或封存遺失，等待重新建立完整區間'}
+                    result={'status':'gap','reason_code':'stream_gap','reason':'串流或封存遺失，等待重新建立完整區間'}
                 from flow_activity import side_pressure
                 result['pressure']=side_pressure(result,now)
                 windows[str(minutes)]=result
             books=state['books']
             if books and (now-instant(books['event_time'])).total_seconds()>10:books={**books,'stale':True,'imbalance':None}
             rows.append({'ticker':ticker,'status':'observing','segment':state['session'],'started_at':state['started_at'],
-                         'received_at':state.get('received_at'),'windows':windows,'books':books,'unit_evidence':state['unit'],
+                         'received_at':state.get('received_at'),'last_market_observation_at':history[-1]['event_time'] if history else None,
+                         'windows':windows,'books':books,'unit_evidence':state['unit'],
                          'gap_count':state['gaps'],'source_mode':'Normal' if state['aggregates'] else 'Speed' if state['trades'] else '尚無成交資料',
                          'price':history[-1].get('price') if history and (now-instant(history[-1]['event_time'])).total_seconds()<=10 else None,
                          'average_price':state['aggregates'][-1].get('average_price') if state['aggregates'] and state['unit'] and (now-instant(state['aggregates'][-1]['event_time'])).total_seconds()<=10 else None})

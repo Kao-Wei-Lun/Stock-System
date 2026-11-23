@@ -212,4 +212,28 @@ describe("TaiwanHeatmap", () => {
     expect(globalThis.fetch.mock.calls.some(([url])=>String(url).includes('/stream'))).toBe(false);
     w.unmount();
   });
+  it('shows the tracked, observed, qualified and visible counts separately',async()=>{
+    globalThis.fetch.mockImplementation(url=>{
+      const stamp=new Date().toISOString();
+      if (!String(url).endsWith('/stream')) return jsonResponse({as_of:stamp,windows:{'5':{items:rows}}});
+      const pressure={status:'available',end:stamp,imbalance_pct:25,label:'買方主動偏高'};
+      return jsonResponse({as_of:stamp,items:[
+        {ticker:'2330.TW',windows:{'5':{end:stamp,pressure}}},
+        {ticker:'1111.TW',windows:{'5':{end:stamp,pressure:{...pressure,imbalance_pct:-70,label:'賣方主動偏高'}}}},
+        {ticker:'8299.TWO',last_market_observation_at:stamp,windows:{'5':{reason:'尚未累積完整觀察區間'}}},
+        {ticker:'2222.TW',status:'awaiting_subscription'},
+      ]});
+    });
+    const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    await selectMode(wrapper,'買賣力道');await flushPromises();
+    const section=wrapper.get('[aria-label="買賣力道涵蓋與重點標的"]');
+    expect(section.text()).toContain('追蹤 4 檔 · 已收行情 3 檔 · 區間可判讀 2 檔 · 通過畫面篩選 1 檔');
+    expect(section.text()).toContain('尚未累積完整觀察區間');
+    expect(section.text()).toContain('等待訂閱成交資料');
+    expect(section.text()).toContain('未通過畫面篩選');
+    expect(section.findAll('li')[0].text()).toContain('1111.TW');
+    await section.get('select').setValue('buy');
+    expect(section.findAll('li')[0].text()).toContain('2330.TW');
+    wrapper.unmount();
+  });
 });
