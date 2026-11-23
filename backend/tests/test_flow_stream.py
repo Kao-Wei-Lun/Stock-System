@@ -109,3 +109,35 @@ def test_same_timestamp_executions_are_not_lost_at_window_boundary(tmp_path):
         s.process(message(second,volume=100+second*2-1,serial=second*2),START+timedelta(seconds=second))
         s.process(message(second,volume=100+second*2,serial=second*2+1),START+timedelta(seconds=second))
     assert s.view(START+timedelta(seconds=60))['items'][0]['windows']['1']['status']=='available'
+
+
+def test_ranked_normal_slots_are_sticky_and_caps_stay_bounded(tmp_path):
+    s=stream(tmp_path)
+    watch=[{'ticker':'9999.TW'},{'ticker':'8888.TW'}]
+    plans=[{'ticker':'6543.TW'}]
+    liquid=[{'ticker':f'{value}.TW','instrument_type':'stock'} for value in range(1100,1140)]
+    s.set_candidates(plans,watchlist=watch,liquid=liquid)
+    selected,normal=s.select_subscriptions(START,100)
+    assert len(selected)==20 and normal==['9999.TW','8888.TW','6543.TW','1100.TW']
+    s.set_candidates([],watchlist=[{'ticker':'7777.TW'}],liquid=liquid)
+    before,sticky=s.select_subscriptions(START,160)
+    assert len(before)<=30 and sticky==normal
+    _,rotated=s.select_subscriptions(START,710)
+    assert rotated[0]=='7777.TW'
+
+
+def test_only_passive_reconciled_normal_evidence_admits_exact_extra_symbol(tmp_path):
+    s=stream(tmp_path)
+    candidates=[{'ticker':'0050.TW','instrument_type':'etf'},{'ticker':'0056.TW','instrument_type':'etf'}]
+    s.set_candidates([],liquid=candidates)
+    assert not s._candidate_tickers and s._probe_tickers=={'0050.TW':'etf'}
+    for second in (0,60,120):
+        now=START+timedelta(seconds=second)
+        s.process(message(second,'aggregates',symbol='0050'),now)
+        if second<120:
+            assert not s.contracts.verified
+    assert s.contracts.verified['0050.TW']['observations']==2 and s.contracts.dirty
+    assert not s.states
+    s.set_candidates([],liquid=candidates)
+    assert s._candidate_tickers==['0050.TW'] and s._probe_tickers=={'0056.TW':'etf'}
+    assert s.select_subscriptions(START,100)[1]==['0050.TW']

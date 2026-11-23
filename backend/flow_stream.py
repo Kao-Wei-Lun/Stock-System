@@ -9,6 +9,7 @@ from queue import Queue, Empty, Full
 from time import monotonic
 from uuid import uuid4
 from capital_flow import finite, NOTICE, instrument
+from flow_subscription import EXTRA_TYPES, FlowSourceContracts
 from fubon_quote_provider import fubon_timestamp_to_iso
 from stock_bar_time import instant
 from opportunity_queue import save_json
@@ -44,28 +45,74 @@ class StockFlowStream:
         self.run_id=uuid4().hex;self.pending=[];self.latest={};self._health={}
         self._held={};self._last_unit_attempt={};self._drop_generation=0;self._last_flush=0;self._last_publish=0
         self._candidate_tickers=[]
+        self._instrument_types={}
+        self._normal_held={}
+        self._probe_tickers={}
+        self.contracts=FlowSourceContracts(self.folder/'flow_stream'/'source_contracts.json')
         self._audit_date=None
         self._handler=self.enqueue
 
-    def set_candidates(self, items):
-        self._candidate_tickers=list(dict.fromkeys(r['ticker'] for r in items if r.get('ticker','').endswith(('.TW','.TWO')) and instrument(r)=='stock'))[:20]
+    def set_candidates(self, items, *, watchlist=(), liquid=()):
+        def ticker_rows(rows):
+            return {r['ticker']:r.get('instrument_type') or instrument(r)
+                    for r in rows if r.get('ticker','').endswith(('.TW','.TWO'))}
+
+        watched, plans, active = map(ticker_rows,(watchlist,items,liquid))
+        types = {**watched,**plans,**active}  # Explicit market classifications take precedence.
+        supported = lambda ticker: self.contracts.supports(ticker,types[ticker])
+        priority = list(dict.fromkeys([*[t for t in watched if supported(t)][:8],
+                                       *[t for t in plans if supported(t)][:8],
+                                       *[t for t in active if supported(t)],
+                                       *[t for t in plans if supported(t)]]))
+        ordinary=[ticker for ticker in priority if types[ticker]=='stock']
+        extra=[ticker for ticker in priority if types[ticker] in EXTRA_TYPES][:1]
+        self._candidate_tickers=[*ordinary[:20-len(extra)],*extra]
+        self._instrument_types={t:types.get(t,self._instrument_types.get(t,'stock'))
+                                for t in {*self._candidate_tickers,*self._held}}
+        self._probe_tickers={}
+        for kind in EXTRA_TYPES:
+            ticker=next((t for t in dict.fromkeys([*watched,*active]) if active.get(t)==kind and not supported(t)),None)
+            if ticker:
+                self._probe_tickers[ticker]=kind
+        self.contracts.samples={t:sample for t,sample in self.contracts.samples.items() if t in self._probe_tickers}
+
+    def select_subscriptions(self, now, tick):
+        from tw_trading_calendar import calendar
+        if calendar.session(now.date())['status']!='open' or not time(9)<=now.time().replace(tzinfo=None)<=time(13,35):
+            self._held.clear()
+            self._normal_held.clear()
+            return [], []
+        self._held={t:v for t,v in self._held.items() if tick-v<600 and
+                    self.contracts.supports(t,self._instrument_types.get(t,'stock'))}
+        available=list(dict.fromkeys([*self._held,*self._candidate_tickers]))
+        extra=[t for t in available if self._instrument_types.get(t,'stock') in EXTRA_TYPES][:1]
+        selected=[t for t in available if self._instrument_types.get(t,'stock')=='stock'][:30-len(extra)]+extra
+        for ticker in selected:
+            self._held.setdefault(ticker,tick)
+        self._normal_held={t:v for t,v in self._normal_held.items() if t in selected and tick-v<600}
+        current=[t for t in self._candidate_tickers if t in selected and t not in extra]
+        normal=list(dict.fromkeys([*self._normal_held,*current[:3],*extra,*current,*selected]))[:4]
+        for ticker in normal:
+            self._normal_held.setdefault(ticker,tick)
+        return selected,normal
 
     async def maintain(self):
         now=instant(datetime.now().astimezone())
-        from tw_trading_calendar import calendar
-        if calendar.session(now.date())['status']!='open' or not time(9)<=now.time().replace(tzinfo=None)<=time(13,35):
-            self.desired=frozenset()
-        else:
-            tick=monotonic()
-            self._held={t:v for t,v in self._held.items() if tick-v<600}
-            selected=(list(self._held)+[t for t in self._candidate_tickers if t not in self._held])[:30]
-            for ticker in selected:self._held.setdefault(ticker,tick)
-            self.desired=frozenset(selected)
+        selected,normal=self.select_subscriptions(now,monotonic())
+        self.desired=frozenset(selected)
         if self.pool:
-            await self.pool.set_source_tickers('stock-capital-flow-normal',sorted(self.desired)[:4],wait_for_assignments=False)
+            await self.pool.set_source_tickers('stock-capital-flow-normal',normal,wait_for_assignments=False)
             await self.pool.set_source_tickers('stock-capital-flow',self.desired,wait_for_assignments=False)
             self._health['subscriptions']=self.pool.get_source_assignment_status('stock-capital-flow')
         self.states={t:s for t,s in self.states.items() if t in self.desired}
+        if self.contracts.dirty:
+            self.contracts.dirty=False
+            try:
+                await asyncio.to_thread(save_json,self.contracts.path,dict(self.contracts.verified))
+            except OSError:
+                self.contracts.dirty=True
+                raise
+        self._health['normal_priority_count']=len(normal)
         # Normal aggregates self-calibrate. Speed has no average/amount fields;
         # at most two read-only quote requests per maintenance cycle establish units.
         if self.manager:
@@ -97,7 +144,10 @@ class StockFlowStream:
         if message.get('market_type')!='stock' or message.get('event')!='data':return
         raw=message.get('data') or {};market=raw.get('market')
         ticker=str(raw.get('symbol',''))+('.TW' if market=='TSE' or raw.get('exchange')=='TWSE' else '.TWO')
-        if ticker not in self.desired or message.get('channel') not in ('aggregates','trades','books'):return
+        channel=message.get('channel')
+        if ticker not in self.desired and not (ticker in self._probe_tickers and channel=='aggregates'):return
+        if channel not in ('aggregates','trades','books'):return
+        if self._instrument_types.get(ticker,'stock') in EXTRA_TYPES and channel!='aggregates':return
         try:self.queue.put_nowait((message,datetime.now().astimezone().isoformat(),self._drop_generation))
         except Full:
             self.counters['dropped']+=1;self._drop_generation+=1
@@ -112,6 +162,12 @@ class StockFlowStream:
         if stamp.date()!=received.date() or stamp>received+timedelta(seconds=1) or not time(9)<=stamp.time().replace(tzinfo=None)<=time(13,30):
             self.counters['invalid_time']+=1;return
         session=f"{self.run_id}:{message.get('account_id')}:{message.get('stream_session','unknown')}:{stamp.date()}:{generation}"
+        if ticker not in self.desired:
+            kind=self._probe_tickers.get(ticker)
+            if kind and message['channel']=='aggregates' and not raw.get('isTrial') and not self.contracts.supports(ticker,kind):
+                self.contracts.observe(ticker,kind,session,stamp,received,raw,unit_evidence(raw))
+            return
+        if self._instrument_types.get(ticker,'stock') in EXTRA_TYPES and message['channel']!='aggregates':return
         state=self.states.get(ticker)
         if not state or state['session']!=session:
             state={'session':session,'ticker':ticker,'market':market,'started_at':received.isoformat(),
@@ -125,6 +181,7 @@ class StockFlowStream:
             self.counters['trial_excluded']+=1;return
         event={'version':VERSION,'source':'fubon_neo','market':market,'ticker':ticker,'channel':channel,
                'event_time':stamp.isoformat(),'received_at':received.isoformat(),'segment':session,
+               'instrument_type':self._instrument_types.get(ticker,'stock'),
                'is_trial':False,'scope':'regular_lot_excludes_block','amount_currency':'TWD',
                'volume_unit':(state.get('unit') or {}).get('volume_unit','source_unit_unverified')}
         if channel=='aggregates':
@@ -193,7 +250,8 @@ class StockFlowStream:
         for ticker in sorted(self.desired):
             state=self.states.get(ticker)
             if not state:
-                rows.append({'ticker':ticker,'status':'awaiting_subscription','windows':{}});continue
+                rows.append({'ticker':ticker,'instrument_type':self._instrument_types.get(ticker,'stock'),
+                             'status':'awaiting_subscription','windows':{}});continue
             windows={}
             for minutes in (1,5):
                 aggregates=list(state['aggregates']);trades=list(state['trades']);history=aggregates or trades
@@ -246,13 +304,26 @@ class StockFlowStream:
                 windows[str(minutes)]=result
             books=state['books']
             if books and (now-instant(books['event_time'])).total_seconds()>10:books={**books,'stale':True,'imbalance':None}
-            rows.append({'ticker':ticker,'status':'observing','segment':state['session'],'started_at':state['started_at'],
+            rows.append({'ticker':ticker,'instrument_type':self._instrument_types.get(ticker,'stock'),
+                         'status':'observing','segment':state['session'],'started_at':state['started_at'],
                          'received_at':state.get('received_at'),'last_market_observation_at':history[-1]['event_time'] if history else None,
                          'windows':windows,'books':books,'unit_evidence':state['unit'],
                          'gap_count':state['gaps'],'source_mode':'Normal' if state['aggregates'] else 'Speed' if state['trades'] else '尚無成交資料',
                          'price':history[-1].get('price') if history and (now-instant(history[-1]['event_time'])).total_seconds()<=10 else None,
                          'average_price':state['aggregates'][-1].get('average_price') if state['aggregates'] and state['unit'] and (now-instant(state['aggregates'][-1]['event_time'])).total_seconds()<=10 else None})
-        return {'version':VERSION,'as_of':now.isoformat(),'items':rows,'counters':dict(self.counters),
+        windows_health={}
+        for period in ('1','5'):
+            counts=Counter()
+            for row in rows:
+                window=row['windows'].get(period,{})
+                if window.get('pressure',{}).get('status')=='available':
+                    counts[window['method']]+=1
+                else:
+                    counts[window.get('reason_code') or window.get('status') or 'awaiting_subscription']+=1
+            windows_health[period]=dict(counts)
+        return {'version':VERSION,'as_of':now.isoformat(),'items':rows,'counters':dict(self.counters),'windows_health':windows_health,
+                'source_contracts':{kind:{'verified':sum(r['instrument_type']==kind for r in self.contracts.verified.values()),
+                                          'passive_candidates':sum(t==kind for t in self._probe_tickers.values())} for kind in EXTRA_TYPES},
                 'queue_depth':self.queue.qsize(),'health':self._health,'notice':NOTICE}
 
     def _archive(self, batch):

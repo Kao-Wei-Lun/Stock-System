@@ -61,7 +61,21 @@ class OpportunityService:
             admit(self.log_dir, self._discovery, now)
             if self.flow_stream:
                 selected,_=self._select(now)
-                self.flow_stream.set_candidates(selected)
+                watchlist=[]
+                try:
+                    groups=await asyncio.wait_for(self.db.get_watchlist_groups(),2)
+                    watchlist=[row for group in groups if group.get('name')!='全球大盤' for row in group['items']]
+                except Exception as exc:
+                    self._health['pressure_watchlist_error']=type(exc).__name__
+                else:
+                    self._health.pop('pressure_watchlist_error',None)
+                flow=self.capital_flow.latest if self.capital_flow else {}
+                liquid=[]
+                if flow.get('as_of') and 0<=(now-timestamp(flow['as_of'])).total_seconds()<=180:
+                    from capital_flow import finite
+                    liquid=sorted((row for row in flow.get('windows',{}).get('5',{}).get('items',[])
+                                   if finite(row.get('amount'),1_000_000)),key=lambda row:float(row['amount']),reverse=True)
+                self.flow_stream.set_candidates(selected,watchlist=watchlist,liquid=liquid)
             self._health['market'] = {'as_of': now.isoformat(), 'duration_seconds': round(monotonic()-started, 3), 'status': self._breadth['status'], 'source_errors': self._breadth.get('source_errors', [])}
             return 0
 
