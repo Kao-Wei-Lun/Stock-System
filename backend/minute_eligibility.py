@@ -2,6 +2,22 @@
 from stock_minute_dataset import aware
 
 
+async def universe_as_of(db,day,cutoff):
+    values=await db.list_minute_manifests('minute_universe_manifests',day,limit=1,cutoff=cutoff)
+    return values[0] if values else {}
+
+
+def assess_session(ticker,day,selected,*,cutoff,session_status,universe):
+    from stock_minute_coverage import assess
+
+    excluded,no_trade,conflicts=evidence(universe,ticker,day,
+        [row for row in selected if row.get('ticker')==ticker and str(row.get('bar_start',''))[:10]==day])
+    quality=assess(ticker,day,selected,cutoff=cutoff,session_status=session_status,
+                   exclusions=excluded,no_trade=no_trade)
+    quality['eligibility_reasons']=conflicts
+    return quality
+
+
 def evidence(manifest,ticker,day,selected=()):
     if not manifest or manifest.get('date',day)!=day:return (),(),[]
     at=manifest.get('available_at')

@@ -8,9 +8,10 @@ from database import db
 from providers import minute_ingestion
 from stock_bar_time import TZ
 from stock_minute_dataset import aware, select_observations, dataset_manifest, digest
-from stock_minute_coverage import assess, aggregate, VERSION
+from stock_minute_coverage import aggregate, VERSION
 from tw_trading_calendar import calendar
 from stock_minute_ingestion import SUPPORTED
+from minute_eligibility import assess_session, universe_as_of
 
 router=APIRouter(prefix='/api/market-data/minutes',tags=['stock-minute-research'])
 TICKER=r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$'
@@ -161,7 +162,7 @@ async def backfill(payload:Backfill):
     return JSONResponse(result,status_code=200 if payload.dry_run else 202)
 
 
-async def bounded_rows(ticker,start,end,cutoff,mode):
+async def bounded_rows(ticker,start,end,cutoff,mode,*,full_sessions=False):
     low,high,at=aware(start),aware(end),aware(cutoff)
     if low>=high or (high-low)>timedelta(days=7) or at>datetime.now(TZ):raise ValueError('invalid_range_or_cutoff')
     days=[];day=low.date()
@@ -169,7 +170,10 @@ async def bounded_rows(ticker,start,end,cutoff,mode):
         if calendar.session(day)['status']=='open':days.append(day)
         day+=timedelta(days=1)
     if len(days)>5:raise ValueError('maximum_five_sessions')
-    rows=await db.read_minute_observations(ticker,low.isoformat(),high.isoformat(),limit=10000)
+    read_start,read_end=low,high
+    if full_sessions and days:
+        read_start=aware(f'{days[0]}T09:00:00+08:00');read_end=aware(f'{days[-1]}T13:25:00+08:00')
+    rows=await db.read_minute_observations(ticker,read_start.isoformat(),read_end.isoformat(),limit=10000)
     if len(rows)>=10000:raise ValueError('revision_limit_reduce_range')
     return select_observations(rows,cutoff=cutoff,mode=mode),days,rows
 
@@ -178,16 +182,17 @@ async def bounded_rows(ticker,start,end,cutoff,mode):
 async def bars(ticker:str=Query(pattern=TICKER),start:datetime=Query(),end:datetime=Query(),cutoff:datetime=Query(),
                interval:Literal['1m','5m','15m']='1m',mode:Literal['as_observed','research_reconstructed']='as_observed',
                cursor:int=Query(0,ge=0),limit:int=Query(2000,ge=1,le=2000)):
-    try:selected,days,_=await bounded_rows(ticker,start,end,cutoff,mode)
+    try:selected,days,_=await bounded_rows(ticker,start,end,cutoff,mode,full_sessions=True)
     except ValueError as exc:raise HTTPException(422,str(exc)) from exc
     items=[];quality=[]
     for day in days:
-        q=assess(ticker,str(day),selected,cutoff=cutoff,session_status='open')
+        universe=await universe_as_of(db,str(day),cutoff)
+        q=assess_session(ticker,str(day),selected,cutoff=cutoff,session_status='open',universe=universe)
         quality.append({k:v for k,v in q.items() if k!='minutes'})
         items.extend(aggregate(selected,q,int(interval[:-1])))
     items=[r for r in items if aware(start)<=aware(r['bar_start'])<aware(end)]
     return {'mode':mode,'interval':interval,'price_basis':'unadjusted','volume_unit':'shares','quality':quality,
-            'data_revision':digest([r.get('revision_ids',[]) for r in selected]),
+            'data_revision':digest([[r.get('revision_ids',[]) for r in selected],[(q['date'],q['counts'],q['eligibility_reasons']) for q in quality]]),
             'items':items[cursor:cursor+limit],'next_cursor':cursor+limit if len(items)>cursor+limit else None,
             'notice':'事後重建不代表當時已知；缺棒不可當成無成交。'}
 
@@ -199,11 +204,8 @@ async def diagnostics(ticker:str=Query(pattern=TICKER), date:date=Query(), cutof
     high=low.replace(hour=13,minute=25)
     try:
         selected,_,_=await bounded_rows(ticker,low,high,cutoff,'as_observed')
-        manifests=await db.list_minute_manifests('minute_universe_manifests',str(date),limit=1)
-        from minute_eligibility import evidence
-        excluded,no_trade,conflicts=evidence(manifests[0] if manifests else {},ticker,str(date),selected)
-        value=assess(ticker,str(date),selected,cutoff=cutoff,session_status=calendar.session(date)['status'],exclusions=excluded,no_trade=no_trade)
-        value['eligibility_reasons']=conflicts
+        universe=await universe_as_of(db,str(date),cutoff)
+        value=assess_session(ticker,str(date),selected,cutoff=cutoff,session_status=calendar.session(date)['status'],universe=universe)
         value['issues']=[r for r in selected if r.get('quality') in ('conflict','unknown')]
         value['repair_preview']={'tickers':[ticker],'start':str(date),'end':str(date),'purpose':'repair','dry_run':True}
         value['notice']='先預覽指定標的及日期的回補；來源仍無資料或衝突時不自動判定完整。'
@@ -246,12 +248,13 @@ async def dataset(payload:Dataset):
         selected,days,raw=await bounded_rows(payload.ticker,payload.start,payload.end,payload.cutoff,payload.mode)
         value=dataset_manifest(raw,cutoff=payload.cutoff,mode=payload.mode,universe_id=payload.universe_id,quality_version=VERSION)
         value['range']={'start':payload.start.isoformat(),'end':payload.end.isoformat()}
-        from minute_eligibility import evidence
+        if not universe.get('available_at') or aware(universe['available_at'])>aware(payload.cutoff):
+            raise ValueError('universe_not_available_at_cutoff')
         value['quality']=[]
         for d in days:
-            excluded,no_trade,conflicts=evidence(universe,payload.ticker,str(d),selected)
-            q=assess(payload.ticker,str(d),selected,cutoff=payload.cutoff,session_status='open',exclusions=excluded,no_trade=no_trade)
-            q['eligibility_reasons']=conflicts;value['quality'].append(q)
+            dated=universe if universe.get('date')==str(d) else await universe_as_of(db,str(d),payload.cutoff)
+            value['quality'].append(assess_session(payload.ticker,str(d),selected,cutoff=payload.cutoff,
+                                                   session_status='open',universe=dated))
         # Include range and quality in identity; different requests cannot collide.
         from stock_minute_dataset import digest
         value['dataset_id']=digest({k:v for k,v in value.items() if k not in ('created_at','dataset_id')})

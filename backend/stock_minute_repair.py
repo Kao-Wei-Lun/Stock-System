@@ -5,10 +5,10 @@ import json
 import re
 from stock_bar_time import TZ
 from stock_minute_dataset import observations,select_observations,digest
-from stock_minute_coverage import assess,VERSION
+from stock_minute_coverage import VERSION
 from stock_minute_history import MinuteDataError,minute_failure,historical_availability
 from stock_minute_source_cache import cached,fetch
-from minute_eligibility import evidence
+from minute_eligibility import assess_session,universe_as_of
 from opportunity_queue import save_json
 from tw_trading_calendar import calendar
 
@@ -22,11 +22,8 @@ async def quality(ingestion,ticker,day,now):
     raw=await ingestion.db.read_minute_observations(ticker,day+'T09:00:00+08:00',day+'T13:25:00+08:00',limit=10000)
     if len(raw)>=10000:raise MinuteDataError('revision_limit')
     selected=select_observations(raw,cutoff=now,mode='as_observed')
-    manifests=await ingestion.db.list_minute_manifests('minute_universe_manifests',day,limit=1)
-    excluded,no_trade,conflicts=evidence(manifests[0] if manifests else {},ticker,day,selected)
-    result=assess(ticker,day,selected,cutoff=now,session_status='open',exclusions=excluded,no_trade=no_trade)
-    result['eligibility_reasons']=conflicts
-    return result
+    universe=await universe_as_of(ingestion.db,day,now)
+    return assess_session(ticker,day,selected,cutoff=now,session_status='open',universe=universe)
 
 
 def classify(before,after,source):

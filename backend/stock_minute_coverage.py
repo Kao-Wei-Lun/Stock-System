@@ -45,7 +45,8 @@ def aggregate(rows, coverage, minutes):
         resolved=all(s['status'] in ('valid_bar','verified_no_trade') for s in block)
         status='complete' if len(block)==minutes and resolved else 'partial'
         if not valid:
-            result.append({'bar_start':block[0]['start'],'quality':'verified_no_trade' if status=='complete' else status,'open':None,'high':None,'low':None,'close':None,'volume_shares':None})
+            empty_quality='not_applicable' if all(s['status']=='not_applicable' for s in block) else 'verified_no_trade' if status=='complete' else status
+            result.append({'bar_start':block[0]['start'],'quality':empty_quality,'open':None,'high':None,'low':None,'close':None,'volume_shares':None})
         else:
             result.append({'bar_start':block[0]['start'],'bar_end':(aware(block[-1]['start'])+timedelta(minutes=1)).isoformat(),
                            'quality':status,'source':'local_aggregation','interval':f'{minutes}m','open':valid[0]['open'],

@@ -2,6 +2,23 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 
+def test_bars_and_diagnostics_share_dated_market_exclusions(client,monkeypatch):
+    from routers import stock_minutes as api
+    day='2026-11-20'; cutoff=day+'T20:00:00+08:00'
+    universe={'date':day,'available_at':day+'T16:40:00+08:00','dated_eligibility':{'exclusions':[
+        {'ticker':'2301.TW','reason':'suspended','event_key':'official','source':'TWSE','source_url':'https://www.twse.com.tw'}]}}
+    db=SimpleNamespace(list_minute_manifests=AsyncMock(return_value=[universe]),read_minute_observations=AsyncMock(return_value=[]))
+    monkeypatch.setattr(api,'db',db)
+    monkeypatch.setattr(api,'calendar',SimpleNamespace(session=lambda _: {'status':'open'}))
+    common={'ticker':'2301.TW','cutoff':cutoff}
+    bars=client.get('/api/market-data/minutes/bars',params={**common,'start':day+'T10:00:00+08:00',
+        'end':day+'T10:05:00+08:00','interval':'5m'}).json()
+    diagnostic=client.get('/api/market-data/minutes/diagnostics',params={**common,'date':day}).json()
+    assert diagnostic['counts']==bars['quality'][0]['counts']=={'not_applicable':265}
+    assert bars['items'][0]['quality']=='not_applicable' and bars['items'][0]['close'] is None
+    assert db.list_minute_manifests.await_args.kwargs['cutoff'].isoformat()==cutoff
+
+
 def test_coverage_keeps_uncollected_members_in_denominator(client,monkeypatch):
     from routers import stock_minutes as api
     store=SimpleNamespace(list_minute_manifests=AsyncMock(return_value=[{'members':[{'ticker':'2330.TW','market':'TSE'},{'ticker':'2317.TW','market':'TSE'}]}]),
