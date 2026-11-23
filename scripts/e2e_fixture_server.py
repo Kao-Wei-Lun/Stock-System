@@ -10,6 +10,7 @@ import argparse
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import os
 import sys
 from typing import Any
 
@@ -20,7 +21,7 @@ import uvicorn
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPOSITORY_ROOT / "backend"
-FRONTEND_DIST = REPOSITORY_ROOT / "frontend" / "dist"
+FRONTEND_DIST = Path(os.environ.get('QV_E2E_DIST') or REPOSITORY_ROOT / 'frontend' / 'dist')
 sys.path.insert(0, str(BACKEND_DIR))
 
 from frontend_static import SPAStaticFiles  # noqa: E402

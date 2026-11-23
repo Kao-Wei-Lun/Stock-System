@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+import asyncio
 
 import main
+import pytest
 
 
 def _intraday_rows(symbol: str) -> list[dict]:
@@ -80,6 +83,11 @@ def test_paper_replay_auto_syncs_missing_futopt_minute_bars(client, monkeypatch)
     async def fake_save_records(*args, **kwargs):
         return None
 
+    @asynccontextmanager
+    async def fake_transaction():
+        yield
+
+    monkeypatch.setattr(main.paper_trading.db, "transaction", fake_transaction)
     monkeypatch.setattr(main.paper_trading.db, "get_paper_trading_account", fake_get_paper_trading_account)
     monkeypatch.setattr(main.paper_trading.db, "get_ohlcv_range", fake_get_ohlcv_range)
     monkeypatch.setattr(main.paper_trading.db, "get_replay_contract_rows", fake_get_replay_contract_rows)
@@ -121,3 +129,33 @@ def test_paper_replay_auto_syncs_missing_futopt_minute_bars(client, monkeypatch)
     assert ("TMFE6", "1m") in storage
     assert ("TXF", "1m") in storage
     assert ("TXFE6", "1m") in storage
+
+
+@pytest.mark.anyio
+async def test_replay_job_cancel_prevents_result_commit(monkeypatch):
+    api = main.paper_trading
+    monkeypatch.setattr(api, '_replay_jobs', {})
+    entered, release = asyncio.Event(), asyncio.Event()
+    committed = []
+
+    async def replay(_, advance):
+        advance('computing')
+        entered.set()
+        await release.wait()
+        advance('saving')
+        committed.append(True)
+
+    monkeypatch.setattr(api, '_run_replay', replay)
+    request = api.PaperTradingReplayPayload(account_id=1,start_date='2026-04-11',end_date='2026-04-11')
+    response = await api.enqueue_paper_replay(request)
+    job_id = response['job_id']
+    await asyncio.wait_for(entered.wait(),2)
+    assert (await api.get_paper_replay_job(job_id))['status'] == 'computing'
+    with pytest.raises(api.HTTPException) as busy:
+        await api.enqueue_paper_replay(request)
+    assert busy.value.status_code == 409
+    assert (await api.cancel_paper_replay_job(job_id))['status'] == 'cancelling'
+    release.set()
+    await api._replay_jobs[job_id]['task']
+    assert (await api.get_paper_replay_job(job_id))['status'] == 'cancelled'
+    assert committed == []

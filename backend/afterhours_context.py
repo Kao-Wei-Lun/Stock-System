@@ -187,12 +187,13 @@ class AfterhoursContextService:
                 reviews=warm['market_sector_review']
             else:
                 market_cutoff=at
-                reviews={kind:daily_review(self.folder,day,at,instrument_type=kind) for kind in KINDS}
+                shared={}
+                reviews={kind:daily_review(self.folder,day,at,instrument_type=kind,shared=shared) for kind in KINDS}
             # Read immutable revisions/events as of cutoff, never today's overlay.
             plans=[]
-            heads=self.plans.store.list(limit=200)
-            for current in heads:
-                history=self.plans.store.history(current['plan_id'])
+            heads=self.plans.store.identities_at(at,limit=200)
+            for identity in heads:
+                history=self.plans.store.history(identity)
                 p=plan_at_cutoff(history,at)
                 if p:plans.append(p)
             value=build_context(day,at,reviews,plans,{**q,'plan_scope':{'limit':200,'at_limit':len(heads)==200,'notice':'最近200份計畫，每份依截止時間選一個凍結版本；尚未凍結時使用草稿。完整歷史保留於觀察計畫。'}},source_quality,validation,

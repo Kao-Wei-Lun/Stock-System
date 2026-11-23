@@ -107,6 +107,20 @@ class ReplayEngine:
         self.cost_model = cost_model or DEFAULT_COST_MODEL
         self.product = product
 
+    def run_from_repository_rows(self,tx_rows,tmf_rows,tx_contracts,tmf_contracts):
+        from paper_trading.replay_data import annotate_contracts
+
+        def bars(rows,contracts):
+            normalized = [{
+                'time': str(row.get('date') or row.get('timestamp') or ''),
+                'open': float(row.get('open',0)), 'high': float(row.get('high',0)),
+                'low': float(row.get('low',0)), 'close': float(row.get('close',0)),
+                'volume': int(row.get('volume',0)),
+            } for row in rows]
+            return annotate_contracts(normalized,contracts)
+
+        return self.run(bars(tx_rows,tx_contracts),bars(tmf_rows,tmf_contracts))
+
     def run(
         self,
         tx_bars: list[dict],

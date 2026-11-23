@@ -23,6 +23,19 @@ def test_pending_horizons_do_not_count_as_losses():
     assert summary["failed_breakout_ratio"] is None
 
 
+def test_setup_deduplication_covers_earlier_dates_and_keeps_legacy_maturity():
+    rows=[
+        {'ticker':'AAA','signal_date':'2026-09-01','setup_id':'old'},
+        {'ticker':'AAA','signal_date':'2026-09-02','setup_id':'old','return_1d':5},
+        {'ticker':'BBB','signal_date':'2026-09-02','return_1d':5},
+        {'ticker':'CCC','signal_date':'2026-09-02','setup_id':'new','return_1d':-5,'hit_1d':False},
+    ]
+    results=sv.summarize_backtests(rows,today_count=3,lookback_days=1)['independent_events']
+    assert results['count']==results['duplicates']==results['unknown_identity']==1
+    assert results['legacy_mature_counts']['1']==1
+    assert next(iter(results['groups'].values()))['1']['positive_price_return_pct']==0
+
+
 def test_legacy_list_with_bom_wins_over_markdown_and_retains_unknown_score(tmp_path):
     path = tmp_path / "signals_2026-09-01.json"
     path.write_text(json.dumps([{"ticker": "2330.tw", "close": 100}]), encoding="utf-8-sig")

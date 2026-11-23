@@ -597,7 +597,9 @@
           <button class="pt-btn pt-btn-primary" :disabled="runningReplay || !replayForm.account_id" @click="runReplay">
             {{ runningReplay ? '回放中...' : '執行回放' }}
           </button>
+          <button v-if="canCancelReplay" class="pt-btn pt-btn-outline" @click="cancelReplay">取消回放</button>
         </div>
+        <p v-if="replayStage" role="status">{{ replayStage }}</p>
       </div>
 
       <!-- Replay Result -->
@@ -821,6 +823,11 @@ const {
   replayForm,
   loadReplayRuns: loadReplayRecords,
   runReplay: runReplayRecord,
+  replayStage,
+  canCancelReplay,
+  cancelReplay,
+  resumeReplay,
+  dispose: disposeReplay,
 } = usePaperReplays({ apiFetch, notify: showToast, sectionLoading, sectionErrors });
 
 const {
@@ -1216,6 +1223,7 @@ watch(
 );
 
 onMounted(async () => {
+  void resumeReplay();
   await Promise.all([loadAccounts(), loadBots(), loadReplayRuns()]);
   // Auto-start polling if any bot is running
   if (runningBotIds.value.length) {
@@ -1227,6 +1235,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopPolling();
+  disposeReplay();
   if (_riskSizingTimer) clearTimeout(_riskSizingTimer);
   paperApi.dispose();
 });

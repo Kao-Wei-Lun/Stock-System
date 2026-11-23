@@ -1180,6 +1180,11 @@ class BackgroundScheduler:
                 raise
             owner = getattr(callback,'__self__',None)
             details = dict(getattr(owner,'_health',{}))
+            if isinstance(result,dict):
+                keys = ('status','date','persisted','pending_rollovers','persistence_failures',
+                        'attempted','recovered','waiting','blocked')
+                details['output'] = {key:value for key in keys if (value:=result.get(key)) is not None
+                                     and type(value) in (str,int,bool)}
             self.record_job_result(name,success=True,duration_seconds=time.monotonic()-started,details=details)
             return result
         return run

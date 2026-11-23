@@ -99,7 +99,15 @@
             </template>
           </dl>
 
-          <details v-if="key === 'scheduler' && component.jobs"><summary>工作結果與資料時效</summary><p v-for="(job,name) in component.jobs" :key="name">{{ name }}：最後嘗試 {{ formatTime(job.last_attempt_at) }}；最後成功 {{ formatTime(job.last_success_at) }}；連續失敗 {{ job.consecutive_failures || 0 }} 次；{{ job.last_error || '無錯誤' }}<br>耗時 {{ job.last_duration_seconds ?? '未知' }} 秒</p></details>
+          <details v-if="key === 'scheduler' && component.jobs">
+            <summary>工作結果與資料時效</summary>
+            <p v-for="(job,name) in component.jobs" :key="name">
+              {{ jobName(name) }} · 最後嘗試 {{ formatTime(job.last_attempt_at) }} · 連續失敗 {{ job.consecutive_failures || 0 }} 次<br>
+              本輪 {{ jobOutcome(job) }} · 耗時 {{ job.last_duration_seconds ?? '未知' }} 秒
+              <span v-if="job.details?.output?.persistence_failures"> · 模擬帳務待重試 {{ job.details.output.persistence_failures }} 台</span>
+              <span v-if="job.details?.output?.pending_rollovers"> · 續接待確認 {{ job.details.output.pending_rollovers }} 台</span>
+            </p>
+          </details>
           <div v-if="key === 'stock_report_data'" class="detail-list">
             <span>以本機保留的普通股名冊核對，非全市場商品統計；每 120 秒更新。</span>
             <span v-if="component.status_sources_available === false">尚無官方交易狀態同步紀錄</span>
@@ -175,6 +183,8 @@ const COMPONENT_NAMES = {
   database: "資料庫",
   migrations: "資料庫版本",
   backups: "資料庫備份",
+  backup_market_history: "市場歷史備份",
+  backup_research_evidence: "研究與封存備份",
   scheduler: "背景排程",
   websocket: "瀏覽器即時連線",
   fubon: "富邦行情 API",
@@ -190,6 +200,19 @@ function componentName(key) {
 
 function statusLabel(status) {
   return { healthy: "正常", idle: "待命", warning: "需注意", error: "異常" }[status] || "未知";
+}
+
+function jobName(name) {
+  return { 'paper-bot-ledger-and-expiry': '模擬帳務保存與到期續接',
+    'market-and-research-backups': '市場歷史與研究備份',
+    'afterhours-report-preparation': '盤後研究資料準備' }[name] || name;
+}
+
+function jobOutcome(job) {
+  if (job.last_error) return job.last_error;
+  const outcome = job.details?.output?.status;
+  return { waiting: '等待執行條件', disabled: '已停用', partial: '部分完成',
+    ready: '完成', prepared: '資料已備妥', skipped: '本輪略過' }[outcome] || (job.last_success_at ? '排程執行完成' : '尚無結果');
 }
 
 function yesNo(value) {
@@ -247,6 +270,15 @@ function componentMetrics(key, item) {
       { label: "備份時間", value: formatTime(item.created_at) },
       { label: "距今", value: item.age_hours == null ? "—" : `${item.age_hours} 小時` },
       { label: "大小", value: formatBytes(item.size_bytes) },
+    ],
+    backup_market_history: [
+      { label: '備份時間', value: formatTime(item.created_at) },
+      { label: '資料日期', value: [item.business_date_range?.min, item.business_date_range?.max].filter(Boolean).join(' ～ ') || '—' },
+    ],
+    backup_research_evidence: [
+      { label: '封存交易日', value: item.date || '—' },
+      { label: '校驗檔案', value: item.file_count ?? '—' },
+      { label: '隔離還原演練', value: item.restore_drill?.restored_to_isolated_directory ? '通過' : '本包無演練紀錄' },
     ],
     websocket: [
       { label: "用戶端", value: `${item.client_count || 0}` },

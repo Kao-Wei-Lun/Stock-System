@@ -219,6 +219,20 @@ class PlanStore:
             'events':'SELECT payload FROM plan_events WHERE plan_id=? ORDER BY rowid'}.items()}
         finally:c.close()
 
+    def identities_at(self,cutoff,*,limit=200):
+        """Select plans created by the cutoff before applying the report cap."""
+        c = self.connect()
+        if c is None:
+            return []
+        try:
+            rows = c.execute("""SELECT h.plan_id FROM plan_heads h JOIN plan_revisions r
+                ON r.plan_id=h.plan_id AND r.revision=1
+                WHERE julianday(json_extract(r.payload,'$.created_at')) <= julianday(?)
+                ORDER BY h.rowid DESC LIMIT ?""",(cutoff.isoformat(),limit))
+            return [row[0] for row in rows]
+        finally:
+            c.close()
+
     def export_signals(self,folder,day):
         from opportunity_queue import save_json
         c=self.connect()

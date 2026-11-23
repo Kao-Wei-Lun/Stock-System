@@ -132,7 +132,10 @@ def lines(context):
         rows.append(f"- {security_label(row, context)}：{title}；來源 {row['source']}；發布 {row.get('published_at') or '時刻未提供'}；首次取得 {row.get('available_at','未提供')}。")
     if not relevant:rows.append('- 尚無截止前已封存且可對應候選的官方公司資料，不代表沒有重大事件。')
     summary=(context.get('signal_backtest_summary') or {}).get('independent_events') or {}
-    if summary:rows.append(f"- 獨立型態事件 {summary.get('count')} 筆；重複型態觀察 {summary.get('duplicates')} 筆，分組價格驗證另列結構化資料。")
+    if summary.get('identity_basis')=='first_known_setup':
+        rows.append(f"- 可識別且首次出現的型態 {summary['count']} 筆，重複型態 {summary['duplicates']} 筆，身份未確認的歷史觀察 {summary['unknown_identity']} 筆。1／3／5／10 日分組驗證另列於結構化資料。")
+    elif summary:
+        rows.append('- 舊版資料保留逐日價格驗證，型態身份待核對。')
     rows += ['', '- 固定天數價格上漲比例不是成交勝率；缺資料及未成熟訊號不列入成功／失敗分母。','']
     activity=context.get('capital_activity') or {}
     rows += ['### 股票產業成交活躍度','',f"- 截止 {activity.get('as_of','未取得')}；封存採樣 {activity.get('sample_count',0)} 次；最近 5 分鐘區間。"]

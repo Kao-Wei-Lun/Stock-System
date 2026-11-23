@@ -11,7 +11,7 @@ from opportunity_tracking import TZ, timestamp, evaluate_intraday_plan, load_fro
 from opportunity_context import build_intraday_context
 from market_breadth import build_market_breadth
 from portfolio_budget import read_profile
-from tw_trading_calendar import calendar
+from tw_trading_calendar import CalendarUnavailable, calendar
 from opportunity_research import daily_features, opening_retest
 from history_diagnostics import history_context
 
@@ -324,14 +324,55 @@ class OpportunityService:
                                         pipeline=self._health, queue=queue)
             return snapshot['new_events']
 
-    def snapshot(self, day=None):
-        day = day or datetime.now(TZ).date().isoformat()
+    def snapshot(self, day=None, *, now=None):
+        now = timestamp(now or datetime.now(TZ))
+        today = now.date().isoformat()
+        day = day or today
         snapshot = read_opportunity_snapshot(self.log_dir, day)
         session = calendar.session(day)
         snapshot['market_session'] = session
+        wall_time = now.time()
+        as_of = snapshot.get('as_of')
+        if as_of:
+            try:
+                as_of = timestamp(as_of)
+                if as_of.date().isoformat() != day or as_of > now:
+                    as_of = None
+            except (ValueError,TypeError):
+                as_of = None
         if session['status'] != 'open':
             snapshot['status'] = 'market_closed' if session['status'] == 'closed' else 'calendar_unavailable'
             snapshot['notice'] = ('股票市場休市；舊紀錄僅供查閱。' if session['status'] == 'closed' else '日曆不可用，停止新觀察。') + session['reason']
+            state = snapshot['status']
+        elif day != today:
+            state = 'historical' if as_of else 'archive_missing'
+        elif wall_time < time(9):
+            state = 'preopen'
+        elif wall_time < time(9,15):
+            state = 'warming_up'
+        elif wall_time >= time(13,30):
+            state = 'after_close'
+        elif not as_of:
+            state = 'awaiting_data'
+        elif now-as_of > timedelta(minutes=3):
+            state = 'stale'
+        elif not snapshot.get('items'):
+            state = 'no_plans'
+        else:
+            state = 'live'
+
+        snapshot['display_state'] = state
+        if state != 'live':
             for item in snapshot.get('items', []):
                 item['actionable_observation'] = False
+        if day == today and not as_of and state not in ('calendar_unavailable','awaiting_data'):
+            try:
+                previous_day = calendar.previous_or_same(now.date()-timedelta(days=1))
+                previous = read_opportunity_snapshot(self.log_dir,previous_day)
+                if previous.get('as_of'):
+                    snapshot['previous_session'] = {'date':previous_day,'as_of':previous['as_of'],
+                        'plan_count':len(previous.get('items',())),
+                        'discovery_count':len((previous.get('market_discovery') or {}).get('items',()))}
+            except (CalendarUnavailable,OSError,ValueError):
+                pass  # A missing optional archive cannot change current-session status.
         return snapshot

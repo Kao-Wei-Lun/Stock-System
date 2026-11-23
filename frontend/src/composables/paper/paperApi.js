@@ -18,7 +18,9 @@ export function createPaperApi({ baseUrl = "/api/paper-trading" } = {}) {
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.detail || `API error: ${response.status}`);
+        const error = new Error(payload.detail || `API error: ${response.status}`);
+        error.status = response.status;
+        throw error;
       }
       return response.json();
     } finally {

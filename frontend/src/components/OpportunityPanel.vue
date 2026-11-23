@@ -1,11 +1,17 @@
 <template>
   <section class="opportunities" aria-label="盤中機會追蹤">
-    <div class="head"><strong>盤中機會追蹤</strong><button @click="load" :disabled="loading">重新整理</button></div>
+    <div class="head"><strong>盤中機會追蹤</strong><button @click="load()" :disabled="loading">重新整理</button></div>
     <p>追蹤盤後計畫與當日新增觀察；價格觸發不是成交或獲利保證。新研究候選僅供觀察。</p>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="snapshot.market_session && snapshot.market_session.status !== 'open'" role="status">{{ snapshot.notice }}</p>
+    <p v-if="displayNotice" role="status">{{ displayNotice }}</p>
+    <p v-else-if="snapshot.market_session && snapshot.market_session.status !== 'open'" role="status">{{ snapshot.notice }}</p>
     <p v-else-if="!error && !snapshot.items?.length">{{ snapshot.notice || '尚無可追蹤計畫，等待盤後產生條件完整的股票名單。' }}</p>
-    <p v-if="snapshot.as_of">更新：{{ formatTime(snapshot.as_of) }}<span v-if="stale"> · 追蹤快照已超過 3 分鐘，請勿當成即時訊號</span></p>
+    <p v-if="snapshot.as_of">更新：{{ formatTime(snapshot.as_of) }}<span v-if="stale && !displayNotice"> · 追蹤快照已超過 3 分鐘，請勿當成即時訊號</span></p>
+    <div v-if="snapshot.previous_session" class="head">
+      <p>{{ snapshot.previous_session.date }} 已封存 {{ snapshot.previous_session.plan_count }} 項計畫、{{ snapshot.previous_session.discovery_count }} 項市場觀察。</p>
+      <button @click="load(snapshot.previous_session.date)" :disabled="loading">查閱上一交易日</button>
+    </div>
+    <button v-if="selectedDay" @click="load(null)" :disabled="loading">回到今日</button>
     <p v-if="snapshot.omitted_plans">另有 {{ snapshot.omitted_plans }} 個計畫超過本輪追蹤上限。</p>
     <details v-if="snapshot.pipeline?.evaluation"><summary>掃描時效與候選佇列</summary>
       <p>確認耗時 {{ snapshot.pipeline.evaluation.duration_seconds }} 秒；有效 {{ snapshot.pipeline.evaluation.current_count }}／{{ snapshot.pipeline.evaluation.tracked_stocks }} 檔。</p>
@@ -91,9 +97,20 @@ import ResearchResultsPanel from './ResearchResultsPanel.vue';
 const snapshot = ref({ items: [], events: [] });
 const loading = ref(false);
 const error = ref('');
+const selectedDay = ref(null);
 const clock = ref(Date.now());
 let timer, controller;
 const stale = computed(() => snapshot.value.as_of && clock.value - Date.parse(snapshot.value.as_of) > 180000);
+const displayNotice = computed(() => ({
+  preopen: '今日尚未開盤，等待首批行情。',
+  warming_up: '開盤資料採集中，09:15 後進行完整追蹤判定。',
+  after_close: '今日已收盤，畫面顯示留存紀錄。',
+  historical: `正在查閱 ${snapshot.value.date} 的歷史紀錄。`,
+  archive_missing: '該交易日沒有留存追蹤紀錄。',
+  awaiting_data: '今日快照尚未取得，請查看採集狀態。',
+  stale: '今日快照已超過 3 分鐘，請查看採集狀態。',
+  no_plans: '今日已取得快照，尚無符合條件的追蹤計畫。',
+}[snapshot.value.display_state]));
 const breadthStale = computed(() => !snapshot.value.market_breadth?.as_of || clock.value - Date.parse(snapshot.value.market_breadth.as_of) > 180000 || (snapshot.value.market_session && snapshot.value.market_session.status !== 'open'));
 const breadthStatus = value => ({ available: '名冊樣本資料可用', partial: '部分資料可用', unavailable: '資料不足' }[value] || '未驗證');
 const percent = value => value == null ? '未提供' : `${Number(value).toFixed(2)}%`;
@@ -102,18 +119,19 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-TW', { ti
 const strategyName = value => ({ stock_compression_breakout: '收斂突破', stock_trend_pullback: '趨勢拉回再轉強', snapshot_followthrough: '盤中強勢延續觀察' }[value] || '研究計畫');
 const qualityName = value => ({ current: '已更新', gap: '缺棒，停止判定', stale: '資料過期', unavailable: '未取得', revised: '歷史資料異動，停止判定' }[value] || '未驗證');
 const researchName = value => ({snapshot_momentum:'盤中動能',intraday_resilience:'盤中逆勢抗跌',relative_sector_strength:'多日相對強勢與產業同步'}[value] || value);
-async function load() {
+async function load(day = selectedDay.value) {
   if (loading.value) return;
   loading.value = true; error.value = ''; controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const response = await fetch('/api/opportunities', { signal: controller.signal });
+    const query = day ? `?${new URLSearchParams({ report_date: day })}` : '';
+    const response = await fetch(`/api/opportunities${query}`, { signal: controller.signal });
     if (!response.ok) throw new Error('盤中追蹤暫時不可用');
-    snapshot.value = await response.json(); clock.value = Date.now();
+    snapshot.value = await response.json(); selectedDay.value = day; clock.value = Date.now();
   } catch (err) { error.value = '無法更新盤中追蹤，保留的紀錄可能已過期。'; }
   finally { clearTimeout(timeout); loading.value = false; }
 }
-onMounted(() => { load(); timer = setInterval(() => { clock.value = Date.now(); if (!document.hidden) load(); }, 60000); });
+onMounted(() => { load(); timer = setInterval(() => { clock.value = Date.now(); if (!document.hidden && !selectedDay.value) load(); }, 60000); });
 onUnmounted(() => { clearInterval(timer); controller?.abort(); });
 </script>
 

@@ -15,6 +15,19 @@ def plan():
                 strategy_id='stock_trend_pullback')
 
 
+def test_prior_session_is_available_for_review_without_current_observations(tmp_path):
+    service = OpportunityService(None,None,tmp_path)
+    previous = datetime(2026,11,20,13,35,tzinfo=TZ)
+    current = datetime(2026,11,23,8,50,tzinfo=TZ)
+    row = {**plan(),'execution_status':'triggered','actionable_observation':True,'events':[]}
+    persist_snapshot(tmp_path,[row],previous)
+    preopen = service.snapshot(now=current)
+    assert preopen['display_state']=='preopen' and preopen['items']==[]
+    assert preopen['previous_session']['date']=='2026-11-20'
+    archive = service.snapshot('2026-11-20',now=current)
+    assert archive['display_state']=='historical' and not archive['items'][0]['actionable_observation']
+
+
 def test_snapshot_preserves_database_status_dates_without_stalling(tmp_path):
     now = datetime(2026, 10, 16, 9, 25, tzinfo=TZ)
     evidence = {'status': 'partial', 'dated_eligibility': {

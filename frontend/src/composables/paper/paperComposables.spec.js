@@ -63,6 +63,30 @@ describe("paper trading composable contracts", () => {
     expect(apiFetch).toHaveBeenCalledWith('/research/strategies');
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('後端尚未載入'), 'error');
   });
+  it('polls queued replay, shows cancellation, and clears its session receipt', async () => {
+    const { loading, errors } = state();
+    const apiFetch = vi.fn(async path => {
+      if (path === '/replay/jobs') return { job_id: 'j1', status: 'queued' };
+      if (path.endsWith('/cancel')) return { job_id: 'j1', status: 'cancelling' };
+      return { job_id: 'j1', status: 'cancelled' };
+    });
+    const replays = usePaperReplays({ apiFetch, notify: vi.fn(), sectionLoading: loading, sectionErrors: errors });
+    vi.useFakeTimers();
+    try {
+      const running = replays.runReplay(() => ({ strategy_type: 'v2' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replays.canCancelReplay.value).toBe(true);
+      await replays.cancelReplay();
+      expect(replays.replayStage.value).toBe('等待取消');
+      await vi.advanceTimersByTimeAsync(1000);
+      await running;
+      expect(replays.replayStage.value).toBe('回放已取消');
+      expect(replays.replayResult.value).toBeNull();
+      expect(sessionStorage.length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("aborts owned requests when the dashboard is disposed", async () => {
     vi.stubGlobal("fetch", vi.fn((_url, options) => new Promise((_resolve, reject) => {
       options.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));

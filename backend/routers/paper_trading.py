@@ -14,6 +14,7 @@ import json
 import logging
 from datetime import datetime, timedelta
 from functools import wraps
+from uuid import uuid4
 from weakref import WeakKeyDictionary
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -45,6 +46,7 @@ from paper_trading.futures_risk_sizing import (
 from paper_trading.risk_engine import RiskConfig
 from paper_trading.strategy_engine import StrategyConfig
 from paper_trading.replay_engine import ReplayEngine
+from workload_executor import BoundedWorkloadExecutor, WorkloadTimeoutError
 from paper_trading.margin_sync import (
     build_margin_update,
     ensure_account_margin_current,
@@ -94,6 +96,9 @@ _bot_autostart_state: dict = {
 _REALTIME_POOL_UNSET = object()
 REALTIME_WARMUP_LOOKBACK_BARS = 420
 APP_TZ = ZoneInfo("Asia/Taipei")
+replay_executor = BoundedWorkloadExecutor(name='paper-replay', executor_kind='process', timeout_seconds=120)
+_replay_jobs: dict = {}
+_legacy_replay_running = False
 
 
 async def _resolve_nearest_futopt_contract(symbol: str, *, role: str) -> dict:
@@ -1083,6 +1088,16 @@ async def run_paper_trading_replay(payload: PaperTradingReplayPayload):
 
     需要 DB 中有 TMF 和 TXF 的 1m K 棒資料。
     """
+    global _legacy_replay_running
+    _ensure_replay_slot()
+    _legacy_replay_running = True
+    try:
+        return await _run_replay(payload)
+    finally:
+        _legacy_replay_running = False
+
+
+async def _run_replay(payload: PaperTradingReplayPayload, stage=lambda _: None):
     if payload.start_date > payload.end_date:
         raise HTTPException(400, "start_date must be before end_date")
 
@@ -1158,24 +1173,8 @@ async def run_paper_trading_replay(payload: PaperTradingReplayPayload):
     if not tx_bars:
         raise HTTPException(400, f"No {direction_symbol} 1m bar data found for the given date range")
 
-    # 轉換 bar 格式
-    def _to_bar_dict(row):
-        return {
-            "time": str(row.get("date") or row.get("timestamp") or ""),
-            "open": float(row.get("open", 0)),
-            "high": float(row.get("high", 0)),
-            "low": float(row.get("low", 0)),
-            "close": float(row.get("close", 0)),
-            "volume": int(row.get("volume", 0)),
-        }
-
-    tmf_bar_dicts = [_to_bar_dict(r) for r in tmf_bars]
-    tx_bar_dicts = [_to_bar_dict(r) for r in tx_bars]
-    from paper_trading.replay_data import annotate_contracts
-    tmf_bar_dicts = annotate_contracts(tmf_bar_dicts, await db.get_replay_contract_rows(
-        product_symbol, payload.start_date, replay_end_bound))
-    tx_bar_dicts = annotate_contracts(tx_bar_dicts, await db.get_replay_contract_rows(
-        direction_symbol, payload.start_date, replay_end_bound))
+    tmf_contracts = await db.get_replay_contract_rows(product_symbol, payload.start_date, replay_end_bound)
+    tx_contracts = await db.get_replay_contract_rows(direction_symbol, payload.start_date, replay_end_bound)
 
     # 建立回放引擎
     risk_config = RiskConfig.from_dict(account.get("risk_config", {}) or {})
@@ -1200,11 +1199,16 @@ async def run_paper_trading_replay(payload: PaperTradingReplayPayload):
         product=product,
     )
 
-    result = engine.run(tx_bar_dicts, tmf_bar_dicts)
+    stage('computing')
+    try:
+        result = await replay_executor.run(engine.run_from_repository_rows,tx_bars,tmf_bars,tx_contracts,tmf_contracts)
+    except WorkloadTimeoutError as exc:
+        raise HTTPException(504, '回放計算逾時，請縮短日期區間。') from exc
 
     if result.error:
         raise HTTPException(400, result.error)
 
+    stage('saving')
     # 儲存回放結果
     run_data = {
         "account_id": payload.account_id,
@@ -1220,27 +1224,102 @@ async def run_paper_trading_replay(payload: PaperTradingReplayPayload):
         "strategy_config": strategy_config.to_dict(),
         "cost_model": cost_model.to_dict(),
     }
-    saved_run = await db.save_paper_trading_replay_run(run_data, owner_id=DEFAULT_OWNER_ID)
-
-    # 儲存相關紀錄
-    run_id = saved_run.get("id")
-    if run_id and payload.account_id:
-        await db.save_paper_trading_fills(
-            result.fills, payload.account_id, DEFAULT_OWNER_ID,
-        )
-        await db.save_paper_trading_equity_snapshots(
-            result.equity_curve, payload.account_id, DEFAULT_OWNER_ID,
-            replay_run_id=run_id,
-        )
-        await db.save_paper_trading_risk_events(
-            result.risk_events, payload.account_id, DEFAULT_OWNER_ID,
-            replay_run_id=run_id,
-        )
+    async with db.transaction():
+        saved_run = await db.save_paper_trading_replay_run(run_data, owner_id=DEFAULT_OWNER_ID)
+        run_id = saved_run['id']
+        await db.save_paper_trading_fills(result.fills, payload.account_id, DEFAULT_OWNER_ID)
+        await db.save_paper_trading_equity_snapshots(result.equity_curve, payload.account_id,
+                                                     DEFAULT_OWNER_ID, replay_run_id=run_id)
+        await db.save_paper_trading_risk_events(result.risk_events, payload.account_id,
+                                               DEFAULT_OWNER_ID, replay_run_id=run_id)
 
     return {
         "run": saved_run,
         "result": result.to_dict(),
     }
+
+
+class ReplayCancelled(Exception):
+    pass
+
+
+def _replay_job(job_id):
+    job = _replay_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, '找不到回放工作。')
+    return job
+
+
+def _replay_job_view(job_id, job):
+    return {'job_id': job_id, **{key: job[key] for key in ('status','result','error') if key in job}}
+
+
+def _ensure_replay_slot():
+    if (_legacy_replay_running or any(not job['task'].done() for job in _replay_jobs.values())
+            or replay_executor.metrics()['active']):
+        raise HTTPException(409, '已有回放執行中，完成後可再提交。')
+
+
+@router.post('/replay/jobs', status_code=202)
+async def enqueue_paper_replay(payload: PaperTradingReplayPayload):
+    if payload.start_date > payload.end_date:
+        raise HTTPException(400, '起始日期須早於或等於結束日期。')
+    _ensure_replay_slot()
+    if len(_replay_jobs) >= 4:
+        del _replay_jobs[next(iter(_replay_jobs))]
+    job_id = uuid4().hex
+    job = _replay_jobs[job_id] = {'status':'queued'}
+
+    def advance(status):
+        if job['status'] == 'cancelling':
+            raise ReplayCancelled()
+        job['status'] = status
+
+    async def run():
+        try:
+            advance('reading')
+            job['result'] = await _run_replay(payload, advance)
+            job['status'] = 'completed'
+        except ReplayCancelled:
+            job['status'] = 'cancelled'
+        except Exception as exc:
+            if job['status'] == 'cancelling':
+                job['status'] = 'cancelled'
+                return
+            job['status'] = 'failed'
+            job['error'] = exc.detail if isinstance(exc, HTTPException) else '回放執行失敗，請查閱後端日誌。'
+            if not isinstance(exc, HTTPException):
+                log.exception('Paper replay job %s failed',job_id)
+
+    job['task'] = asyncio.create_task(run(), name=f'paper-replay-{job_id}')
+    return _replay_job_view(job_id,job)
+
+
+@router.get('/replay/jobs/{job_id}')
+async def get_paper_replay_job(job_id: str):
+    return _replay_job_view(job_id,_replay_job(job_id))
+
+
+@router.post('/replay/jobs/{job_id}/cancel')
+async def cancel_paper_replay_job(job_id: str):
+    job = _replay_job(job_id)
+    if job['status'] == 'saving':
+        raise HTTPException(409, '結果正在存檔，請等待完成。')
+    if job['status'] in ('queued','reading','computing'):
+        job['status'] = 'cancelling'
+    return _replay_job_view(job_id,job)
+
+
+async def shutdown_paper_replays():
+    active = []
+    for job in _replay_jobs.values():
+        if not job['task'].done():
+            if job['status'] != 'saving':
+                job['task'].cancel()
+            active.append(job['task'])
+    await asyncio.gather(*active, return_exceptions=True)
+    _replay_jobs.clear()
+    await replay_executor.shutdown()
 
 
 @router.get("/replay/runs")

@@ -68,10 +68,17 @@ def activity_labels(samples):
     return labels
 
 
-def daily_review(folder,day,cutoff,*,basis='as_observed',days=5,instrument_type='stock'):
+def daily_review(folder,day,cutoff,*,basis='as_observed',days=5,instrument_type='stock',shared=None):
     end=aware(cutoff)
     if str(end.date())!=day or days not in (3,5):raise ValueError('invalid_review_range')
-    review_frames=frames(folder,'flow_daily',day,end,basis)
+    shared = {} if shared is None else shared
+
+    def load_once(key,read):
+        if key not in shared:
+            shared[key] = read()
+        return shared[key]
+
+    review_frames=load_once(('daily',day,end,basis),lambda:frames(folder,'flow_daily',day,end,basis))
     if instrument_type!='stock':
         review_frames=[{**f,'windows':{**f['windows'],'5':{**f['windows'].get('5',{}),
             'sectors':[r for r in f['windows'].get('5',{}).get('all_sectors',[]) if r.get('instrument_type')==instrument_type]}}} for f in review_frames]
@@ -88,7 +95,7 @@ def daily_review(folder,day,cutoff,*,basis='as_observed',days=5,instrument_type=
     comparison_clock=min(end,end.replace(hour=13,minute=25,second=0,microsecond=0))
     for d in dates:
         point=comparison_clock.replace(year=int(d[:4]),month=int(d[5:7]),day=int(d[8:10]))
-        frame=service.snapshot(d,point,basis)
+        frame=load_once(('snapshot',d,point,basis),lambda:service.snapshot(d,point,basis))
         items={r['ticker']:r for r in frame.get('windows',{}).get('5',{}).get('items',[]) if r.get('instrument_type')==instrument_type}
         confirmed={r['ticker'] for r in events(folder,d,point,basis)} if instrument_type=='stock' else set()
         samples.append((d,items,confirmed,frame.get('review_valid',False),frame.get('classification_version','legacy-v1')))

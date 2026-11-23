@@ -648,6 +648,7 @@ async def lifespan(app: FastAPI):
     log.info("QuantVision Pro backend starting...")
 
     backtest_workload_executor.startup()
+    paper_trading.replay_executor.startup()
     futopt_refresh_coordinator.startup()
     validate_runtime_environment()
     await init_db()
@@ -684,6 +685,7 @@ async def lifespan(app: FastAPI):
         await futopt_refresh_coordinator.shutdown()
         await assets.shutdown()
         await backtest_workload_executor.shutdown()
+        await paper_trading.shutdown_paper_replays()
         await paper_trading.shutdown_paper_trading_runtime(fubon_realtime_pool)
         await fubon_realtime_pool.shutdown_async()
         fubon_manager.shutdown()

@@ -90,7 +90,7 @@ def test_prepared_market_research_can_be_reused_with_report_cutoff(tmp_path,monk
     async def scenario():
         day='2026-10-27'
         db=SimpleNamespace(list_minute_manifests=AsyncMock(return_value=[]),minute_quality_summary=AsyncMock(return_value=[]))
-        plans=SimpleNamespace(store=SimpleNamespace(list=lambda **_:[]))
+        plans=SimpleNamespace(store=SimpleNamespace(identities_at=lambda *_,**__:[]))
         service=module.AfterhoursContextService(db,plans,tmp_path)
         warm=datetime.fromisoformat(day+'T18:45:00+08:00')
         analysis=datetime.fromisoformat(day+'T19:30:00+08:00')
@@ -129,6 +129,9 @@ def test_frozen_plan_next_session_event_preview_and_maturity(tmp_path):
     store.freeze(p['plan_id'],1,now=start+timedelta(seconds=1))
     # A new unadmitted draft must not hide the version actually followed.
     store.write_plan(payload(),plan_id=p['plan_id'],expected_revision=1,now=start+timedelta(minutes=1))
+    newer=store.write_plan(payload(),now=now(16)+timedelta(minutes=1))
+    assert store.identities_at(now(16),limit=1)==[p['plan_id']]
+    assert newer['plan_id'] in store.identities_at(now(16)+timedelta(minutes=2))
     frozen=store.list(active=True)[0]
     result=evaluate_plan(frozen,rows([(105,102,104.5)]),now(9,16))
     assert result['lifecycle_status']=='triggered'

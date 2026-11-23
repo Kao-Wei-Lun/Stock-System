@@ -491,18 +491,30 @@ def summarize_backtests(backtests: list[dict], *, today_count: int, lookback_day
         if row.get("failed_signal") is True
     ]
     known_failed_base = [row for row in recent if row.get("failed_signal") is not None]
-    independent = {}
-    for row in sorted(recent,key=lambda r:str(r.get('signal_date'))):
-        key=(row['ticker'],row.get('setup_id') or (row.get('signal_date'),row.get('signal_status')))
-        independent.setdefault(key,row)
+    observed = set()
+    independent, legacy = [], []
+    duplicates = 0
+    for row in sorted(backtests,key=lambda r:str(r.get('signal_date'))):
+        in_window = row.get('signal_date') in allowed_dates
+        if not row.get('setup_id'):
+            if in_window:
+                legacy.append(row)
+            continue
+        key = (row['ticker'],row['setup_id'])
+        if key in observed:
+            duplicates += int(in_window)
+        elif in_window:
+            independent.append(row)
+        observed.add(key)
     groups={}
-    for row in independent.values():
+    for row in independent:
         key=' / '.join(str(row.get(k) or 'unknown') for k in ('instrument_type','strategy_id','market_regime'))
         groups.setdefault(key,[]).append(row)
     return {
-        'independent_events':{'count':len(independent),'duplicates':len(recent)-len(independent),
-            'unknown_identity':sum(not r.get('setup_id') for r in independent.values()),
-            'notice':'相同setup_id保留首次；舊資料無型態身份仍按日期觀察，不宣稱彼此獨立。',
+        'independent_events':{'count':len(independent),'duplicates':duplicates,
+            'unknown_identity':len(legacy),'identity_basis':'first_known_setup',
+            'legacy_mature_counts':{str(h):sum(r.get(f'return_{h}d') is not None for r in legacy) for h in (1,3,5,10)},
+            'notice':'有型態識別碼者按首次出現歸戶。舊紀錄仍保留每日價格驗證。',
             'groups':{k:{str(h):{'mature':sum(r.get(f'return_{h}d') is not None for r in rows),
                                'pending':sum(r.get(f'return_{h}d') is None for r in rows),
                                'positive_price_return_pct':_known_rate(rows,f'hit_{h}d')} for h in (1,3,5,10)} for k,rows in groups.items()}},

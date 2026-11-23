@@ -61,6 +61,24 @@ test('shows closed-session notice even with historical items', async () => {
   wrapper.unmount();
 });
 
+test('opens the previous session as an archive and can return to today', async () => {
+  const fetch = vi.fn(async path => ({ ok: true, json: async () => path.includes('report_date=')
+    ? { display_state: 'historical', date: '2026-11-20', items: [] }
+    : { display_state: 'preopen', previous_session: { date: '2026-11-20', plan_count: 2, discovery_count: 10 }, items: [] } }));
+  vi.stubGlobal('fetch', fetch);
+  const wrapper = mount(OpportunityPanel);
+  await flushPromises();
+  expect(wrapper.text()).toContain('今日尚未開盤');
+  await wrapper.findAll('button').find(button => button.text() === '查閱上一交易日').trigger('click');
+  await flushPromises();
+  expect(fetch).toHaveBeenCalledWith('/api/opportunities?report_date=2026-11-20', expect.anything());
+  expect(wrapper.text()).toContain('正在查閱 2026-11-20 的歷史紀錄');
+  await wrapper.findAll('button').find(button => button.text() === '回到今日').trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('今日尚未開盤');
+  wrapper.unmount();
+});
+
 test('shows partial market coverage and unknown ratios without claiming full market', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
     market_breadth: { status: 'partial', as_of: '2026-01-01T10:00:00+08:00', data_cutoff: '2026-01-01T10:00:00+08:00',
