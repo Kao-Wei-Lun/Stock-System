@@ -523,7 +523,13 @@ async function loadStream() {
   try {
     const response=await secureFetch('/api/capital-flow/stream',{signal:c.signal});
     if(!response.ok)throw Error('stream');
-    const value=await response.json();if(!c.signal.aborted){stream.value=value;streamError.value='';}
+    const value=await response.json();
+    if(!c.signal.aborted){
+      // The server stamps its view after the request was sent.
+      clock.value=Date.now();
+      stream.value=value;
+      streamError.value='';
+    }
   }catch{if(!c.signal.aborted)streamError.value='串流更新失敗；舊資料逾時顯示未知。';}
   finally{clearTimeout(timeout);if(streamController===c)streamController=null;}
 }

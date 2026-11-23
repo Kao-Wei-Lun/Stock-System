@@ -185,6 +185,23 @@ describe("TaiwanHeatmap", () => {
     expect(wrapper.get('[aria-label="成交額區間"]').text()).not.toContain('15 分鐘');
     wrapper.unmount();
   });
+  it('uses the response clock for fresh pressure generated after the request',async()=>{
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T09:28:17+08:00'));
+    globalThis.fetch.mockImplementation(url=>{
+      if (!String(url).endsWith('/stream')) return jsonResponse({as_of:new Date().toISOString(),windows:{'5':{items:rows}}});
+      vi.setSystemTime(Date.now()+50);
+      const stamp=new Date().toISOString();
+      return jsonResponse({as_of:stamp,items:[{ticker:'2330.TW',windows:{'5':{pressure:{status:'available',end:stamp,imbalance_pct:25,label:'買方主動偏高'}}}}]});
+    });
+    const wrapper=mount(TaiwanHeatmap);await flushPromises();
+    await selectMode(wrapper,'買賣力道');await flushPromises();
+    expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(true);
+    globalThis.fetch.mockRejectedValue(new Error('offline'));
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(false);
+    wrapper.unmount();
+  });
   it('uses historical cutoff freshness and never requests live side data during review',async()=>{
     const stamp='2026-10-20T09:21:00+08:00';
     globalThis.fetch.mockImplementation(url=>jsonResponse(String(url).includes('/calendar') ? {default:{date:'2026-10-20',mode:'review'}} : String(url).includes('/timeline') ? {items:[{cutoff:stamp}]} : {as_of:'2026-10-20T09:20:00+08:00',stale:true,review_valid:true,windows:{'5':{status:'available',items:rows}}}));
