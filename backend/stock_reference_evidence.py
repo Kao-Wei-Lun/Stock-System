@@ -35,10 +35,16 @@ class StockReferenceEvidence:
 
     def corporate_status(self,ticker,start,end,cutoff):
         day=aware(cutoff)
-        for age in range(2):
-            path=self.folder/'corporate'/f'{(day-timedelta(days=age)).date()}.json'
-            if not path.exists():continue
-            value=json.loads(path.read_text(encoding='utf-8'))
+        paths = sorted((self.folder/'corporate').glob('????-??-??.json'), reverse=True)
+        for path in paths:
+            if path.stem > day.date().isoformat():
+                continue
+            # The reference has a declared coverage range. Weekends and market
+            # holidays do not by themselves invalidate a known, matching file.
+            try:
+                value=json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
             if aware(value['available_at'])>day or value['from']>start or value['through']<end:continue
             records=value['payloads'];symbol=ticker.split('.')[0];events=[]
             for row in records['dividends']['data']:

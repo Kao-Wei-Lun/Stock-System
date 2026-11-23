@@ -15,6 +15,7 @@ def test_corporate_actions_are_dated_and_future_retrieval_is_not_visible(tmp_pat
     assert s.corporate_status('2330.TW','2026-09-01','2026-10-28','2026-10-27T16:00:00+08:00')=={}
     assert s.corporate_status('2330.TW','2026-09-01','2026-10-28','2026-10-27T18:00:00+08:00')['has_adjustment'] is True
     assert s.corporate_status('2317.TW','2026-09-01','2026-10-28','2026-10-27T18:00:00+08:00')['has_adjustment'] is False
+    assert s.corporate_status('2317.TW','2026-09-01','2026-11-01','2026-10-31T08:00:00+08:00')['evidence_ref']=='e'
     assert s.corporate_status('2317.TW','2026-07-01','2026-10-28','2026-10-27T18:00:00+08:00')=={}
 
 

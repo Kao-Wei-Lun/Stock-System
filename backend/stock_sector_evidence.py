@@ -1,4 +1,5 @@
 """Require matching clocks and entire stock cohorts for cross-day sector claims."""
+from datetime import date as calendar_date, datetime, time
 from stock_minute_dataset import aware,digest
 from flow_daily_review import session_summary
 from afterhours_review import frames
@@ -31,8 +32,11 @@ def sector_features(days,sector):
 
 
 def load_sector_features(folder,dates,cutoff,sector):
+    known_at=aware(cutoff)
     values=[]
     for day in dates[-3:]:
-        at=aware(cutoff).replace(year=int(day[:4]),month=int(day[5:7]),day=int(day[8:10]))
+        # Archived frames may publish just after the close. Use each session's
+        # actual publication clock; sector_features still caps event times.
+        at=min(known_at,datetime.combine(calendar_date.fromisoformat(day),time.max,known_at.tzinfo))
         values.append((day,at,frames(folder,'flow_daily',day,at,'as_observed')))
     return sector_features(values,sector)

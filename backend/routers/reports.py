@@ -49,6 +49,23 @@ async def get_afterhours_context(report_date:str,revision:str|None=None):
     return result
 
 
+@router.post('/afterhours-context-jobs',status_code=202)
+async def submit_afterhours_context(payload:AfterhoursContextPayload):
+    from providers import afterhours_context_service
+    try:
+        return afterhours_context_service.submit(payload.report_date,payload.cutoff,payload.source_quality,payload.signal_validation)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422,'invalid_afterhours_evidence') from exc
+
+
+@router.get('/afterhours-context-jobs/{identity}')
+async def afterhours_context_job(identity:str):
+    from providers import afterhours_context_service
+    result=afterhours_context_service.job(identity)
+    if result is None:raise HTTPException(404,'context_job_not_found')
+    return result
+
+
 class DailyTwReportEmailPayload(BaseModel):
     report_date: str = Field(..., min_length=10, max_length=10)
     to: list[str] = Field(..., min_length=1)

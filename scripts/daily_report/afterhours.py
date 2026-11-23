@@ -1,7 +1,46 @@
 """Render evidence facts without allowing model-authored prices or conditions."""
 import json
 import re
+import time
+from datetime import datetime
+from urllib.error import HTTPError
 from .security_names import security_label, fact_line
+
+
+def fetch_report_context(http_json, base_url, payload, *, wait_seconds=105):
+    """Submit once, then poll the exact build rather than waiting on one socket."""
+    endpoint=f'{base_url}/api/reports/afterhours-context-jobs'
+    deadline=time.monotonic()+wait_seconds
+    identity=None
+    while time.monotonic()<deadline:
+        if identity is None:
+            try:
+                state=http_json(endpoint,method='POST',json_body=payload,timeout=8)
+            except HTTPError as exc:
+                if exc.code!=404:
+                    raise
+                # Keep the CLI compatible with a backend during phased rollout.
+                value=http_json(f'{base_url}/api/reports/afterhours-contexts',method='POST',
+                                json_body=payload,timeout=min(90,wait_seconds))
+                break
+            identity=state.get('job_id')
+            if not identity and state.get('status')!='busy':
+                return {'status':'unavailable','reason_code':'invalid_context_job_response'}
+        else:
+            state=http_json(f'{endpoint}/{identity}',timeout=8)
+            if state.get('status')=='ready':
+                value=state['context']
+                break
+            if state.get('status')=='failed':
+                return {'status':'unavailable','reason_code':state.get('reason_code','context_build_failed')}
+        time.sleep(min(2,max(0,deadline-time.monotonic())))
+    else:
+        return {'status':'unavailable','reason_code':'context_job_pending'}
+    if (value.get('report_date')!=payload['report_date'] or value.get('schema_version')!='afterhours_research_context_v1'
+            or datetime.fromisoformat(value['cutoff'])!=datetime.fromisoformat(payload['cutoff'])
+            or not value.get('data_revision')):
+        return {'status':'unavailable','reason_code':'context_revision_mismatch'}
+    return value
 
 
 def context_lines(context, *, name_context=None):

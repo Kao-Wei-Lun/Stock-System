@@ -161,10 +161,11 @@ class StockMinutesMixin:
             (identity,day,ticker,version,datetime.now(TZ).replace(tzinfo=None),encoded(value)))
         return identity
 
-    async def list_minute_manifests(self, table, day, *, ticker=None, limit=200, offset=0):
+    async def list_minute_manifests(self, table, day, *, ticker=None, limit=200, offset=0, cutoff=None):
         if table not in MANIFEST_TABLES: raise ValueError('invalid_manifest_table')
         params = [day];clause = ''
         if ticker is not None: clause=' AND ticker=%s';params.append(ticker)
+        if cutoff is not None: clause+=' AND available_at<=%s';params.append(aware(cutoff).replace(tzinfo=None))
         params.extend([min(max(int(limit),1),200),max(0,int(offset))])
         # Sorting a full-market JSON roster can exceed MySQL's per-row sort
         # buffer even with LIMIT 1. Sort small immutable keys, then load payloads
@@ -177,10 +178,12 @@ class StockMinutesMixin:
         values={r['record_id']:unpack(r) for r in rows}
         return [values[key] for key in ids if key in values]
 
-    async def minute_quality_summary(self, day):
-        rows=await self._fetchall('''SELECT JSON_REMOVE(q.payload_json,'$.minutes') AS payload_json FROM minute_quality_daily q JOIN (
+    async def minute_quality_summary(self, day, *, cutoff=None):
+        availability = ' AND available_at<=%s' if cutoff is not None else ''
+        params = (day, aware(cutoff).replace(tzinfo=None)) if cutoff is not None else (day,)
+        rows=await self._fetchall(f'''SELECT JSON_REMOVE(q.payload_json,'$.minutes') AS payload_json FROM minute_quality_daily q JOIN (
             SELECT record_id,ROW_NUMBER() OVER(PARTITION BY ticker ORDER BY available_at DESC,record_id DESC) AS rn
-            FROM minute_quality_daily WHERE trade_date=%s) AS ranked ON q.record_id=ranked.record_id WHERE ranked.rn=1''',(day,))
+            FROM minute_quality_daily WHERE trade_date=%s{availability}) AS ranked ON q.record_id=ranked.record_id WHERE ranked.rn=1''',params)
         return [unpack(r) for r in rows]
 
     async def get_minute_manifest(self, table, identity):

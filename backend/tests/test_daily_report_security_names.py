@@ -92,10 +92,14 @@ def test_report_pipeline_freezes_registry_before_hash_and_survives_registry_fail
     monkeypatch.setenv('DAILY_REPORT_AI_ANALYSIS_ENABLED', 'false')
     registry_calls = []
     unavailable = False
+    request_metadata = {}
 
     def fake_http(url, **kwargs):
-        if '/reports/afterhours-contexts' in url:
-            return research_context()
+        if url.endswith('/reports/afterhours-context-jobs'):
+            request_metadata.update({k:kwargs['json_body'][k] for k in ('report_date','cutoff')})
+            return {'status':'queued','job_id':'report-context'}
+        if url.endswith('/reports/afterhours-context-jobs/report-context'):
+            return {'status':'ready','context':{**research_context(),**request_metadata}}
         if '/tw/universe?' in url:
             registry_calls.append(url)
             if unavailable:
@@ -109,7 +113,7 @@ def test_report_pipeline_freezes_registry_before_hash_and_survives_registry_fail
         rendered = report.build_report(base_url='http://example.invalid', report_date='2026-10-28')
         context = json.loads((tmp_path / 'codex_report_context_2026-10-28.json').read_text(encoding='utf-8'))
         assert context['snapshot_id'] == snapshot_id(context)
-        assert context['afterhours_research_context'] == research_context()
+        assert context['afterhours_research_context'] == {**research_context(),**request_metadata}
         assert ('名稱待補（2330.TW）' if unavailable else '台積電（2330.TW）') in rendered
         assert bool(context['security_names']) is not unavailable
     assert len(registry_calls) == 2  # One local registry read per report, no per-ticker requests.

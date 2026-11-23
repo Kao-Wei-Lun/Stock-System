@@ -95,6 +95,7 @@ class SchedulerDependencies:
     collect_opportunity_minutes: Any = None
     collect_minute_archive: Any = None
     run_stock_research_pipeline: Any = None
+    prepare_afterhours_report: Any = None
     refresh_company_evidence: Any = None
     repair_report_data: Any = None
     sync_security_status: Any = None
@@ -1420,6 +1421,11 @@ class BackgroundScheduler:
             self._create_task('stock-research-pipeline', alert_evaluator_loop(
                 evaluate_active_alerts=self._job_callback('stock-research-pipeline', self._deps.run_stock_research_pipeline),
                 poll_interval_seconds=900, startup_delay_seconds=90, logger=self._log))
+
+        if self._deps.prepare_afterhours_report is not None:
+            self._create_task('afterhours-report-preparation', alert_evaluator_loop(
+                self._job_callback('afterhours-report-preparation',self._deps.prepare_afterhours_report),
+                poll_interval_seconds=300,startup_delay_seconds=120,logger=self._log))
 
         if self._settings.alert_evaluator_enabled:
             self._create_task(

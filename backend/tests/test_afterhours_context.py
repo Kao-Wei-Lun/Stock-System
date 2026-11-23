@@ -65,6 +65,58 @@ def test_context_api_get_is_read_only(client,monkeypatch,tmp_path):
     assert client.get('/api/reports/afterhours-context?report_date=2026-10-27&revision='+c['data_revision']).json()==c
 
 
+def test_report_context_polls_until_slow_build_finishes(monkeypatch):
+    from scripts.daily_report import afterhours
+
+    saved=context()
+    replies=iter([{'status':'queued','job_id':'one'}, *([{'status':'running'}]*9),
+                  {'status':'ready','context':saved}])
+    called=[]
+    monkeypatch.setattr(afterhours.time,'sleep',lambda _:None)
+    def http(url,**options):
+        called.append(options.get('method','GET'))
+        return next(replies)
+    assert afterhours.fetch_report_context(http,'http://local',{'report_date':saved['report_date'],'cutoff':saved['cutoff']})==saved
+    assert called.count('POST')==1 and called.count('GET')==10
+
+
+def test_prepared_market_research_can_be_reused_with_report_cutoff(tmp_path,monkeypatch):
+    import asyncio
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import afterhours_context as module
+
+    async def scenario():
+        day='2026-10-27'
+        db=SimpleNamespace(list_minute_manifests=AsyncMock(return_value=[]),minute_quality_summary=AsyncMock(return_value=[]))
+        plans=SimpleNamespace(store=SimpleNamespace(list=lambda **_:[]))
+        service=module.AfterhoursContextService(db,plans,tmp_path)
+        warm=datetime.fromisoformat(day+'T18:45:00+08:00')
+        analysis=datetime.fromisoformat(day+'T19:30:00+08:00')
+        builds=[]
+        monkeypatch.setattr(module,'daily_review',lambda *args,**kwargs: builds.append(args[2]) or {})
+        await service.create(day,warm,prepared=True)
+        queued=service.submit(day,analysis,[],[{'ticker':'2330.TW','signal_date':day,'return_1d':0}])
+        assert service.job(queued['job_id'])['status']=='running'
+        await service._jobs[queued['job_id']]
+        value=service.job(queued['job_id'])['context']
+        assert set(builds)=={warm} and len(builds)==len(module.KINDS)
+        assert value['market_review_cutoff']==warm.isoformat() and value['cutoff']==analysis.isoformat()
+        assert value['observation_progress']['price_horizons']['1']['mature']==1
+        assert service.store.get(day,cutoff=analysis)['data_revision']==value['data_revision']
+        assert db.minute_quality_summary.await_args.kwargs['cutoff']==analysis
+    asyncio.run(scenario())
+
+
+def test_sector_history_uses_completed_days_and_never_future_current_evidence(monkeypatch):
+    import stock_sector_evidence as sector
+    seen=[]
+    monkeypatch.setattr(sector,'frames',lambda folder,category,day,at,basis: seen.append((day,at)) or [])
+    sector.load_sector_features(None,['2026-11-19','2026-11-20','2026-11-23'],'2026-11-23T07:44:25+08:00','電子')
+    assert [at.hour for _,at in seen]==[23,23,7]
+
+
 def test_frozen_plan_next_session_event_preview_and_maturity(tmp_path):
     from datetime import datetime,timedelta
     from stock_bar_time import TZ

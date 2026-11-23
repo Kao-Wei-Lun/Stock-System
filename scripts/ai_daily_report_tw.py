@@ -4190,9 +4190,12 @@ def _build_report(*, base_url: str, report_date: str) -> str:
         codex_context = report_evidence.attach(codex_context)
         if os.environ.get('AFTERHOURS_REPORT_ENABLED','true').lower() not in ('false','0','no'):
             try:
-                codex_context['afterhours_research_context'] = _http_json(
-                    f'{base_url}/api/reports/afterhours-contexts',method='POST',timeout=15,
-                    json_body={'report_date':report_date,'cutoff':cutoff,
+                try:
+                    from daily_report.afterhours import fetch_report_context
+                except ImportError:
+                    from scripts.daily_report.afterhours import fetch_report_context
+                codex_context['afterhours_research_context'] = fetch_report_context(
+                    _http_json,base_url,{'report_date':report_date,'cutoff':cutoff,
                                'source_quality':codex_context.get('source_completeness',[]),
                                'signal_validation':list(latest_backtests_by_ticker.values())[:1000]})
             except Exception as exc:
