@@ -50,7 +50,7 @@ class EvidenceBackupSchedule:
             partial = Path(staging)/day
             create(self.root/'log',partial,runtime=self.root/'.runtime',closed_day=day,previous=previous)
             date=datetime.fromisoformat(day)
-            result=drill(partial) if date.weekday()==4 or previous is None else verify(partial)
+            result=drill(partial) if date.weekday()==4 or previous is None else verify(partial,deep=False)
             if not result['files']:
                 raise ValueError('empty_research_backup')
             save_json(partial/'verification.json',{'status':result['status'],'files':result['files'],

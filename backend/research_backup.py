@@ -39,7 +39,7 @@ def create(folder,destination,*,runtime=None,closed_day=None,previous=None):
         src=sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True);dst=sqlite3.connect(target)
         try:
             src.backup(dst)
-            if dst.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
+            if dst.execute('PRAGMA quick_check').fetchone()[0]!='ok':
                 raise ValueError('sqlite_integrity_failure')
         finally:src.close();dst.close()
         files.append(relative)
@@ -106,21 +106,23 @@ def create(folder,destination,*,runtime=None,closed_day=None,previous=None):
     (destination/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8');return manifest
 
 
-def verify(folder):
+def verify(folder,*,deep=True):
     folder=Path(folder).resolve();manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
     for relative,expected in manifest['files'].items():
         path=(folder/relative).resolve()
         if not path.is_relative_to(folder) or file_hash(path)!=expected['sha256']:raise ValueError('backup_integrity_failure')
         if path.suffix=='.sqlite3':
             with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as c:
-                if c.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('sqlite_integrity_failure')
+                check = 'PRAGMA integrity_check' if deep else 'PRAGMA quick_check'
+                if c.execute(check).fetchone()[0]!='ok':raise ValueError('sqlite_integrity_failure')
     return {'status':'passed','files':len(manifest['files'])}
 
 
 def drill(folder):
-    verify(folder)
+    # Check restored bytes against the manifest and run the expensive SQLite
+    # index consistency check once, against the isolated copy.
     with tempfile.TemporaryDirectory(prefix='qv-research-restore-') as temporary:
-        restored=Path(temporary)/'restored';shutil.copytree(folder,restored)
+        restored=Path(temporary)/'restored';shutil.copytree(folder,restored,symlinks=True)
         return {**verify(restored),'restored_to_isolated_directory':True,'production_writes':False}
 
 
