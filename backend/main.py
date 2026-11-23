@@ -472,7 +472,11 @@ async def sync_paper_trading_margins(reason: str = "scheduled") -> dict:
 
 
 def get_mysql_backup_health() -> dict:
-    return latest_backup_status(DEFAULT_BACKUP_DIR, max_age_hours=AUTO_BACKUP_MAX_AGE_HOURS,scope='critical')
+    critical = latest_backup_status(DEFAULT_BACKUP_DIR,max_age_hours=AUTO_BACKUP_MAX_AGE_HOURS,scope='critical')
+    if critical.get('healthy'):
+        return critical
+    full = latest_backup_status(DEFAULT_BACKUP_DIR,max_age_hours=AUTO_BACKUP_MAX_AGE_HOURS,scope='full')
+    return full if full.get('healthy') or not critical.get('created_at') else critical
 
 
 def get_scheduled_mysql_backup_health() -> dict:

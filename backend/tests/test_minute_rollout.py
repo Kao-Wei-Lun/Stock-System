@@ -92,6 +92,8 @@ def test_closed_day_backup_receipt_and_runtime_database(tmp_path):
     log.mkdir()
     (log/'signals_2026-11-20.json').write_text('[]',encoding='utf-8')
     (log/'signals_2026-11-23.json').write_text('[]',encoding='utf-8')
+    (log/'opportunities').mkdir()
+    (log/'opportunities/opportunities_2026-11-20.json').write_text('{}',encoding='utf-8')
     schedule=EvidenceBackupSchedule(tmp_path,tmp_path/'mysql',None)
     schedule._publish('2026-11-20')
     root=schedule.folder/'2026-11-20'
@@ -99,4 +101,5 @@ def test_closed_day_backup_receipt_and_runtime_database(tmp_path):
     with closing(sqlite3.connect(root/'runtime/market-intelligence.sqlite3')) as conn:
         assert conn.execute('SELECT name FROM records').fetchone() == ('verified evidence',)
     health=schedule.health()['research_evidence']
-    assert health['file_count']==2 and health['restore_drill']['restored_to_isolated_directory']
+    assert (root/'opportunities/opportunities_2026-11-20.json').is_file()
+    assert health['file_count']==3 and health['restore_drill']['restored_to_isolated_directory']

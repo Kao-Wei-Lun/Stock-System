@@ -88,10 +88,11 @@ def create(folder,destination,*,runtime=None,closed_day=None,previous=None):
         for name in ('signals','report_snapshot','codex_report_context','report_readiness'):
             source=folder/f'{name}_{closed_day}.json'
             if source.is_file():copy(source,folder)
-        for category in ('flow_snapshots','capital_flow','flow_stream_events','flow_daily','research_signals'):
+        for category in ('flow_snapshots','capital_flow','flow_stream_events','flow_daily','flow_activity',
+                         'flow_research','research_signals','market_discovery','opportunities'):
             root=folder/category
             paths=list((root/closed_day).glob('*'))
-            paths+=list(root.glob(f'*_{closed_day}.json'))
+            paths+=list(root.glob(f'*_{closed_day}.json*'))
             for source in sorted(paths):
                 if source.is_file() and (source.name.endswith('.json') or source.name.endswith('.gz')):
                     copy(source,folder)
