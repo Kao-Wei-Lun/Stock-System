@@ -22,6 +22,7 @@ class FlowSourceContracts:
             and proof.get('mode') == 'Normal' and proof.get('instrument_type') in EXTRA_TYPES
             and proof.get('ticker') == ticker and finite(proof.get('seconds'),60)
             and finite(proof.get('observations'),2)
+            and isinstance(proof.get('windows'),list) and len(proof['windows'])==2
             and proof.get('verified_at')
         } if isinstance(saved, dict) else {}
         self.samples = {}
@@ -42,7 +43,7 @@ class FlowSourceContracts:
             return
         values = tuple(float(total[key]) for key in keys)
         base = self.samples.get(ticker)
-        current = (segment, stamp, values, unit['factor'], 0)
+        current = (segment, stamp, values, unit['factor'], ())
         if not base or base[0] != segment or base[3] != unit['factor']:
             self.samples[ticker] = current
             return
@@ -53,12 +54,16 @@ class FlowSourceContracts:
             return
         delta, bid, ask, amount = (end - start for end, start in zip(values, base[2]))
         valid = elapsed <= 65 and delta > 0 and amount > 0 and min(bid, ask) >= 0 and .8 <= (bid + ask) / delta <= 1
-        consecutive = base[4] + 1 if valid else 0
-        self.samples[ticker] = (*current[:4], consecutive)
-        if consecutive < 2:
+        proven = ()
+        if valid:
+            window={'start':base[1].isoformat(),'end':stamp.isoformat(),'volume':delta,
+                    'at_bid':bid,'at_ask':ask,'amount':amount,'unit_relative_error':unit['relative_error']}
+            proven = (*base[4],window)
+        self.samples[ticker] = (*current[:4], proven)
+        if len(proven) < 2:
             return
         self.verified[ticker] = {'version':VERSION, 'mode':'Normal', 'ticker':ticker,
             'instrument_type':instrument_type, 'unit':unit['volume_unit'], 'seconds':elapsed,
-            'observations':consecutive, 'verified_at':received.isoformat()}
+            'observations':len(proven), 'verified_at':received.isoformat(), 'windows':list(proven)}
         self.samples.pop(ticker, None)
         self.dirty = True

@@ -33,14 +33,17 @@
     <section v-if="displayMode==='pressure'" class="pressure-summary" aria-label="買賣力道涵蓋與重點標的">
       <p v-if="streamError" class="pressure-message">{{ streamError }}</p>
       <p v-if="stream.as_of">{{ pressureCountsText }} · {{ formatSourceTime(stream.as_of) }}</p>
-      <p v-else-if="!streamError">等待串流快照。</p>
+      <p v-else-if="stream.reason">{{ stream.reason }}</p>
+      <p v-else-if="!streamError">{{ review.mode==='review' ? '正在查詢歷史側別。' : '等待串流快照。' }}</p>
+      <p v-if="review.mode==='review' && stream.as_of">{{ stream.basis==='as_observed' ? '當時封存的判讀' : '依已封存成交事後重建' }} · 查詢截止 {{ formatSourceTime(review.cutoff) }}</p>
+      <p v-if="mode==='indices' && stream.as_of && !pressureRows.length && review.mode==='live'">此版面尚無已具側別證據的訂閱。成交額可在「成交規模」查看。</p>
       <details v-if="pressureRows.length" open>
         <summary>重點標的</summary>
         <label>排序 <select v-model="pressureSort" aria-label="買賣力道排序"><option value="strength">力道絕對值</option><option value="buy">偏買優先</option><option value="sell">偏賣優先</option><option value="ticker">代碼</option></select></label>
         <ul>
           <li v-for="row in pressureRows" :key="row.ticker">
             <button @click="emit('select-ticker',{ticker:row.ticker,name:row.name})">{{ row.ticker }} {{ row.name }}</button>
-            <span>{{ row.reason }}<template v-if="row.basis"> · {{ row.basis }}</template><template v-if="row.filtered"> · 未通過畫面篩選</template></span>
+            <span>{{ row.reason }}<template v-if="row.basis"> · {{ row.basis }}</template><template v-if="row.classified!=null"> · 分類 {{ row.classified.toFixed(1) }}%</template><template v-if="row.end"> · 截止 {{ formatSourceTime(row.end) }}</template><template v-if="row.filtered"> · 未通過畫面篩選</template></span>
           </li>
         </ul>
       </details>
@@ -133,6 +136,7 @@ const sourceReason=ref(''),sourceNote=ref(''),marketWindows=ref({});
 const sourceAsOf = ref(null), sourceStale = ref(false), clock = ref(Date.now());
 const sectorData=ref([]), stream=ref({}), streamError=ref('');
 const pressureSort=ref('strength');
+const pressureClock=computed(()=>review.mode==='review' ? Date.parse(stream.value.as_of) : clock.value);
 const streamItems=computed(()=>Object.fromEntries((stream.value.items || []).map(r=>[r.ticker,r])));
 let streamController, streamTimer;
 const stale = computed(()=>sourceStale.value || !freshAt(sourceAsOf.value,clock.value,180));
@@ -145,11 +149,13 @@ const pressureRows=computed(()=>{
     const type=row.instrument_type || market.get(row.ticker)?.instrument_type || 'stock';
     return props.mode==='stocks' ? type==='stock' : ['etf','etn','fund','reit'].includes(type);
   }).map(row=>{
-    const pressure=pressureView(row,windowMinutes.value,stream.value.as_of,clock.value);
+    const interval=row.windows?.[windowMinutes.value];
+    const pressure=pressureView(row,windowMinutes.value,stream.value.as_of,pressureClock.value);
     return {ticker:row.ticker,name:market.get(row.ticker)?.name || '',known:pressure.known,basis:pressure.basis,
-      value:row.windows?.[windowMinutes.value]?.pressure?.imbalance_pct,
+      value:interval?.pressure?.imbalance_pct,end:interval?.end,
+      classified:interval?.classified_pct!=null && Number.isFinite(Number(interval.classified_pct)) ? Number(interval.classified_pct) : null,
       observed:Boolean(row.last_market_observation_at || Object.values(row.windows || {}).some(w=>w.end)),
-      filtered:pressure.known && !shown.has(row.ticker),reason:pressureReason(row,windowMinutes.value,stream.value.as_of,clock.value)};
+      filtered:pressure.known && !shown.has(row.ticker),reason:pressureReason(row,windowMinutes.value,stream.value.as_of,pressureClock.value)};
   }).sort((a,b)=>{
     if(pressureSort.value==='ticker')return a.ticker.localeCompare(b.ticker);
     const direction=pressureSort.value;
@@ -159,14 +165,17 @@ const pressureRows=computed(()=>{
 });
 const pressureCountsText=computed(()=>{
   const rows=pressureRows.value;
-  return `追蹤 ${rows.length} 檔 · 已收行情 ${rows.filter(row=>row.observed).length} 檔 · 區間可判讀 ${rows.filter(row=>row.known).length} 檔 · 通過畫面篩選 ${rows.filter(row=>row.known && !row.filtered).length} 檔`;
+  const confirmed=stream.value.health?.subscriptions?.confirmed_tickers;
+  const scope=review.mode==='review' ? '封存' : '追蹤';
+  const subscribed=Array.isArray(confirmed) ? `（已訂閱 ${rows.filter(row=>confirmed.includes(row.ticker)).length} 檔）` : '';
+  return `${scope} ${rows.length} 檔${subscribed} · 已收行情 ${rows.filter(row=>row.observed).length} 檔 · 區間可判讀 ${rows.filter(row=>row.known).length} 檔 · 通過畫面篩選 ${rows.filter(row=>row.known && !row.filtered).length} 檔`;
 });
 const comparableCount = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known).length);
 const activityCandidates = computed(()=>visibleData.value.filter(r=>activityView(r,stale.value).known && r.same_time_history.ratio>=2).sort((a,b)=>b.same_time_history.ratio-a.same_time_history.ratio || b.trade_value-a.trade_value));
 const activityLeaders=computed(()=>activityCandidates.value.slice(0,10));
 const totalAmount=computed(()=>visibleData.value.reduce((sum,r)=>sum+Number(r.trade_value || 0),0));
 const historyDays=computed(()=>Math.min(5,Math.max(0,...visibleData.value.map(r=>Number(r.same_time_history?.sample_count) || 0))));
-const availableCount=computed(()=>displayMode.value==='activity' ? comparableCount.value : displayMode.value==='pressure' ? visibleData.value.filter(r=>pressureView(streamItems.value[r.ticker],windowMinutes.value,stream.value.as_of,clock.value).known).length : displayMode.value==='rotation' ? stale.value ? 0 : visibleData.value.filter(r=>sectorData.value.some(s=>s.sector===r.source_sector && s.instrument_type===kind(r) && s.matched_share_change_pp!=null)).length : visibleData.value.filter(r=>r.change_pct!=null).length);
+const availableCount=computed(()=>displayMode.value==='activity' ? comparableCount.value : displayMode.value==='pressure' ? pressureRows.value.filter(row=>row.known && !row.filtered).length : displayMode.value==='rotation' ? stale.value ? 0 : visibleData.value.filter(r=>sectorData.value.some(s=>s.sector===r.source_sector && s.instrument_type===kind(r) && s.matched_share_change_pp!=null)).length : visibleData.value.filter(r=>r.change_pct!=null).length);
 const metricLabel=computed(()=>({activity:'可比較基準',pressure:'側別可判讀',rotation:'輪動可比較',size:'提供價格漲跌'})[displayMode.value]);
 const metricHint=computed(()=>({activity:'至少 5 個有效歷史日',pressure:'僅部分股票有側別',rotation:'同商品可比交集',size:'價格變化與成交規模分開'})[displayMode.value]);
 const statusLabel=computed(()=>error.value ? '更新失敗' : sourceStatus.value==='preparing' ? '正在重建' : !sourceAsOf.value ? loading.value ? '正在載入' : '等待資料' : stale.value ? '歷史快照' : sourceStatus.value==='available' ? '資料已更新' : '部分可用');
@@ -200,9 +209,9 @@ const emptyState=computed(()=>{
   if(sourceReason.value==='snapshot_gap' || sourceReason.value==='reconstruction_gap')return {kicker:'區間缺口',title:'區間中有缺少的觀察',description:'缺少連續快照或固定邊界，不能以零成交補齊。可切換較短區間，或在事後重建檢查既有原始資料。'};
   if(!marketData.value.length)return {kicker:'等待資料',title:'目前沒有可呈現的區間資料',description:'可能尚未累積完整區間，或來源沒有可用成交額。可稍後更新，或切換其他觀察區間。'};
   if(!visibleData.value.length)return {kicker:'篩選結果',title:'目前篩選沒有標的',description:`來源有 ${marketData.value.length} 檔成交資料；可降低最低成交額，或切換成交規模查看。`};
-  if(stale.value)return {kicker:'資料時效',title:'這是一份歷史快照',description:'來源已超過即時判讀期限，暫停活躍度與輪動判斷。你仍可查看當時的成交規模。'};
+  if(stale.value && displayMode.value!=='pressure')return {kicker:'資料時效',title:'這是一份歷史快照',description:'來源已超過即時判讀期限，暫停活躍度與輪動判斷。你仍可查看當時的成交規模。'};
   if(displayMode.value==='activity')return {kicker:'歷史基準',title:historyDays.value<5?'同時段基準累積中':'尚無符合門檻的可比基準',description:'需至少 5 個可比歷史日，且歷史區間中位數達 20 萬元，才會顯示熱度倍數。資料不足不代表沒有交易機會。',progress:historyDays.value<5};
-  if(displayMode.value==='pressure')return {kicker:'成交側別',title:'尚無可判讀的買賣力道',description:'只有部分重點股票提供側別；等待新鮮且分類完整的成交區間。未知不等於買賣平衡。'};
+  if(displayMode.value==='pressure')return {kicker:'成交側別',title:'尚無可判讀的買賣力道',description:stream.value.reason || '重點名單須有完整成交區間與足夠的側別分類。'};
   return {kicker:'產業比較',title:'等待可比較的產業樣本',description:'兩市場時間與產業成員須可比，涵蓋率達門檻後才顯示占比變化。'};
 });
 const cutoff = ref('');
@@ -272,7 +281,7 @@ const chartOption = computed(() => {
     const sector = item.sector || "未分類";
     const tradeValue = Number(item.trade_value || 0);
     const activity = activityView(item,stale.value);
-    const pressure = displayMode.value==='pressure' ? pressureView(streamItems.value[item.ticker],windowMinutes.value,stream.value.as_of,clock.value) : {label:'切換買賣力道模式查看',known:false};
+    const pressure = displayMode.value==='pressure' ? pressureView(streamItems.value[item.ticker],windowMinutes.value,stream.value.as_of,pressureClock.value) : {label:'切換買賣力道模式查看',known:false};
     const rotation=sectorData.value.find(s=>s.sector===item.source_sector && s.instrument_type===kind(item)) || {};
     const rotationChange=stale.value ? null : rotation.matched_share_change_pp;
     const sizeValue = displayMode.value==='activity' ? activity.size : tradeValue > 0 ? tradeValue : 1;
@@ -329,7 +338,7 @@ const chartOption = computed(() => {
           `同市場占比相對倍數：${data.history.relative_market_ratio == null ? '未提供' : Number(data.history.relative_market_ratio).toFixed(2)}`,
           exclusionText(data.history.excluded_days),
         ] : displayMode.value==='pressure' ? [
-          `買賣力道：${data.pressure.known ? data.pressure.label : pressureReason(streamItems.value[data.ticker],windowMinutes.value,stream.value.as_of,clock.value)}`,
+          `買賣力道：${data.pressure.known ? data.pressure.label : pressureReason(streamItems.value[data.ticker],windowMinutes.value,stream.value.as_of,pressureClock.value)}`,
           data.pressure.basis || '沒有有效側別',
         ] : displayMode.value==='rotation' ? [
           `產業占比變化：${data.modeLabel}`,
@@ -557,20 +566,24 @@ function handleChartClick(params) {
 }
 
 async function loadStream() {
-  if(review.mode==='review'){stream.value={};streamError.value='歷史側別資料未提供，不能以即時串流替代。';return;}
   if(streamController || document.hidden || displayMode.value!=='pressure')return;
-  const c=new AbortController();streamController=c;const timeout=setTimeout(()=>c.abort(),8000);
+  const historical=review.mode==='review';
+  if(historical && (!review.day || !review.cutoff))return;
+  const url=historical
+    ? '/api/capital-flow/pressure-review?'+new URLSearchParams({report_date:review.day,cutoff:review.cutoff,basis:review.basis})
+    : '/api/capital-flow/stream';
+  const c=new AbortController();streamController=c;const timeout=setTimeout(()=>c.abort(),historical?20000:8000);
   try {
-    const response=await secureFetch('/api/capital-flow/stream',{signal:c.signal});
+    const response=await secureFetch(url,{signal:c.signal});
     if(!response.ok)throw Error('stream');
     const value=await response.json();
     if(!c.signal.aborted){
       // The server stamps its view after the request was sent.
-      clock.value=Date.now();
+      if(!historical)clock.value=Date.now();
       stream.value=value;
       streamError.value='';
     }
-  }catch{if(!c.signal.aborted)streamError.value='串流更新失敗；舊資料逾時顯示未知。';}
+  }catch{if(streamController===c)streamError.value=historical?'歷史側別暫時無法讀取。':'串流更新失敗；舊資料逾時顯示未知。';}
   finally{clearTimeout(timeout);if(streamController===c)streamController=null;}
 }
 
@@ -595,7 +608,12 @@ watch(displayMode,()=>{
   loadStream();
 });
 watch([()=>props.mode,windowMinutes],fetchHeatmapData);
-watch([()=>review.mode,()=>review.day,()=>review.cutoff,()=>review.basis],()=>{streamController?.abort();stream.value={};if(review.mode==='review' && windowMinutes.value==='day')windowMinutes.value='5';fetchHeatmapData();});
+watch([()=>review.mode,()=>review.day,()=>review.cutoff,()=>review.basis],()=>{
+  streamController?.abort();streamController=null;stream.value={};streamError.value='';
+  if(review.mode==='review' && windowMinutes.value==='day')windowMinutes.value='5';
+  fetchHeatmapData();
+  loadStream();
+});
 onUnmounted(()=>{clearTimeout(reconstructionTimer);clearInterval(refreshTimer);clearInterval(streamTimer);clearTimeout(resizeTimer);resizeObserver?.disconnect();controller?.abort();streamController?.abort();});
 </script>
 

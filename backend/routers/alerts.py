@@ -88,6 +88,24 @@ async def get_stock_flow_stream():
     return stock_flow_stream.view()
 
 
+@router.get('/capital-flow/pressure-review')
+async def get_pressure_review(report_date:date, cutoff:datetime,
+                              basis:Literal['as_observed','research_reconstructed']='as_observed'):
+    if cutoff.tzinfo is None or cutoff.astimezone(TZ).date()!=report_date or cutoff>datetime.now(TZ):
+        raise HTTPException(400,'截止時間必須帶時區、與交易日期一致，並早於目前時間。')
+    from flow_pressure_review import review_pressure
+    return await run_io('flow-pressure-review',review_pressure,stock_flow_stream.folder,cutoff,basis)
+
+
+@router.get('/capital-flow/pressure-research')
+async def get_pressure_research():
+    from flow_archive_io import exists, read_json
+    path=stock_flow_stream.folder/'flow_research'/'pressure_latest.json'
+    def summary():
+        return read_json(path) if exists(path) else {'status':'waiting','reason':'等待首份盤後比較。'}
+    return await run_io('flow-read',summary)
+
+
 @router.get('/opportunities/risk-profile')
 async def get_stock_risk_profile():
     return {'profile': read_profile(opportunity_service.log_dir)}

@@ -137,6 +137,10 @@ def test_only_passive_reconciled_normal_evidence_admits_exact_extra_symbol(tmp_p
         if second<120:
             assert not s.contracts.verified
     assert s.contracts.verified['0050.TW']['observations']==2 and s.contracts.dirty
+    from opportunity_queue import save_json
+    save_json(s.contracts.path,s.contracts.verified)
+    persisted=StockFlowStream(tmp_path).contracts
+    assert persisted.supports('0050.TW','etf') and not persisted.supports('0056.TW','etf')
     assert not s.states
     s.set_candidates([],liquid=candidates)
     assert s._candidate_tickers==['0050.TW'] and s._probe_tickers=={'0056.TW':'etf'}

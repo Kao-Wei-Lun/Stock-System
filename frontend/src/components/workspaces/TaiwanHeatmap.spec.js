@@ -204,12 +204,19 @@ describe("TaiwanHeatmap", () => {
   });
   it('uses historical cutoff freshness and never requests live side data during review',async()=>{
     const stamp='2026-10-20T09:21:00+08:00';
-    globalThis.fetch.mockImplementation(url=>jsonResponse(String(url).includes('/calendar') ? {default:{date:'2026-10-20',mode:'review'}} : String(url).includes('/timeline') ? {items:[{cutoff:stamp}]} : {as_of:'2026-10-20T09:20:00+08:00',stale:true,review_valid:true,windows:{'5':{status:'available',items:rows}}}));
+    globalThis.fetch.mockImplementation(url=>{
+      if(String(url).includes('/pressure-review'))return jsonResponse({as_of:stamp,basis:'as_observed',items:[{
+        ticker:'2330.TW',windows:{'5':{end:stamp,pressure:{status:'available',end:stamp,imbalance_pct:25,label:'買方主動偏高'}}}
+      }]});
+      return jsonResponse(String(url).includes('/calendar') ? {default:{date:'2026-10-20',mode:'review'}} : String(url).includes('/timeline') ? {items:[{cutoff:stamp}]} : {as_of:'2026-10-20T09:20:00+08:00',stale:true,review_valid:true,windows:{'5':{status:'available',items:rows}}});
+    });
     const w=mount(TaiwanHeatmap);await flushPromises();await flushPromises();
     expect(w.get('.activity-ranking').text()).toContain('異常股');
     expect(globalThis.fetch.mock.calls.some(([url])=>String(url).includes('mode=review'))).toBe(true);
     await selectMode(w,'買賣力道');await flushPromises();
     expect(globalThis.fetch.mock.calls.some(([url])=>String(url).includes('/stream'))).toBe(false);
+    expect(w.text()).toContain('當時封存的判讀');
+    expect(w.text()).toContain('買方主動偏高 25.0%');
     w.unmount();
   });
   it('shows the tracked, observed, qualified and visible counts separately',async()=>{

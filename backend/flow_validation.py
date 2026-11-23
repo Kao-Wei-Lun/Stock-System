@@ -5,7 +5,7 @@ from statistics import mean,median
 import hashlib
 import json
 from capital_flow import finite
-from flow_research import VERSION,RULES
+from flow_research import VERSION,RULES,PRESSURE_RULES,PRESSURE_VERSION
 from stock_bar_time import instant
 from tw_trading_calendar import calendar
 
@@ -23,7 +23,10 @@ def distribution(values, costs):
 
 def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=None, experiment='flow_research'):
     cutoff=instant(cutoff);folder=Path(folder);rows=[];evidence=[]
-    if experiment not in ('flow_research','flow_activity'):raise ValueError('未知研究群組')
+    if experiment not in ('flow_research','flow_activity','pressure_confirmation'):raise ValueError('未知研究群組')
+    pressure_experiment = experiment=='pressure_confirmation'
+    if pressure_experiment and holdout_from is None:
+        holdout_from=PRESSURE_RULES['holdout_from']
     version,rules=VERSION,RULES
     if experiment=='flow_activity':
         from flow_activity import VERSION as activity_version, RULES as activity_rules
@@ -39,11 +42,15 @@ def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=Non
             evidence.append({'path':str(path.relative_to(folder)),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'count':len(accepted)})
     if any(not finite(v) for v in costs):raise ValueError('成本情境須為非負有限基點')
     for path in sorted((folder/'flow_research').glob('????-??-??/*.json')):
-        if experiment!='flow_research':break
+        if experiment=='flow_activity':break
         value=json.loads(path.read_text(encoding='utf-8'))
         if value.get('version')!=VERSION or instant(value['as_of'])>cutoff:continue
         accepted=[r for r in value.get('items',[]) if instant(r['observed_at'])<=cutoff and
                   all(instant(t)<=instant(r['observed_at']) for t in r.get('source_cutoffs',{}).values())]
+        if pressure_experiment:
+            accepted=[r for r in accepted if r.get('pressure_comparison',{}).get('version')==PRESSURE_VERSION]
+            if not accepted:
+                continue
         rows.extend(accepted);evidence.append({'path':str(path.relative_to(folder)),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'count':len(accepted)})
     rows.sort(key=lambda r:r['observed_at'])
     prices={};price_errors=Counter();price_payload=price_payload or {}
@@ -61,12 +68,40 @@ def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=Non
         except (KeyError,TypeError,ValueError):price_errors['invalid_price_record']+=1
     cohort_fields=[('baseline','baseline'),('heat_retest','combined'),('buying_divergence','divergence')] if experiment=='flow_research' else [('abnormal_activity','combined')]
     target='heat_retest' if experiment=='flow_research' else 'abnormal_activity'
+    if pressure_experiment:
+        version,rules=PRESSURE_VERSION,{**RULES,**PRESSURE_RULES}
+        cohort_fields=[('turnover_only',None),('turnover_with_buy_pressure',None)]
+        target='turnover_with_buy_pressure'
     cohorts={name:{} for name,_ in cohort_fields};last={};by_minute=defaultdict(list)
+    pressure_batches=defaultdict(list)
     for row in rows:
         key=(row['ticker'],str(row['setup_id']));last[key]=row
         by_minute[row['observed_at'][:16]].append(row)
         for name,field in cohort_fields:
-            if row['result'].get(field):cohorts[name].setdefault(key,row)
+            if field and row['result'].get(field):cohorts[name].setdefault(key,row)
+        if pressure_experiment:
+            side=row['pressure_comparison']
+            at=instant(row['observed_at'])
+            if (side.get('eligible') and side.get('method') in ('provider_cumulative_volume','quote_rule_estimate')
+                    and instant(side['end'])<=at and instant(side['market_end'])<=at):
+                pressure_batches[(at.replace(second=0,microsecond=0),side['method'])].append((key,row))
+    matched_minutes=Counter()
+    if pressure_experiment:
+        used=set()
+        for (_,method),batch in sorted(pressure_batches.items()):
+            available={}
+            for key,row in batch:
+                if key not in used:
+                    available.setdefault(key,row)
+            groups=defaultdict(dict)
+            for key,row in available.items():
+                name=target if row['pressure_comparison']['persistent_buy'] else 'turnover_only'
+                groups[name][key]=row
+            if len(groups)==2:
+                matched_minutes[method]+=1
+                for name,group in groups.items():
+                    cohorts[name].update(group)
+                    used.update(group)
     completed_days={r['observed_at'][:10] for r in rows if r['observed_at'][:10]<str(cutoff.date())}
     def outcomes(row):
         start=instant(row['observed_at']);sessions=calendar.sessions_after(str(start.date()),str(cutoff.date()))
@@ -108,11 +143,35 @@ def audit(folder, cutoff, price_payload=None, costs=(10,30,50), holdout_from=Non
     gate={'minimum_forward_days':20,'completed_forward_days':len(completed_days),'minimum_mature_events':50,'mature_heat_events_10d':mature,
           'holdout_from':holdout_from,'holdout_events_10d':holdout[target]['horizons']['10']['count'],'target_cohort':target,
           'sample_ready':len(completed_days)>=20 and mature>=50,'strategy_promoted':False}
+    methods={}
+    if pressure_experiment:
+        for method in ('provider_cumulative_volume','quote_rule_estimate'):
+            groups={name:[r for r in rows.values() if r['pressure_comparison']['method']==method] for name,rows in cohorts.items()}
+            methods[method]={'matched_minutes':matched_minutes[method],
+                'cohorts':{name:summarize(rows) for name,rows in groups.items()},
+                'holdout':{name:summarize(r for r in rows if holdout_from and r['observed_at'][:10]>=holdout_from) for name,rows in groups.items()}}
+        # Never promote using pooled sample sizes across different measurement methods.
+        gate['sample_ready']=len(completed_days)>=20 and any(
+            group['cohorts'][target]['horizons']['10']['count']>=50
+            and all(side['horizons']['10']['count']>0 for side in group['holdout'].values())
+            for group in methods.values())
     return {'version':version,'experiment':experiment,'cutoff':cutoff.isoformat(),'rules':rules,'cohorts':summary,'same_clock_baseline':summarize(matched.values()),
-            'holdout':holdout,'lead_minutes_vs_baseline_median':median(lead) if lead else None,'gate':gate,
+            'holdout':holdout,'method_comparisons':methods,'lead_minutes_vs_baseline_median':median(lead) if lead else None,'gate':gate,
             'coverage':{'observations':len(rows),'quality_counts':dict(Counter(r.get('quality') for r in rows)),
                         'heat_baseline_available':sum(bool(r['result'].get('heat_available')) for r in rows)},
             'price_errors':dict(price_errors),'evidence':evidence,
             'price_evidence_sha256':hashlib.sha256(json.dumps(price_payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),
             'notice':'只比較已封存的同母體觀察；後續價格變化與假設成本敏感度不是成交損益或策略勝率。正提前分鐘表示新條件較早；同時點對照可能含新條件樣本，非因果實驗。股務事件未處理者不計報酬。',
             'conclusion':'未完成獨立留出期、股務事件與執行模型驗證，不晉升策略；樣本不足或缺價格不補零。'}
+
+
+def pressure_research_summary(result):
+    methods={}
+    for method, group in result['method_comparisons'].items():
+        def compact(values):
+            return {name: {'independent_events':row['independent_events'],'horizons':row['horizons']}
+                    for name,row in values.items()}
+        methods[method]={'matched_minutes':group['matched_minutes'],'cohorts':compact(group['cohorts']),
+                         'holdout':compact(group['holdout'])}
+    return {'status':'available','cutoff':result['cutoff'],'gate':result['gate'],
+            'coverage':result['coverage'],'methods':methods,'notice':result['notice']}

@@ -15,3 +15,20 @@ test('fetch failure remains explicit and unmount cancels pending refresh',async(
   let signal;vi.stubGlobal('fetch',vi.fn((_,options)=>{signal=options.signal;return Promise.reject(new Error('offline'));}));
   const w=mount(CapitalFlowPanel);await flushPromises();expect(w.text()).toContain('無法更新');w.unmount();
 });
+test('shows matched study maturity and costs without filling empty results',async()=>{
+  const group={independent_events:1,horizons:{1:{count:1}}};
+  const holdout={horizons:{10:{count:1,cost_scenarios:[{round_trip_bps:30,mean_price_change_less_assumed_cost_pct:0.7}]}}};
+  const payload={status:'available',cutoff:'2026-11-23T14:00:00+08:00',gate:{holdout_from:'2026-12-21'},
+    methods:{provider_cumulative_volume:{cohorts:{turnover_only:group,turnover_with_buy_pressure:group},
+      holdout:{turnover_only:holdout}}}};
+  vi.stubGlobal('fetch',vi.fn(async url=>({ok:true,json:async()=>url.endsWith('/pressure-research')?payload:{}})));
+  const wrapper=mount(CapitalFlowPanel);
+  const details=wrapper.findAll('details').find(row=>row.text().includes('盤後研究'));
+  details.element.open=true;
+  await details.trigger('toggle');await flushPromises();
+  expect(details.text()).toContain('樣本累積中');
+  expect(details.text()).toContain('1／0／0／0');
+  expect(details.text()).toContain('0.70%');
+  expect(details.text()).toContain('未提供');
+  wrapper.unmount();
+});

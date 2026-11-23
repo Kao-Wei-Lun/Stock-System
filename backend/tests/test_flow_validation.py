@@ -1,5 +1,6 @@
 from flow_validation import audit
-from flow_research import VERSION
+from datetime import datetime, timedelta
+from flow_research import VERSION, PRESSURE_VERSION, compare_pressure
 from opportunity_queue import save_json
 
 
@@ -41,3 +42,38 @@ def test_unknown_adjustment_future_prices_and_future_source_do_not_validate(tmp_
     row['source_cutoffs']={'TSE':'2026-10-01T10:01:00+08:00'}
     save_json(tmp_path/'flow_research/2026-10-01/1000.json',{'version':VERSION,'as_of':at,'items':[row]})
     assert audit(tmp_path,'2026-10-02T15:00:00+08:00')['coverage']['observations']==0
+
+
+def test_pressure_persistence_requires_three_distinct_complete_frames():
+    start=datetime.fromisoformat('2026-10-01T10:00:00+08:00')
+    state={}
+    for n in range(3):
+        at=start+timedelta(minutes=n)
+        pressure={'status':'available','method':'provider_cumulative_volume','end':at.isoformat(),'imbalance_pct':30}
+        state=compare_pressure(state,pressure,market_end=at.isoformat(),heat=True,now=at)
+        assert state['eligible']==(n==2)
+    assert state['persistent_buy']
+    replay=compare_pressure(state,pressure,market_end=at.isoformat(),heat=True,now=at+timedelta(minutes=1))
+    assert replay['streak']==1 and not replay['eligible']
+
+
+def test_pressure_cohorts_match_clock_and_method_and_deduplicate(tmp_path):
+    def pressure_control(at,ticker,buy,method):
+        row=control(at,ticker)
+        row['pressure_comparison']={'version':PRESSURE_VERSION,'eligible':True,'persistent_buy':buy,
+                                    'end':at,'market_end':at,'method':method}
+        return row
+
+    normal,speed='provider_cumulative_volume','quote_rule_estimate'
+    for minute in (0,1):
+        at=f'2026-10-01T10:0{minute}:00+08:00'
+        save_json(tmp_path/'flow_research/2026-10-01'/f'100{minute}.json',{'version':VERSION,'as_of':at,
+                  'items':[pressure_control(at,'2330.TW',True,normal),pressure_control(at,'2303.TW',False,normal),
+                           pressure_control(at,'2345.TW',True,speed),control(at,'0000.TW')]})
+    outcome=audit(tmp_path,'2026-10-02T15:00:00+08:00',experiment='pressure_confirmation')
+    assert outcome['coverage']['observations']==6
+    normal_outcome=outcome['method_comparisons'][normal]
+    assert normal_outcome['matched_minutes']==1
+    assert normal_outcome['cohorts']['turnover_only']['independent_events']==1
+    assert normal_outcome['cohorts']['turnover_with_buy_pressure']['independent_events']==1
+    assert outcome['method_comparisons'][speed]['matched_minutes']==0 and not outcome['gate']['sample_ready']

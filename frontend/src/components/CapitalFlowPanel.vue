@@ -39,12 +39,31 @@
       </article></div>
       <p v-if="stream.health?.archive_error" class="warning">封存失敗：{{ stream.health.archive_error }}。區間暫停判斷，請檢查容量與磁碟狀態。</p>
     </details>
+    <details @toggle="loadPressureStudy">
+      <summary>盤後研究 · 成交放大與持續買方力道</summary>
+      <p v-if="studyError" role="status">{{ studyError }}</p>
+      <p v-else-if="study.status!=='available'">{{ study.reason || '等待盤後研究摘要。' }}</p>
+      <template v-else>
+        <p>截止 {{ time(study.cutoff) }} · 留出期起日 {{ study.gate?.holdout_from || '待設定' }} · {{ study.gate?.sample_ready ? '達樣本門檻，待執行驗證' : '樣本累積中' }}</p>
+        <div class="table-scroll"><table><thead><tr><th>側別算法</th><th>條件</th><th>同時段獨立觀察</th><th>1／3／5／10 日已成熟</th><th>留出期 10 日成熟</th><th>留出期 10 日平均（扣假設 30 基點）</th></tr></thead><tbody>
+          <template v-for="(group,method) in study.methods" :key="method">
+            <tr v-for="(row,name) in group.cohorts" :key="name"><td>{{ method==='provider_cumulative_volume' ? '來源內外盤量' : '逐筆主動成交額估計' }}</td>
+              <td>{{ name==='turnover_only' ? '成交放大' : '成交放大及買方持續' }}</td><td>{{ row.independent_events }}</td>
+              <td>{{ [1,3,5,10].map(n=>row.horizons?.[n]?.count ?? 0).join('／') }}</td>
+              <td>{{ group.holdout?.[name]?.horizons?.[10]?.count ?? 0 }}</td>
+              <td>{{ pct(group.holdout?.[name]?.horizons?.[10]?.cost_scenarios?.find(s=>s.round_trip_bps===30)?.mean_price_change_less_assumed_cost_pct) }}</td></tr>
+          </template>
+        </tbody></table></div>
+        <p>{{ study.notice }}</p>
+      </template>
+    </details>
   </section>
 </template>
 <script setup>
 import {computed,onMounted,onUnmounted,ref} from 'vue';
 import {activityView} from '../utils/flowPresentation';
 const market=ref({}),stream=ref({}),errors=ref({}),window=ref('5'),kind=ref('stock'),clock=ref(Date.now());
+const study=ref({}),studyError=ref('');
 const interval=computed(()=>market.value.windows?.[window.value] || {});
 const matches=r=>kind.value==='other' ? !['stock','etf'].includes(r.instrument_type) : r.instrument_type===kind.value;
 const sectors=computed(()=>(interval.value.sectors || []).filter(matches).slice(0,15));
@@ -74,6 +93,18 @@ async function load(target) {
   finally{clearTimeout(timeout);delete pending[target];}
 }
 function toggleStream(e){opened=e.target.open;if(opened)load('stream');}
+async function loadPressureStudy(e){
+  if(!e.target.open || pending.study)return;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
+  pending.study=controller;
+  studyError.value='';
+  try {
+    const response=await fetch('/api/capital-flow/pressure-research',{signal:controller.signal});
+    if(!response.ok)throw new Error('study');
+    study.value=await response.json();
+  }catch{if(alive)studyError.value='目前無法讀取盤後研究摘要。';}
+  finally{clearTimeout(timeout);delete pending.study;}
+}
 onMounted(()=>{load('market');timer=setInterval(()=>{clock.value=Date.now();elapsed+=3;if(elapsed%60===0)load('market');if(opened)load('stream');},3000);});
 onUnmounted(()=>{alive=false;clearInterval(timer);Object.values(pending).forEach(c=>c.abort());});
 </script>

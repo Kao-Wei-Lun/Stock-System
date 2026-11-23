@@ -13,6 +13,26 @@ RULES={'same_time_min_days':5,'heat_ratio_min':2,'persistence_minutes':3,
        'previous_ask_min_pct':60,'weak_ask_max_pct':40,'cooldown_minutes':30,
        'minimum_forward_days':20,'minimum_independent_events':50,'research_only':True}
 NOTICE='固定規則研究觀察；尚未完成前瞻、成本與股務事件驗證，不提升推薦等級。'
+PRESSURE_VERSION='stock-pressure-confirmation-v1'
+PRESSURE_RULES={'minimum_consecutive_frames':3,'minimum_buy_pressure_pct':20,'holdout_from':'2026-12-21'}
+
+
+def compare_pressure(prior, pressure, *, market_end, heat, now):
+    """Minimum evidence is identical for both sides of the comparison."""
+    if not heat or pressure.get('status')!='available' or not market_end or instant(market_end)>now:
+        return {'version':PRESSURE_VERSION,'eligible':False,'streak':0,'buy_streak':0}
+    method = pressure['method']
+    end = pressure['end']
+    adjacent = (prior.get('method')==method and prior.get('observed_at')
+                and 30<=(now-instant(prior['observed_at'])).total_seconds()<=95
+                and instant(end)>instant(prior['end']) and instant(market_end)>instant(prior['market_end']))
+    streak = prior.get('streak',0)+1 if adjacent else 1
+    strong = pressure['imbalance_pct']>=PRESSURE_RULES['minimum_buy_pressure_pct']
+    buy_streak = (prior.get('buy_streak',0)+1 if adjacent else 1) if strong else 0
+    return {'version':PRESSURE_VERSION, 'method':method, 'end':end,'market_end':market_end,
+            'observed_at':now.isoformat(),'streak':streak,'buy_streak':buy_streak,
+            'eligible':streak>=PRESSURE_RULES['minimum_consecutive_frames'],
+            'persistent_buy':buy_streak>=PRESSURE_RULES['minimum_consecutive_frames']}
 
 
 def observe(folder, items, activity, stream, now):
@@ -42,7 +62,10 @@ def observe(folder, items, activity, stream, now):
         source_end=activity.get('windows',{}).get('5',{}).get('market_windows',{}).get(row.get('market'),{}).get('end') or activity.get('as_of')
         adjacent=prior.get('at') and 30<=(now-instant(prior['at'])).total_seconds()<=95 and source_end!=prior.get('source_end')
         streak=prior.get('heat_streak',0)+1 if base and heat and adjacent else 1 if base and heat else 0
-        price=side.get('price');ask=w.get('at_ask_pct') if w.get('method')=='provider_cumulative_volume' and side_pressure(w,now)['status']=='available' else None
+        pressure=side_pressure(w,now)
+        pressure_comparison=compare_pressure(prior.get('pressure_comparison',{}),pressure,
+                                             market_end=source_end,heat=heat and item.get('quality')=='current',now=now)
+        price=side.get('price');ask=w.get('at_ask_pct') if w.get('method')=='provider_cumulative_volume' and pressure['status']=='available' else None
         previous_high=prior.get('high');previous_strong=prior.get('strong_at')
         weak=finite(price,.000001) and finite(previous_high,.000001) and price>previous_high and finite(ask) and ask<=40 and previous_strong and 0<(now-instant(previous_strong)).total_seconds()<=900
         weak_streak=prior.get('weak_streak',0)+1 if weak and adjacent else 1 if weak else 0
@@ -55,13 +78,15 @@ def observe(folder, items, activity, stream, now):
         state={'at':now.isoformat(),'source_end':source_end,'heat_streak':streak,'weak_streak':weak_streak,
                'high':max(v for v in (price,previous_high) if finite(v,.000001)) if any(finite(v,.000001) for v in (price,previous_high)) else None,
                'strong_at':now.isoformat() if finite(ask) and ask>=60 else previous_strong,
+               'pressure_comparison':pressure_comparison,
                'first_seen_at':prior.get('first_seen_at',now.isoformat()),'last_event':prior.get('last_event',{})}
         control={'ticker':ticker,'setup_id':setup,'observed_at':now.isoformat(),'first_seen_at':state['first_seen_at'],
                  'price':row.get('price') or price,'quality':item.get('quality'),'signal_status':'watch_only',
                  'execution_status':item.get('execution_status'),'sector':item.get('sector'),'result':result,
                  'source_cutoffs':activity.get('source_cutoffs',{}),'classification_source':row.get('classification_source'),
                  'classification_effective_date':row.get('classification_effective_date'),
-                 'price_basis_status':'unverified_corporate_actions','research_only':True}
+                 'price_basis_status':'unverified_corporate_actions','research_only':True,
+                 'pressure_comparison':pressure_comparison}
         controls.append(control)
         for rule,passed in [('baseline',base),('heat_retest',ready),('buying_divergence',divergence)]:
             identity=f'{VERSION}|{day}|{key}|{rule}'

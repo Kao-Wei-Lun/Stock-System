@@ -96,6 +96,12 @@ def create(folder,destination,*,runtime=None,closed_day=None,previous=None):
             for source in sorted(paths):
                 if source.is_file() and (source.name.endswith('.json') or source.name.endswith('.gz')):
                     copy(source,folder)
+        for source in sorted((folder/'flow_stream'/'pressure'/closed_day).glob('*.json*')):
+            if source.is_file() and (source.name.endswith('.json') or source.name.endswith('.json.gz')):
+                copy(source,folder)
+        source=folder/'flow_stream'/'source_contracts.json'
+        if source.is_file():
+            copy(source,folder)
     if runtime is not None:
         runtime=Path(runtime)
         for category in ('paper-checkpoints','paper-recovery'):

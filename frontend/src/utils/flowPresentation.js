@@ -19,7 +19,7 @@ export function pressureView(item, window, asOf, now) {
   const p=item?.windows?.[window]?.pressure;
   if(!freshAt(asOf,now,10) || !p || p.status!=='available' || !freshAt(p.end,now,10) || !finiteNumber(p.imbalance_pct))
     return {label:p?.status==='available' ? '買賣力道已過期' : p?.label || '買賣力道未知',color:'#454b59',known:false};
-  return {known:true,label:`${p.label} ${p.imbalance_pct.toFixed(1)}%`,basis:p.basis,
+  return {known:true,label:`${p.label} ${Number(p.imbalance_pct).toFixed(1)}%`,basis:p.basis,
     color:p.imbalance_pct>=20?'#b44d61':p.imbalance_pct<=-20?'#218879':'#59677d'};
 }
 

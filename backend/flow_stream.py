@@ -10,6 +10,7 @@ from time import monotonic
 from uuid import uuid4
 from capital_flow import finite, NOTICE, instrument
 from flow_subscription import EXTRA_TYPES, FlowSourceContracts
+from flow_pressure_windows import pressure_window
 from fubon_quote_provider import fubon_timestamp_to_iso
 from stock_bar_time import instant
 from opportunity_queue import save_json
@@ -44,37 +45,45 @@ class StockFlowStream:
         self.queue=Queue(maxsize=capacity);self.desired=frozenset();self.states={};self.counters=Counter()
         self.run_id=uuid4().hex;self.pending=[];self.latest={};self._health={}
         self._held={};self._last_unit_attempt={};self._drop_generation=0;self._last_flush=0;self._last_publish=0
+        self._pressure_minute=None
         self._candidate_tickers=[]
+        self._normal_priority=[]
         self._instrument_types={}
         self._normal_held={}
         self._probe_tickers={}
+        self._last_probe_seen={}
         self.contracts=FlowSourceContracts(self.folder/'flow_stream'/'source_contracts.json')
         self._audit_date=None
         self._handler=self.enqueue
 
-    def set_candidates(self, items, *, watchlist=(), liquid=()):
+    def set_candidates(self, items, *, watchlist=(), liquid=(), catalog=()):
         def ticker_rows(rows):
             return {r['ticker']:r.get('instrument_type') or instrument(r)
                     for r in rows if r.get('ticker','').endswith(('.TW','.TWO'))}
 
-        watched, plans, active = map(ticker_rows,(watchlist,items,liquid))
-        types = {**watched,**plans,**active}  # Explicit market classifications take precedence.
+        watched, plans, active, market = map(ticker_rows,(watchlist,items,liquid,catalog))
+        types = {**watched,**plans,**active,**market}  # Explicit market classifications take precedence.
         supported = lambda ticker: self.contracts.supports(ticker,types[ticker])
         priority = list(dict.fromkeys([*[t for t in watched if supported(t)][:8],
                                        *[t for t in plans if supported(t)][:8],
                                        *[t for t in active if supported(t)],
                                        *[t for t in plans if supported(t)]]))
         ordinary=[ticker for ticker in priority if types[ticker]=='stock']
-        extra=[ticker for ticker in priority if types[ticker] in EXTRA_TYPES][:1]
+        extra=[ticker for ticker in dict.fromkeys([*priority,*market]) if types[ticker] in EXTRA_TYPES and supported(ticker)][:1]
         self._candidate_tickers=[*ordinary[:20-len(extra)],*extra]
+        self._normal_priority=list(dict.fromkeys([*[t for t in watched if t in ordinary][:2],
+            *[t for t in plans if t in ordinary and t not in watched][:1],
+            *[t for t in active if t in ordinary and t not in watched and t not in plans][:1],*ordinary]))
         self._instrument_types={t:types.get(t,self._instrument_types.get(t,'stock'))
                                 for t in {*self._candidate_tickers,*self._held}}
         self._probe_tickers={}
         for kind in EXTRA_TYPES:
-            ticker=next((t for t in dict.fromkeys([*watched,*active]) if active.get(t)==kind and not supported(t)),None)
+            ticker=next((t for t in dict.fromkeys([*watched,*active,*market])
+                         if (market.get(t) or active.get(t))==kind and not supported(t)),None)
             if ticker:
                 self._probe_tickers[ticker]=kind
         self.contracts.samples={t:sample for t,sample in self.contracts.samples.items() if t in self._probe_tickers}
+        self._last_probe_seen={t:seen for t,seen in self._last_probe_seen.items() if t in self._probe_tickers}
 
     def select_subscriptions(self, now, tick):
         from tw_trading_calendar import calendar
@@ -90,7 +99,7 @@ class StockFlowStream:
         for ticker in selected:
             self._held.setdefault(ticker,tick)
         self._normal_held={t:v for t,v in self._normal_held.items() if t in selected and tick-v<600}
-        current=[t for t in self._candidate_tickers if t in selected and t not in extra]
+        current=[t for t in self._normal_priority if t in selected]
         normal=list(dict.fromkeys([*self._normal_held,*current[:3],*extra,*current,*selected]))[:4]
         for ticker in normal:
             self._normal_held.setdefault(ticker,tick)
@@ -129,7 +138,7 @@ class StockFlowStream:
                 except Exception as exc:self._health['unit_error']=type(exc).__name__
         self._health['as_of']=now.isoformat()
         if now.hour>=14 and self._audit_date!=str(now.date()):
-            from flow_validation import audit
+            from flow_validation import audit,pressure_research_summary
             price_path=self.folder/'flow_price_evidence.json'
             prices=json.loads(price_path.read_text(encoding='utf-8')) if price_path.exists() else None
             result=await asyncio.to_thread(audit,self.folder,now,prices,(10,30,50),'2026-11-16')
@@ -137,6 +146,13 @@ class StockFlowStream:
             activity_result=await asyncio.to_thread(audit,self.folder,now,prices,(10,30,50),'2026-11-16','flow_activity')
             await asyncio.to_thread(save_json,self.folder/'flow_activity'/f'audit_{now.date()}.json',activity_result)
             self._health['activity_research_gate']=activity_result['gate']
+            from tw_trading_calendar import calendar
+            if calendar.session(now.date())['status']=='open':
+                pressure_result=await asyncio.to_thread(audit,self.folder,now,prices,(10,30,50),
+                                                        experiment='pressure_confirmation')
+                await asyncio.to_thread(save_json,self.folder/'flow_research'/f'pressure_audit_{now.date()}.json',pressure_result)
+                await asyncio.to_thread(save_json,self.folder/'flow_research'/'pressure_latest.json',
+                                        pressure_research_summary(pressure_result))
             self._health['research_gate']=result['gate'];self._audit_date=str(now.date())
         return 0
 
@@ -148,6 +164,11 @@ class StockFlowStream:
         if ticker not in self.desired and not (ticker in self._probe_tickers and channel=='aggregates'):return
         if channel not in ('aggregates','trades','books'):return
         if self._instrument_types.get(ticker,'stock') in EXTRA_TYPES and channel!='aggregates':return
+        if ticker not in self.desired:
+            tick=monotonic()
+            if self.queue.qsize()>=self.queue.maxsize//2 or tick-self._last_probe_seen.get(ticker,-9999)<1:
+                return
+            self._last_probe_seen[ticker]=tick
         try:self.queue.put_nowait((message,datetime.now().astimezone().isoformat(),self._drop_generation))
         except Full:
             self.counters['dropped']+=1;self._drop_generation+=1
@@ -210,11 +231,15 @@ class StockFlowStream:
             history.append(event);self.pending.append(event)
         elif channel=='trades':
             if raw.get('serial') is None or not finite(raw.get('price'),.000001) or not finite(raw.get('size'),.000001) or not finite(raw.get('volume')):
-                state['gaps']+=1;self.counters['invalid_trade']+=1;return
+                state['gaps']+=1;self.counters['invalid_trade']+=1
+                self.pending.append({**event,'channel':'trade_gap','reason_code':'invalid_trade'})
+                return
             key=(str(stamp.date()),str(raw['serial']))
             signature=(raw['price'],raw['size'],raw['volume'],raw.get('bid'),raw.get('ask'))
             if key in state['seen']:
-                if state['seen'][key]!=signature:state['trades'].clear();state['gaps']+=1;self.counters['duplicate_conflict']+=1
+                if state['seen'][key]!=signature:
+                    state['trades'].clear();state['gaps']+=1;self.counters['duplicate_conflict']+=1
+                    self.pending.append({**event,'channel':'trade_gap','reason_code':'duplicate_conflict'})
                 else:self.counters['duplicates']+=1
                 return
             state['seen'][key]=signature;state['seen_order'].append(key)
@@ -252,56 +277,11 @@ class StockFlowStream:
             if not state:
                 rows.append({'ticker':ticker,'instrument_type':self._instrument_types.get(ticker,'stock'),
                              'status':'awaiting_subscription','windows':{}});continue
-            windows={}
-            for minutes in (1,5):
-                aggregates=list(state['aggregates']);trades=list(state['trades']);history=aggregates or trades
-                target=now-timedelta(minutes=minutes)
-                eligible=[r for r in history if instant(r['event_time'])<=target]
-                base=eligible[-1] if eligible else None;end=history[-1] if history else None
-                if not end:
-                    result={'status':'warming_up','reason_code':'awaiting_trade','reason':'等待有效成交或內外盤觀察'}
-                elif not 0 <= (now-instant(end['event_time'])).total_seconds() <= 10:
-                    result={'status':'unavailable','reason_code':'stale','reason':'最新觀察已超過時效或時間不一致'}
-                elif not base:
-                    result={'status':'warming_up','reason_code':'warming_up','reason':'尚未累積完整觀察區間'}
-                else:
-                    result={'status':'unavailable','reason_code':'missing_boundary','reason':'區間起點附近缺少來源紀錄'}
-                if base and end and (target-instant(base['event_time'])).total_seconds()<=5 and 0<=(now-instant(end['event_time'])).total_seconds()<=10:
-                    delta=float(end['volume'])-float(base['volume'])
-                    if delta>=0:
-                        result={'status':'available','start':base['event_time'],'end':end['event_time'],'volume':delta,
-                                'volume_unit':(state.get('unit') or {}).get('volume_unit','source_unit_unverified')}
-                        if aggregates:
-                            if all(finite(r.get(k)) for r in (base,end) for k in ('at_bid','at_ask')):
-                                bid=float(end['at_bid'])-float(base['at_bid']);ask=float(end['at_ask'])-float(base['at_ask']);unknown=delta-bid-ask
-                                if min(bid,ask,unknown)>=0:
-                                    result.update(method='provider_cumulative_volume',at_bid=bid,at_ask=ask,unclassified_volume=unknown,
-                                        at_ask_pct=ask/delta*100 if delta>0 else None,classified_pct=(ask+bid)/delta*100 if delta>0 else None,
-                                        amount=float(end['amount'])-float(base['amount']))
-                                else:result={'status':'inconsistent','reason_code':'inconsistent','reason':'內外盤與總量不一致'}
-                            else:result={'status':'unavailable','reason_code':'missing_side','reason':'來源未提供完整內外盤量'}
-                        else:
-                            # Serial identity, not timestamp alone: several executions
-                            # may have the same microsecond at the window boundary.
-                            batch=trades[trades.index(base)+1:]
-                            observed=sum(float(r['size']) for r in batch)
-                            if abs(observed-delta)>1e-6:
-                                result={'status':'gap','reason_code':'volume_gap','reason':'逐筆單量與累計量未對上','observed_volume':observed,'expected_volume':delta}
-                            else:
-                                factor=(state.get('unit') or {}).get('factor')
-                                amounts={side:sum(float(r['price'])*float(r['size'])*factor for r in batch if r['side']==side) if factor else None for side in ('buy_estimate','sell_estimate','unknown')}
-                                result.update(method='quote_rule_estimate',amounts=amounts,unit_verified=bool(factor),
-                                    estimated_net_amount=amounts['buy_estimate']-amounts['sell_estimate'] if factor else None,
-                                    classified_pct=sum(float(r['size']) for r in batch if r['side']!='unknown')/observed*100 if observed>0 else None)
-                                if not factor:
-                                    result.update(reason_code='unit_unverified',reason='成交單位尚未對帳')
-                    else:
-                        result={'status':'inconsistent','reason_code':'inconsistent','reason':'累計成交量倒退'}
-                if state['generation']!=self._drop_generation or self._health.get('archive_error'):
-                    result={'status':'gap','reason_code':'stream_gap','reason':'串流或封存遺失，等待重新建立完整區間'}
-                from flow_activity import side_pressure
-                result['pressure']=side_pressure(result,now)
-                windows[str(minutes)]=result
+            aggregates=list(state['aggregates'])
+            history=aggregates or list(state['trades'])
+            gap=state['generation']!=self._drop_generation or bool(self._health.get('archive_error'))
+            windows={str(minutes):pressure_window(history,now,minutes,aggregates=bool(aggregates),
+                                                    unit=state['unit'],gap=gap) for minutes in (1,5)}
             books=state['books']
             if books and (now-instant(books['event_time'])).total_seconds()>10:books={**books,'stale':True,'imbalance':None}
             rows.append({'ticker':ticker,'instrument_type':self._instrument_types.get(ticker,'stock'),
@@ -358,6 +338,15 @@ class StockFlowStream:
                 if monotonic()-self._last_publish>=2:
                     self.latest=self.view()
                     await asyncio.to_thread(save_json,self.folder/'flow_stream'/'latest.json',self.latest)
+                    minute=self.latest['as_of'][:16]
+                    if self.latest['items'] and minute!=self._pressure_minute:
+                        from flow_pressure_review import record_pressure
+                        self._pressure_minute=minute
+                        try:
+                            await asyncio.to_thread(record_pressure,self.folder,self.latest)
+                            self._health.pop('pressure_archive_error',None)
+                        except Exception as exc:
+                            self._health['pressure_archive_error']=type(exc).__name__
                     self._last_publish=monotonic()
                 await asyncio.sleep(.02 if batch else .2)
         finally:
