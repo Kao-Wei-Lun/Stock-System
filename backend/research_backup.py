@@ -113,6 +113,10 @@ def verify(folder,*,deep=True):
         if not path.is_relative_to(folder) or file_hash(path)!=expected['sha256']:raise ValueError('backup_integrity_failure')
         if path.suffix=='.sqlite3':
             with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as c:
+                if deep:
+                    # The multi-gigabyte minute index otherwise rereads its
+                    # search pages repeatedly with SQLite's small default cache.
+                    c.execute('PRAGMA cache_size = -262144')
                 check = 'PRAGMA integrity_check' if deep else 'PRAGMA quick_check'
                 if c.execute(check).fetchone()[0]!='ok':raise ValueError('sqlite_integrity_failure')
     return {'status':'passed','files':len(manifest['files'])}

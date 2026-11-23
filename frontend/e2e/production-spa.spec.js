@@ -301,3 +301,36 @@ test("readiness fixture covers starting, degraded, ready, and unavailable respon
   }).catch((error) => error);
   expect(unavailable).toBeInstanceOf(Error);
 });
+
+test('paper replay resumes polling after reload and can be cancelled', async ({ page }) => {
+  let cancelled = false;
+  let submissions = 0;
+  await page.route('**/api/paper-trading/replay/jobs', async route => {
+    submissions += 1;
+    await route.fulfill({ status: 202, json: { job_id: 'e2e-replay', status: 'queued' } });
+  });
+  await page.route('**/api/paper-trading/replay/jobs/e2e-replay', route => route.fulfill({
+    json: { job_id: 'e2e-replay', status: cancelled ? 'cancelled' : 'computing' },
+  }));
+  await page.route('**/api/paper-trading/replay/jobs/e2e-replay/cancel', async route => {
+    cancelled = true;
+    await route.fulfill({ json: { job_id: 'e2e-replay', status: 'cancelling' } });
+  });
+
+  await page.goto('/app/paper-trading');
+  const openReplay = () => page.getByRole('button', { name: '歷史回放' }).click();
+  await openReplay();
+  const form = page.locator('.pt-card').filter({ has: page.getByRole('heading', { name: '歷史回放' }) });
+  await form.locator('select').first().selectOption({ index: 0 });
+  await form.locator('input[type=date]').first().fill('2026-11-20');
+  await form.locator('input[type=date]').last().fill('2026-11-20');
+  await form.getByRole('button', { name: '執行回放' }).click();
+  await expect(form.getByRole('status')).toHaveText('計算回放');
+  await page.reload();
+  await openReplay();
+  await expect(form.getByRole('status')).toHaveText('計算回放');
+  await form.getByRole('button', { name: '取消回放' }).click();
+  await expect(form.getByRole('status')).toHaveText('回放已取消');
+  await expect(page.getByRole('heading', { name: '回放結果' })).toHaveCount(0);
+  expect(submissions).toBe(1);
+});

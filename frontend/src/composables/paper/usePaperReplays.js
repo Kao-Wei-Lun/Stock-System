@@ -109,8 +109,10 @@ export function usePaperReplays({ apiFetch, notify, sectionLoading, sectionError
 
   async function cancelReplay() {
     if (!canCancelReplay.value) return;
+    const id = replayJob.value.job_id;
     try {
-      replayJob.value = await apiFetch(`/replay/jobs/${replayJob.value.job_id}/cancel`, { method: 'POST' });
+      const updated = await apiFetch(`/replay/jobs/${id}/cancel`, { method: 'POST' });
+      if (replayJob.value?.job_id === id && canCancelReplay.value) replayJob.value = updated;
     } catch (error) {
       if (!disposed) notify(error.message, 'error');
     }
