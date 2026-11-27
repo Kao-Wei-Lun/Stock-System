@@ -14,6 +14,10 @@ from security_sanitizer import redact_sensitive_text, secret_values_from_account
 from fubon_history_pool import StockCandleBudget, HISTORY_PROBE_PHASE
 from history_diagnostics import history_context, failure_details
 
+try:
+    from websocket import WebSocketConnectionClosedException
+except ImportError:  # The websocket transport is installed with the broker SDK.
+    WebSocketConnectionClosedException = ()
 
 log = logging.getLogger(__name__)
 
@@ -1493,7 +1497,12 @@ class FubonSDKManager:
             self._subscription_id_to_key.pop(channel_id, None)
         if not channel_id or not target or channel_id == key:
             return
-        self._call_ws_method(target, "unsubscribe", {"id": channel_id})
+        try:
+            self._call_ws_method(target, "unsubscribe", {"id": channel_id})
+        except WebSocketConnectionClosedException:
+            # The subscription belongs to the closed connection. Local state
+            # is already released; there is no remote subscription to cancel.
+            log.debug("Ignored unsubscribe on a closed %s websocket", market_type)
 
     def _update_subscription_state(self, message: dict) -> None:
         event = str(message.get("event") or "").strip().lower()

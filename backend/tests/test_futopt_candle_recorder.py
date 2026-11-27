@@ -138,6 +138,53 @@ async def test_futopt_candle_recorder_defers_active_state_until_subscriptions_ar
     ]
 
 
+@pytest.mark.anyio
+async def test_recorder_retries_start_and_cleanup_and_backfills_at_next_session(monkeypatch):
+    import futopt_history_service as service
+
+    class FlakyPool(FakeRealtimePool):
+        starts = 0
+        releases = 0
+
+        async def ensure_source_tickers(self, source, tickers):
+            self.starts += 1
+            if self.starts == 1:
+                raise TimeoutError("subscription confirmation expired")
+            return await super().ensure_source_tickers(source, tickers)
+
+        async def set_source_tickers(self, source, tickers, *, wait_for_assignments=True):
+            self.releases += 1
+            if self.releases == 1:
+                raise ConnectionError("connection closed during cleanup")
+            await super().set_source_tickers(source, tickers, wait_for_assignments=wait_for_assignments)
+
+    pool = FlakyPool()
+    recorder = FutoptCandleRecorder(provider=None, db=FakeDb(), realtime_pool=pool)
+    sessions = iter((True, True, False, True))
+    monkeypatch.setattr(service, "is_futopt_trading_time", lambda _: next(sessions))
+    reports = []
+
+    async def backfill(*, period):
+        reports.append(period)
+
+    monkeypatch.setattr(recorder, "backfill", backfill)
+    pauses = []
+
+    async def poll(delay):
+        assert delay >= 5
+        pauses.append((recorder.active, pool.handler is not None, recorder._consumer_task is not None))
+        if len(pauses) == 4:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(service.asyncio, "sleep", poll)
+    with pytest.raises(asyncio.CancelledError):
+        await recorder.run(app_tz=ZoneInfo("Asia/Taipei"))
+    assert pauses == [(False, False, False), (True, True, True), (False, False, False), (True, True, True)]
+    assert reports == [None, None]
+    assert pool.starts == 3 and pool.releases == 2
+    assert pool.handler is None and not recorder.active and recorder._consumer_task is None
+
+
 def test_futopt_trading_time_covers_day_and_night_sessions():
     tz = ZoneInfo("Asia/Taipei")
 

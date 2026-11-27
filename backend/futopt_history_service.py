@@ -499,7 +499,7 @@ class FutoptCandleRecorder:
                 return
 
             def _enqueue_latest() -> None:
-                if self._queue is None:
+                if self._handler is not _handler or self._queue is None:
                     return
                 if self._queue.full():
                     try:
@@ -516,31 +516,36 @@ class FutoptCandleRecorder:
                 return
 
         self._handler = _handler
-        self.realtime_pool.register_message_handler(_handler)
-        ensure_source = getattr(self.realtime_pool, "ensure_source_tickers", None)
-        if callable(ensure_source):
-            assignment_status = await ensure_source(self.source, self.symbols)
+        registered = False
+        try:
+            self.realtime_pool.register_message_handler(_handler)
+            registered = True
             self._source_registered = True
-            self._subscription_ready = bool(assignment_status.get("ready"))
-            if not self._subscription_ready:
-                missing = assignment_status.get("missing_tickers") or []
-                unhealthy = assignment_status.get("unhealthy_tickers") or []
-                self._subscription_error = (
-                    "futures realtime subscriptions are not ready "
-                    f"(missing={missing}, unhealthy={unhealthy})"
-                )
-                self.realtime_pool.unregister_message_handler(_handler)
+            ensure_source = getattr(self.realtime_pool, "ensure_source_tickers", None)
+            if callable(ensure_source):
+                assignment_status = await ensure_source(self.source, self.symbols)
+                self._subscription_ready = bool(assignment_status.get("ready"))
+                if not self._subscription_ready:
+                    missing = assignment_status.get("missing_tickers") or []
+                    unhealthy = assignment_status.get("unhealthy_tickers") or []
+                    self._subscription_error = (
+                        "futures realtime subscriptions are not ready "
+                        f"(missing={missing}, unhealthy={unhealthy})"
+                    )
+                    self.log.warning("Futopt candle recorder start deferred: %s", self._subscription_error)
+                    return False
+            else:
+                for symbol in self.symbols:
+                    self.realtime_pool.track_ticker(symbol, source=self.source)
+                self._subscription_ready = True
+            self._consumer_task = asyncio.create_task(self._consume(), name="futopt-candle-recorder:consumer")
+            self._active = True
+        finally:
+            if not self._active:
                 self._handler = None
                 self._queue = None
-                self.log.warning("Futopt candle recorder start deferred: %s", self._subscription_error)
-                return False
-        else:
-            for symbol in self.symbols:
-                self.realtime_pool.track_ticker(symbol, source=self.source)
-            self._source_registered = True
-            self._subscription_ready = True
-        self._consumer_task = asyncio.create_task(self._consume(), name="futopt-candle-recorder:consumer")
-        self._active = True
+                if registered:
+                    self.realtime_pool.unregister_message_handler(_handler)
         self._subscription_error = None
         self.log.info("Futopt candle recorder started for %s", ", ".join(self.symbols))
         return True
@@ -548,16 +553,29 @@ class FutoptCandleRecorder:
     async def stop_ws(self) -> None:
         if not self._active and self._handler is None and not self._source_registered:
             return
-        set_source = getattr(self.realtime_pool, "set_source_tickers", None)
-        if callable(set_source):
-            await set_source(self.source, [], wait_for_assignments=True)
-        else:
-            for symbol in self.symbols:
-                self.realtime_pool.untrack_ticker(symbol, source=self.source)
-        self._source_registered = False
         if self._handler is not None:
             self.realtime_pool.unregister_message_handler(self._handler)
             self._handler = None
+        self._active = False
+        self._subscription_ready = False
+        try:
+            if self._source_registered:
+                set_source = getattr(self.realtime_pool, "set_source_tickers", None)
+                if callable(set_source):
+                    await set_source(self.source, [], wait_for_assignments=True)
+                else:
+                    for symbol in self.symbols:
+                        self.realtime_pool.untrack_ticker(symbol, source=self.source)
+                self._source_registered = False
+            self._subscription_error = None
+        except Exception as exc:
+            self._subscription_error = f"futures realtime subscription cleanup failed ({type(exc).__name__})"
+            self.log.warning("%s", self._subscription_error)
+        finally:
+            await self._drain_ws_queue()
+        self.log.info("Futopt candle recorder stopped")
+
+    async def _drain_ws_queue(self) -> None:
         if self._queue is not None:
             try:
                 await asyncio.wait_for(self._queue.join(), timeout=self.shutdown_drain_seconds)
@@ -571,9 +589,6 @@ class FutoptCandleRecorder:
                 pass
             self._consumer_task = None
         self._queue = None
-        self._active = False
-        self._subscription_ready = False
-        self.log.info("Futopt candle recorder stopped")
 
     @property
     def subscription_ready(self) -> bool:
@@ -643,39 +658,42 @@ class FutoptCandleRecorder:
         poll_seconds: int = 30,
         backfill_interval_seconds: int = 300,
     ) -> None:
-        last_backfill_at = 0.0
+        last_backfill_at = None
         try:
             while True:
                 now = datetime.now(app_tz)
                 in_session = is_futopt_trading_time(now)
-                if in_session and not self.active:
-                    started = await self.start_ws()
-                    if time.monotonic() - last_backfill_at >= backfill_interval_seconds:
-                        await self.backfill(period=None)
-                        last_backfill_at = time.monotonic()
-                    if not started:
-                        await asyncio.sleep(max(5, poll_seconds))
-                        continue
-                elif not in_session and self.active:
-                    await self.stop_ws()
-
-                if in_session and self.active and not self.subscription_ready:
-                    ensure_source = getattr(self.realtime_pool, "ensure_source_tickers", None)
-                    if callable(ensure_source):
-                        status = await ensure_source(self.source, self.symbols)
-                        self._subscription_ready = bool(status.get("ready"))
-                        if not self._subscription_ready:
-                            self._subscription_error = (
+                try:
+                    if not in_session:
+                        await self.stop_ws()
+                    elif not self.active:
+                        await self.start_ws()
+                    elif not self.subscription_ready:
+                        ensure_source = getattr(self.realtime_pool, "ensure_source_tickers", None)
+                        if callable(ensure_source):
+                            status = await ensure_source(self.source, self.symbols)
+                            self._subscription_ready = bool(status.get("ready"))
+                            self._subscription_error = None if self._subscription_ready else (
                                 "futures realtime subscriptions became unavailable "
                                 f"(missing={status.get('missing_tickers') or []}, "
                                 f"unhealthy={status.get('unhealthy_tickers') or []})"
                             )
-                        else:
-                            self._subscription_error = None
+                    else:
+                        self._subscription_error = None
+                except Exception as exc:
+                    self._subscription_error = f"futures realtime subscription retry pending ({type(exc).__name__})"
+                    self.log.warning("%s", self._subscription_error)
 
-                if in_session and time.monotonic() - last_backfill_at >= backfill_interval_seconds:
-                    await self.backfill(period="1d")
+                if not in_session:
+                    last_backfill_at = None
+                elif last_backfill_at is None or time.monotonic() - last_backfill_at >= backfill_interval_seconds:
+                    period = None if last_backfill_at is None else "1d"
                     last_backfill_at = time.monotonic()
+                    try:
+                        await self.backfill(period=period)
+                    except Exception as exc:
+                        self._last_error = f"futures backfill retry pending ({type(exc).__name__})"
+                        self.log.warning("%s", self._last_error)
 
                 await asyncio.sleep(max(5, poll_seconds))
         finally:

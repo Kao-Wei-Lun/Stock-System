@@ -244,6 +244,24 @@ def test_unsubscribe_uses_resolved_channel_id():
     assert manager._ws_stock.calls == [("unsubscribe", {"id": "resolved-id"})]
 
 
+def test_unsubscribe_releases_local_subscription_when_socket_already_closed():
+    from websocket import WebSocketConnectionClosedException
+
+    class ClosedSocket:
+        def unsubscribe(self, _payload):
+            raise WebSocketConnectionClosedException("Connection is already closed.")
+
+    manager = FubonSDKManager()
+    key = manager._subscription_key("futopt", "TMFL6", "candles")
+    manager._ws_futopt = ClosedSocket()
+    manager._subscriptions[key] = "resolved-id"
+    manager._subscription_payloads[key] = {"channel": "candles", "symbol": "TMFL6"}
+    manager._subscription_id_to_key["resolved-id"] = key
+    manager.unsubscribe_futopt("TMFL6", "candles")
+    assert key not in manager._subscriptions and key not in manager._subscription_payloads
+    assert "resolved-id" not in manager._subscription_id_to_key
+
+
 def test_start_ws_stock_is_idempotent_for_already_started_socket():
     manager = FubonSDKManager()
     manager._ws_stock = FakeConnectWebSocket()
