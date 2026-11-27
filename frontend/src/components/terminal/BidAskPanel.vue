@@ -33,7 +33,7 @@
       </div>
     </div>
 
-    <div v-else class="book-empty">等待五檔資料</div>
+    <div v-else class="book-empty" role="status">目前未收到有效五檔報價</div>
   </aside>
 </template>
 
@@ -48,18 +48,22 @@ const props = defineProps({
 });
 
 function normalizeLevels(levels, fallbackPrice, fallbackSize) {
-  const source = Array.isArray(levels) ? levels.slice(0, 5) : [];
-  if (!source.length && (fallbackPrice != null || fallbackSize != null)) {
-    source.push({ price: fallbackPrice, size: fallbackSize });
-  }
-  const normalized = source.map((row) => ({
-    price: row?.price == null ? null : Number(row.price),
-    size: row?.size == null ? null : Number(row.size),
+  const normalized = (Array.isArray(levels) ? levels.slice(0, 5) : []).map((row) => ({
+    price: bookPrice(row?.price),
+    size: bookPrice(row?.price) === null ? null : row?.size,
   }));
+  if (!normalized.some(row => row.price !== null) && bookPrice(fallbackPrice) !== null) {
+    normalized[0] = { price: bookPrice(fallbackPrice), size: fallbackSize };
+  }
   while (normalized.length < 5) {
     normalized.push({ price: null, size: null });
   }
   return normalized;
+}
+
+function bookPrice(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : null;
 }
 
 const baseAskLevels = computed(() => normalizeLevels(props.quote?.asks, props.quote?.ask, props.quote?.ask_size));
@@ -87,22 +91,20 @@ function enrichRows(rows, prefix, reverse = false) {
 
 const askRows = computed(() => enrichRows(baseAskLevels.value, "A", true));
 const bidRows = computed(() => enrichRows(baseBidLevels.value, "B"));
-const hasBookData = computed(() => [...baseAskLevels.value, ...baseBidLevels.value].some((row) => row.price != null || row.size != null));
+const hasBookData = computed(() => [...baseAskLevels.value, ...baseBidLevels.value].some((row) => row.price !== null));
 const symbolLabel = computed(() => props.quote?.resolved_symbol || props.quote?.ticker || props.ticker || "-");
+const topBid = computed(() => baseBidLevels.value.find(row => row.price !== null)?.price ?? null);
+const topAsk = computed(() => baseAskLevels.value.find(row => row.price !== null)?.price ?? null);
 const midPriceLabel = computed(() => {
-  const bid = Number(props.quote?.bid);
-  const ask = Number(props.quote?.ask);
-  if (Number.isFinite(bid) && Number.isFinite(ask)) {
-    return fmtPrice((bid + ask) / 2);
+  if (topBid.value !== null && topAsk.value !== null) {
+    return fmtPrice((topBid.value + topAsk.value) / 2);
   }
   if (props.quote?.price != null) return fmtPrice(props.quote.price);
   return "-";
 });
 const spreadLabel = computed(() => {
-  const bid = Number(props.quote?.bid);
-  const ask = Number(props.quote?.ask);
-  if (Number.isFinite(bid) && Number.isFinite(ask)) {
-    return `價差 ${fmtPrice(Math.max(ask - bid, 0))}`;
+  if (topBid.value !== null && topAsk.value !== null) {
+    return `價差 ${fmtPrice(Math.max(topAsk.value - topBid.value, 0))}`;
   }
   return "價差 -";
 });

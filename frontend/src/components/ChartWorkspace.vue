@@ -90,6 +90,8 @@
       :y-scale-clipped="yScaleClipped"
       :price-scale-mode-label="priceScaleModeLabel"
       :quote-timestamp-label="quoteTimestampLabel"
+      :latest-candle-label="latestCandleLabel"
+      :view-behind-latest="viewBehindLatest"
       :quote-source-label="quoteSourceLabel"
       :quote-delay-label="quoteDelayLabel"
       :quote-freshness-label="quoteFreshnessLabel"
@@ -98,6 +100,7 @@
       :interaction-hint="interactionHint"
       :quote="quote"
       @reset-y-scale="resetYScale"
+      @jump-to-latest="jumpToLatest"
     />
 
     <ChartWorkspaceControls
@@ -574,11 +577,19 @@ const displayChange = computed(() => {
 });
 
 const quoteTimestampLabel = computed(() => {
-  if (!props.quote.quote_timestamp && !props.quote.synced_at) return "資料時間：—";
+  if (!props.quote.quote_timestamp && !props.quote.synced_at) return "報價資料時間：—";
   const value = props.quote.quote_timestamp || props.quote.synced_at;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return `資料時間：${value}`;
-  return `資料時間：${date.toLocaleString("zh-TW", { hour12: false })}`;
+  if (Number.isNaN(date.getTime())) return `報價資料時間：${value}`;
+  return `報價資料時間：${date.toLocaleString("zh-TW", { hour12: false })}`;
+});
+
+const latestCandleTime = computed(() => props.ohlcData.at(-1)?.date ?? null);
+const latestCandleLabel = computed(() => latestCandleTime.value ? `最新 K 棒：${latestCandleTime.value}` : "最新 K 棒：—");
+const viewBehindLatest = computed(() => {
+  const latest = Date.parse(latestCandleTime.value);
+  const visibleEnd = Date.parse(visibleData.value.at(-1)?.date);
+  return Number.isFinite(latest) && Number.isFinite(visibleEnd) && visibleEnd < latest;
 });
 
 const quoteSourceLabel = computed(() => `來源：${props.quote.source || "local_cache"}`);

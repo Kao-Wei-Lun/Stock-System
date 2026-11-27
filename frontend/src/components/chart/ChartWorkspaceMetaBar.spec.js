@@ -42,4 +42,14 @@ describe("ChartWorkspaceMetaBar", () => {
 
     expect(wrapper.get("button.y-scale-chip").attributes("disabled")).toBeDefined();
   });
+
+  it("reports the last loaded bar and offers a direct jump while reviewing older bars", async () => {
+    const wrapper = mount(ChartWorkspaceMetaBar, { props: props({
+      latestCandleLabel: "最新 K 棒：2026-11-26T16:28:00+08:00",
+      viewBehindLatest: true,
+    }) });
+    expect(wrapper.text()).toContain("最新 K 棒：2026-11-26T16:28:00+08:00");
+    await wrapper.findAll("button").find(button => button.text().includes("跳到最新")).trigger("click");
+    expect(wrapper.emitted("jump-to-latest")).toHaveLength(1);
+  });
 });

@@ -15,6 +15,10 @@
       {{ yScaleClipped ? `⚠ 資料超出範圍 · ${yScaleLabel}` : yScaleLabel }}
     </button>
     <div class="meta-chip">{{ priceScaleModeLabel }}</div>
+    <div v-if="latestCandleLabel" class="meta-chip">{{ latestCandleLabel }}</div>
+    <button v-if="viewBehindLatest" class="meta-chip y-scale-chip warn interactive" type="button" @click="$emit('jump-to-latest')">
+      正在查看歷史區間 · 跳到最新 K 棒
+    </button>
     <div class="meta-chip">{{ quoteTimestampLabel }}</div>
     <div class="meta-chip">{{ quoteSourceLabel }}</div>
     <div class="meta-chip" :class="{ up: !quote.is_delayed, dn: quote.is_delayed }">{{ quoteDelayLabel }}</div>
@@ -40,6 +44,8 @@ defineProps({
   yScaleClipped: { type: Boolean, default: false },
   priceScaleModeLabel: { type: String, required: true },
   quoteTimestampLabel: { type: String, required: true },
+  latestCandleLabel: { type: String, default: "" },
+  viewBehindLatest: { type: Boolean, default: false },
   quoteSourceLabel: { type: String, required: true },
   quoteDelayLabel: { type: String, required: true },
   quoteFreshnessLabel: { type: String, required: true },
@@ -49,7 +55,7 @@ defineProps({
   quote: { type: Object, required: true },
 });
 
-defineEmits(["reset-y-scale"]);
+defineEmits(["reset-y-scale", "jump-to-latest"]);
 </script>
 
 <style scoped>
