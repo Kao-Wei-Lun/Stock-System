@@ -145,6 +145,19 @@ class ResumeVerified(BaseModel):
     limit:int=Field(default=20,ge=1,le=20)
 
 
+class ReconcileRepair(BaseModel):
+    repair_date:date
+    identity:str=Field(pattern=r'^[a-f0-9]{64}$')
+
+
+@router.post('/reconcile-repair')
+async def reconcile_repair_job(payload:ReconcileRepair):
+    from stock_minute_repair import reconcile_repair
+    try:return await reconcile_repair(minute_ingestion,str(payload.repair_date),payload.identity)
+    except (ValueError,KeyError,TypeError,OSError) as exc:
+        raise HTTPException(409,getattr(exc,'reason_code','repair_evidence_invalid')) from exc
+
+
 @router.post('/resume-verified')
 async def resume_verified_jobs(payload:ResumeVerified):
     from stock_minute_repair import resume_verified

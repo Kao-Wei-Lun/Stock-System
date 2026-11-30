@@ -115,3 +115,36 @@ async def resume_verified(ingestion,day,*,dry_run=True,limit=20,now=None):
         result['evidence_ref']=str(path.relative_to(ingestion.folder))
         await asyncio.to_thread(save_json,path,result)
     return result
+
+
+async def reconcile_repair(ingestion, repair_day, identity, *, now=None):
+    """Reconcile an already published repair, without sending a provider request."""
+    now=now or datetime.now(TZ)
+    if not re.fullmatch(r'[a-f0-9]{64}',identity):
+        raise MinuteDataError('invalid_repair_identity')
+    repair_day=date.fromisoformat(repair_day).isoformat()
+    path=ingestion.folder/'minute_repairs'/repair_day/(identity+'.json')
+    if not path.is_file():
+        raise MinuteDataError('repair_evidence_missing')
+    audit=await asyncio.to_thread(lambda:json.loads(path.read_text(encoding='utf-8')))
+    ticker,day=audit['ticker'],audit['date']
+    validate(ticker,day,now)
+    if audit['state']!='completed' or digest([ticker,day,audit['at']])!=identity:
+        raise MinuteDataError('repair_evidence_invalid')
+    if ingestion.lock.locked():
+        raise MinuteDataError('collector_busy')
+    async with ingestion.lock:
+        evidence=await asyncio.to_thread(cached,ingestion,ticker,day,'1')
+        if (not evidence or digest(evidence[0])!=audit['payload_hash']
+                or digest(ingestion.contract_for(ticker))!=audit['contract_hash']):
+            raise MinuteDataError('repair_evidence_invalid')
+        current=await quality(ingestion,ticker,day,now)
+        completed=current['status'] in ('complete','not_applicable')
+        if not completed and not current['counts'].get('valid_bar'):
+            raise MinuteDataError('repair_evidence_not_published')
+        result={'state':'succeeded' if completed else 'partial',
+                'reason_code':current['status'] if completed else 'source_unchanged_unresolved',
+                'quality':current['status'],'counts':current['counts'],'requests':0,
+                'repair_evidence_ref':str(path.relative_to(ingestion.folder))}
+        changed=await ingestion.db.reconcile_repaired_minute_job(ticker,day,result,now.isoformat())
+        return {'ticker':ticker,'date':day,'jobs_changed':changed,**result}

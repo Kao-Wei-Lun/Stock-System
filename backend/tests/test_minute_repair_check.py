@@ -7,6 +7,7 @@ from stock_minute_repair import repair
 from stock_minute_source_cache import fetch
 from stock_minute_dataset import observations,select_observations
 from test_minute_evidence import CONTRACT
+from pathlib import Path
 
 
 def fixture(tmp_path):
@@ -48,6 +49,20 @@ async def test_conflicting_source_is_quarantined_not_overwritten(tmp_path):
     result=await repair(s,'2330.TW','2026-10-29',dry_run=False)
     assert result['counts']['conflict']==1 and stored[0]['volume']==1
     assert result['after']['counts']['conflict']==1
+
+
+@pytest.mark.anyio
+async def test_reconcile_sparse_archived_repair_does_not_refetch_or_mark_complete(tmp_path):
+    from stock_minute_repair import reconcile_repair
+
+    s,_,_=fixture(tmp_path)
+    s.db.reconcile_repaired_minute_job=AsyncMock(return_value=1)
+    repair_result=await repair(s,'2330.TW','2026-10-29',dry_run=False)
+    receipt=Path(repair_result['evidence_ref'])
+    status=await reconcile_repair(s,receipt.parent.name,receipt.stem)
+    assert status['state']=='partial' and status['counts']=={'valid_bar':2,'missing':263}
+    assert status['jobs_changed']==1 and status['requests']==0
+    s.provider.fetch_stock_historical_candles.assert_awaited_once()
 
 
 @pytest.mark.anyio

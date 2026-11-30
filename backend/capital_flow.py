@@ -135,6 +135,7 @@ def sector_summary(items, previous=()):
 class CapitalFlowService:
     def __init__(self, folder):
         self.folder=Path(folder);self.latest={};self._frames={};self._day=None;self._tracked=None
+        self._raw_frames={}
         from flow_baseline import SourceTimeBaselines
         self._baseline_service = SourceTimeBaselines(self.folder)
 
@@ -172,14 +173,23 @@ class CapitalFlowService:
         now=instant(now);day=str(now.date())
         captured=captured if captured is not None else self.capture(snapshots,now,universe)
         errors=captured['errors']
-        if self._day!=day:self._frames={};self._day=day;self._tracked=None
+        if self._day!=day:self._frames={};self._raw_frames.clear();self._day=day;self._tracked=None
         # Reload persisted raw observations: analysis may skip a queued revision,
         # but source captures between analysed revisions must remain in the chain.
         folder=self.folder/'flow_snapshots'/day
         for market in captured['frames']:
             paths=[p for p in archive_files(folder,market+'_*.json')
                    if p.stem.split('_')[-1]<=now.strftime('%H%M%S')][-36:]
-            history=[archive_read(p) for p in paths]
+            previous=self._raw_frames.get(market,{})
+            current={}
+            for path in paths:
+                stat=archive_stat(path)
+                key=(path,stat.st_mtime_ns,stat.st_size,stat.st_ino)
+                # Archives are immutable once published. Keep only the exact
+                # working window and reload any separately published revision.
+                current[key]=previous[key] if key in previous else archive_read(path)
+            self._raw_frames[market]=current
+            history=current.values()
             self._frames[market]=[f for f in history if instant(f['event_time'])<=now and instant(f['available_at'])<=now]
         windows={}
         healthy={m:f for m,f in self._frames.items() if f and 0<=(now-instant(f[-1]['event_time'])).total_seconds()<=180 and m not in errors}

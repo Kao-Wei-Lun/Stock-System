@@ -215,3 +215,27 @@ class StockMinutesMixin:
             # Attempts remain cumulative; retries cannot reset the daily budget.
             await self._execute("UPDATE minute_ingestion_jobs SET state='queued',next_retry_at=NULL,updated_at=%s,payload_json=%s WHERE job_key=%s",(sqltime(now),encoded(value),key))
             return True
+
+    async def reconcile_repaired_minute_job(self, ticker, day, result, now):
+        """Close an old held job using an already published local assessment."""
+        async with self.transaction():
+            stamp = sqltime(now)
+            rows = await self._fetchall("""SELECT * FROM minute_ingestion_jobs
+                WHERE ticker=%s AND state='blocked' AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.date'))=%s
+                  AND (lease_owner IS NULL OR lease_expires_at < %s)
+                FOR UPDATE""", (ticker,day,stamp))
+            changed = 0
+            for row in rows:
+                value = unpack(row)
+                previous = value.get('last_result')
+                reason = (previous or {}).get('reason_code')
+                if reason not in (None,'request_lifecycle_unknown','source_response_unpublished'):
+                    continue
+                value.setdefault('reconciliation_log',[]).append({'at':now,'prior_result':previous,
+                    'repair_evidence_ref':result['repair_evidence_ref']})
+                value['last_result'] = result
+                await self._execute("""UPDATE minute_ingestion_jobs SET state=%s,payload_json=%s,
+                    next_retry_at=NULL,lease_expires_at=NULL,lease_owner=NULL,updated_at=%s WHERE job_key=%s""",
+                    (result['state'],encoded(value),stamp,row['job_key']))
+                changed += 1
+            return changed
