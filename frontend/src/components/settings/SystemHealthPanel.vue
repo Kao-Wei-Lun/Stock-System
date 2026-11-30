@@ -10,10 +10,12 @@
         </div>
         <p>集中檢查資料庫、備份、排程、即時連線、觀察池行情與期貨 1 分 K 持久化狀態。</p>
       </div>
-      <button type="button" :disabled="loading" data-testid="refresh-health" @click="loadSnapshot">
-        {{ loading ? "檢查中" : "重新檢查" }}
+      <button type="button" :disabled="loading || operationsLoading" data-testid="refresh-health" @click="loadSnapshot">
+        {{ loading || operationsLoading ? "檢查中" : "重新檢查" }}
       </button>
     </div>
+
+    <OperationalIncidentsPanel :operations="operations" :loading="operationsLoading" :unavailable="operationsUnavailable" />
 
     <div v-if="error" class="health-message error" role="alert">{{ error }}</div>
     <div v-if="loading && !snapshot" class="health-empty">正在讀取系統狀態</div>
@@ -149,12 +151,16 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { dashboardApi } from "../../api/dashboardApi";
-import { getOperationalMetricsHistory } from "../../api/operationalMetricsApi";
+import { getOperationalMetricsHistory, getOperationalStatus } from "../../api/operationalMetricsApi";
 import { createVisibilityPoller } from "../../utils/visibilityPoller";
+import OperationalIncidentsPanel from "./OperationalIncidentsPanel.vue";
 
 const snapshot = ref(null);
 const history = ref(null);
+const operations = ref(null);
 const loading = ref(false);
+const operationsLoading = ref(false);
+const operationsUnavailable = ref(false);
 const error = ref("");
 const historyError = ref("");
 
@@ -372,10 +378,12 @@ function sparklinePoints(values) {
 }
 
 async function loadSnapshot() {
-  if (loading.value) return;
+  if (loading.value || operationsLoading.value) return;
   loading.value = true;
   error.value = "";
   historyError.value = "";
+  // Monitoring remains visible during slow or failed data-quality checks.
+  const operationalStatus = loadOperations();
   try {
     const [snapshotResult, historyResult] = await Promise.allSettled([
       dashboardApi.getSystemDataQuality(),
@@ -393,6 +401,19 @@ async function loadSnapshot() {
     }
   } finally {
     loading.value = false;
+  }
+  await operationalStatus;
+}
+
+async function loadOperations() {
+  operationsLoading.value = true;
+  try {
+    operations.value = await getOperationalStatus();
+    operationsUnavailable.value = false;
+  } catch {
+    operationsUnavailable.value = true;
+  } finally {
+    operationsLoading.value = false;
   }
 }
 

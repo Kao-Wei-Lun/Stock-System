@@ -1,8 +1,8 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dashboardApi } from "../../api/dashboardApi";
-import { getOperationalMetricsHistory } from "../../api/operationalMetricsApi";
+import { getOperationalMetricsHistory, getOperationalStatus } from "../../api/operationalMetricsApi";
 import SystemHealthPanel from "./SystemHealthPanel.vue";
 
 vi.mock("../../api/dashboardApi", () => ({
@@ -12,6 +12,7 @@ vi.mock("../../api/dashboardApi", () => ({
 }));
 vi.mock("../../api/operationalMetricsApi", () => ({
   getOperationalMetricsHistory: vi.fn(),
+  getOperationalStatus: vi.fn(),
 }));
 
 function snapshot() {
@@ -46,6 +47,10 @@ function snapshot() {
 }
 
 describe("SystemHealthPanel", () => {
+  beforeEach(() => {
+    getOperationalStatus.mockResolvedValue({});
+  });
+
   it('shows archive limits, independent telemetry and actionable capacity failure', async () => {
     const data = snapshot();
     data.components.flow_storage = { status: 'error', label: '封存需處理', reason: 'archive_budget_reached',
@@ -153,6 +158,75 @@ describe("SystemHealthPanel", () => {
     expect(wrapper.text()).toContain("MySQL 可用");
     expect(wrapper.get('[data-testid="history-error"]').text()).toBe("趨勢暫時不可用");
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("shows automatic and manual handling, watchdog times and recovered incidents", async () => {
+    dashboardApi.getSystemDataQuality.mockResolvedValue(snapshot());
+    getOperationalMetricsHistory.mockResolvedValue({ points: [] });
+    getOperationalStatus.mockResolvedValue({
+      watchdog: { status: "recovering", checked_at: "2026-11-30T08:05:00Z", last_detected_at: "2026-11-30T08:04:00Z",
+        last_recovered_at: "2026-11-30T04:36:00Z", message: "等待監管程序確認服務" },
+      incidents: { status: "monitoring", checked_at: "2026-11-30T08:03:00Z", active: [
+        { id: "scheduler", action: "automatic", title: "行情排程中斷", message: "連續失敗 3 次", action_detail: "等待既有排程重試",
+          first_seen_at: "2026-11-30T08:00:00Z", last_seen_at: "2026-11-30T08:02:00Z" },
+        { id: "storage", action: "manual", title: "封存容量不足", action_detail: "請檢查磁碟剩餘空間", level: "error" },
+      ], recent: [{ id: "fubon", title: "行情連線異常", recovered_at: "2026-11-30T04:36:00Z" }] },
+    });
+
+    const wrapper = mount(SystemHealthPanel);
+    await flushPromises();
+    const panel = wrapper.get('[aria-label="故障偵測與復原"]');
+    expect(panel.text()).toContain("2 件待處理");
+    expect(panel.text()).toContain("自動復原中");
+    expect(panel.text()).toContain("16:04:00");
+    expect(panel.text()).toContain("12:36:00");
+    const [automatic, manual] = panel.get('[aria-label="待處理事件"]').findAll("li");
+    expect(automatic.text()).toContain("自動處理");
+    expect(automatic.text()).toContain("等待既有排程重試");
+    expect(manual.text()).toContain("需人工處理");
+    expect(manual.text()).toContain("請檢查磁碟剩餘空間");
+    expect(panel.get("details").text()).toContain("已恢復");
+    wrapper.unmount();
+  });
+
+  it("shows recent incidents while data-quality checks are still pending and labels cached results on failure", async () => {
+    let resolveDataQuality;
+    const pending = new Promise(resolve => { resolveDataQuality = resolve; });
+    dashboardApi.getSystemDataQuality.mockReturnValueOnce(pending).mockResolvedValueOnce(snapshot());
+    getOperationalMetricsHistory.mockResolvedValue({ points: [] });
+    getOperationalStatus.mockResolvedValueOnce({
+      incidents: { status: "monitoring", checked_at: "2026-11-30T08:03:00Z", active: [], recent: [] },
+      watchdog: { status: "healthy" },
+    }).mockRejectedValueOnce(new Error("暫時無法連線"));
+
+    const wrapper = mount(SystemHealthPanel);
+    await flushPromises();
+    const panel = wrapper.get('[aria-label="故障偵測與復原"]');
+    expect(panel.text()).toContain("無未結案事件");
+    expect(wrapper.text()).toContain("正在讀取系統狀態");
+    resolveDataQuality(snapshot());
+    await flushPromises();
+    await wrapper.get('[data-testid="refresh-health"]').trigger("click");
+    await flushPromises();
+    expect(panel.text()).toContain("以下為上次結果");
+    expect(panel.text()).not.toContain("無未結案事件");
+    expect(panel.text()).toContain("監管正常");
+    expect(wrapper.text()).toContain("MySQL 可用");
+    wrapper.unmount();
+  });
+
+  it("does not claim all is well before either monitoring source has evidence", async () => {
+    dashboardApi.getSystemDataQuality.mockResolvedValue(snapshot());
+    getOperationalMetricsHistory.mockResolvedValue({ points: [] });
+    getOperationalStatus.mockResolvedValue({ incidents: { status: "waiting", active: [], recent: [] }, watchdog: { status: "unavailable" } });
+
+    const wrapper = mount(SystemHealthPanel);
+    await flushPromises();
+    const panel = wrapper.get('[aria-label="故障偵測與復原"]');
+    expect(panel.text()).toContain("狀態無法確認");
+    expect(panel.text()).toContain("尚無檢查紀錄");
+    expect(panel.text()).not.toContain("無未結案事件");
     wrapper.unmount();
   });
 });

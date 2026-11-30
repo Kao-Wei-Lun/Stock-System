@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getOperationalMetricsHistory } from "./operationalMetricsApi";
+import { getOperationalMetricsHistory, getOperationalStatus } from "./operationalMetricsApi";
 
 function jsonResponse(payload, status = 200) {
   return {
@@ -33,5 +33,14 @@ describe("operationalMetricsApi", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ detail: "暫時無法讀取" }, 503)));
 
     await expect(getOperationalMetricsHistory()).rejects.toThrow("暫時無法讀取");
+  });
+
+  it("reads incident and watchdog status through the existing operations endpoint", async () => {
+    const state = { incidents: { active: [] }, watchdog: { status: "recovering" } };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(state));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await getOperationalStatus()).toEqual(state);
+    expect(fetchMock).toHaveBeenCalledWith("/api/system/operations", {});
   });
 });

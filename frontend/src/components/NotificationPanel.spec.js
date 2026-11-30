@@ -1,5 +1,6 @@
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createMemoryHistory, createRouter } from "vue-router";
 
 import NotificationPanel from "./NotificationPanel.vue";
 import { NOTIFICATION_LAYOUT_STORAGE_KEY } from "../utils/floatingPanelLayout";
@@ -187,6 +188,31 @@ describe("NotificationPanel", () => {
     await wrapper.findAll(".notif-action-btn").find((node) => node.text() === "開啟宏觀").trigger("click");
 
     expect(wrapper.emitted("open-workspace")[0]).toEqual(["macro"]);
+  });
+
+  it("opens operational incident records on the system tab and preserves the current ticker", async () => {
+    const stub = { template: "<div />" };
+    const router = createRouter({ history: createMemoryHistory("/app/"), routes: [
+      { path: "/overview/:ticker?", name: "overview", component: stub },
+      { path: "/settings/:ticker?", name: "settings", component: stub },
+    ] });
+    await router.push("/overview/2330.TW");
+    const wrapper = mount(NotificationPanel, {
+      global: { plugins: [router] },
+      props: { notifications: [
+        { id: "incident", category: "system", persisted: true, title: "封存異常", relatedEntityType: "operational_incident" },
+        { id: "other", category: "system", persisted: true, title: "系統就緒" },
+      ] },
+    });
+    await openPanel(wrapper);
+    const link = wrapper.get("a.notif-action-btn");
+    expect(wrapper.findAll("a.notif-action-btn")).toHaveLength(1);
+    expect(link.attributes("href")).toBe("/app/settings/2330.TW?tab=system");
+    await link.trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.query.tab).toBe("system");
+    expect(wrapper.find('[data-testid="notif-center-panel"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("shows notification context tags for persisted alert cards", async () => {

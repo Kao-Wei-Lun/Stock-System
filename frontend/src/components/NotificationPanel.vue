@@ -230,6 +230,14 @@
               >
                 開啟宏觀
               </button>
+              <RouterLink
+                v-if="item.relatedEntityType === 'operational_incident'"
+                class="notif-action-btn"
+                :to="{ name: 'settings', params: { ticker: $route.params.ticker }, query: { tab: 'system' } }"
+                @click="collapsePanel"
+              >
+                查看故障紀錄
+              </RouterLink>
               <button
                 v-if="item.persisted"
                 class="notif-action-btn"
@@ -261,6 +269,7 @@ import {
   onMounted,
   ref,
 } from "vue";
+import { RouterLink } from "vue-router";
 
 import {
   DEFAULT_NOTIFICATION_LAYOUT,
@@ -1087,6 +1096,7 @@ onBeforeUnmount(() => {
   padding: 7px 9px;
   border-radius: 9px;
   font-size: 10px;
+  text-decoration: none;
 }
 
 .notif-action-btn.danger {

@@ -29,6 +29,7 @@
       <section v-else-if="activeTab === 'notifications'" class="settings-placeholder">
         <h2>通知設定</h2>
         <p>通知通道會沿用目前的 Telegram 與 Discord 環境設定。</p>
+        <p>系統故障與復原提醒可在本地通知中心查看。</p>
       </section>
 
       <SystemHealthPanel v-else />
@@ -37,18 +38,24 @@
 </template>
 
 <script setup>
-import { nextTick, ref } from "vue";
+import { nextTick, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 
 import FubonAccountsPanel from "./FubonAccountsPanel.vue";
 import SystemHealthPanel from "./SystemHealthPanel.vue";
 
 const activeTab = ref("fubon");
+const route = useRoute();
 
 const tabs = [
   { key: "fubon", label: "富邦 API" },
   { key: "notifications", label: "通知" },
   { key: "system", label: "系統" },
 ];
+
+watch(() => route?.query?.tab, (tab) => {
+  activeTab.value = tabs.some(item => item.key === tab) ? tab : "fubon";
+}, { immediate: true });
 
 function moveTabFocus(event) {
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
