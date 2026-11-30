@@ -1,9 +1,10 @@
 """Date-aware security eligibility. Unknown evidence never removes a denominator."""
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
-KINDS = {'listed', 'listed_observed', 'delisted', 'suspended'}
+KINDS = {'listed', 'listed_observed', 'delisted', 'suspended', 'emerging_traded'}
 LABELS = {'not_yet_listed': '尚未掛牌', 'delisted': '已終止上市櫃',
-          'suspended': '全日停止／暫停交易', 'no_trade': '收盤核實無成交', 'market_alias': '已轉市場／舊市場代碼'}
+          'suspended': '全日停止／暫停交易', 'no_trade': '收盤核實無成交', 'market_alias': '已轉市場／舊市場代碼',
+          'prelisting_emerging_trade': '上櫃前的興櫃成交'}
 
 
 def as_datetime(value):
@@ -20,6 +21,8 @@ def classify_exclusions(tickers, events, target_date, valid_tickers=()):
     """
     day = date.fromisoformat(target_date)
     opening, closing = datetime.combine(day, time(9)), datetime.combine(day, time(13, 30))
+    day_start = datetime.combine(day, time())
+    next_day_start = day_start + timedelta(days=1)
     grouped = {}
     for event in events:
         if event.get('kind') in KINDS and event.get('verified'):
@@ -39,7 +42,7 @@ def classify_exclusions(tickers, events, target_date, valid_tickers=()):
         if listed and listed[0][0] > opening:
             chosen = dict(listed[0][1], reason='not_yet_listed')
         for e in sorted(rows, key=lambda e: as_datetime(e['effective_from'])):
-            if e['kind'] in {'listed', 'listed_observed'}:
+            if e['kind'] in {'listed', 'listed_observed', 'emerging_traded'}:
                 continue
             start = as_datetime(e['effective_from'])
             end = as_datetime(e['effective_to']) if e.get('effective_to') else None
@@ -59,13 +62,24 @@ def classify_exclusions(tickers, events, target_date, valid_tickers=()):
             # is outside this market's cohort. Provider bars under a wrong suffix
             # remain stored for audit, but cannot count as a second security.
             chosen = dict(max(other_listings,key=lambda e:as_datetime(e['effective_from'])),reason='market_alias')
+        if (chosen and chosen['reason'] == 'not_yet_listed'
+                and chosen.get('source') == 'tpex_listed' and ticker.endswith('.TWO') and not observed):
+            # The broker can return emerging-market history under a code now
+            # listed on TPEx. Accept only an official, date-bounded reconciliation.
+            for event in rows:
+                if (event['kind'] == 'emerging_traded' and event.get('source') == 'tpex_emerging_daily'
+                        and event.get('source_url') and event.get('event_key') and event.get('effective_to')
+                        and as_datetime(event['effective_from']) == day_start
+                        and as_datetime(event['effective_to']) == next_day_start):
+                    chosen = dict(event, reason='prelisting_emerging_trade')
+                    break
         if chosen:
             detail = {'ticker': ticker, 'reason': chosen['reason'], 'label': LABELS[chosen['reason']],
                       'effective_from': str(chosen['effective_from']),
                       'effective_to': str(chosen.get('effective_to') or ''),
                       'source': chosen.get('source'), 'source_url': chosen.get('source_url'),
                       'event_key': chosen.get('event_key')}
-            if ticker in valid and chosen['reason'] != 'market_alias':
+            if ticker in valid and chosen['reason'] not in ('market_alias', 'prelisting_emerging_trade'):
                 conflicts.append(detail)
             else:
                 excluded[ticker] = detail

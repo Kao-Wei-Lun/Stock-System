@@ -82,3 +82,19 @@ async def test_positive_membership_observation_resolves_old_issuer_delisting_onl
     assert not day['status_conflicts'] and not day['exclusions']
     before = await Reused().get_tw_analysis_kline_coverage(target_date='2026-10-14')
     assert before['status_conflicts'][0]['ticker'] == '1001.TW'
+
+
+def test_confirmed_emerging_trade_is_excluded_only_on_its_observed_day():
+    from trading_status import classify_exclusions
+
+    ticker = '7869.TWO'
+    listing = {'ticker': ticker, 'kind': 'listed', 'effective_from': '2026-11-26',
+               'source': 'tpex_listed', 'verified': True}
+    emerging = {'ticker': ticker, 'kind': 'emerging_traded', 'effective_from': '2026-11-25',
+                'effective_to': '2026-11-26', 'source': 'tpex_emerging_daily', 'verified': True,
+                'source_url': 'https://www.tpex.org.tw/www/zh-tw/emerging/historical', 'event_key': 'evidence'}
+    excluded, conflicts = classify_exclusions([ticker], [listing, emerging], '2026-11-25', [ticker])
+    assert not conflicts and excluded[ticker]['reason'] == 'prelisting_emerging_trade'
+    excluded, conflicts = classify_exclusions([ticker], [listing, emerging], '2026-11-24', [ticker])
+    assert not excluded and conflicts[0]['reason'] == 'not_yet_listed'
+    assert classify_exclusions([ticker], [listing, emerging], '2026-11-26', [ticker]) == ({}, [])
