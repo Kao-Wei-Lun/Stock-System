@@ -40,8 +40,17 @@ class StockMinutesMixin:
                 await self._execute('INSERT INTO minute_dispatch_budget VALUES (%s,0,%s) ON DUPLICATE KEY UPDATE reserved_requests=reserved_requests',(day,sqltime(now)))
                 budget=await self._fetchone('SELECT reserved_requests FROM minute_dispatch_budget WHERE trade_date=%s FOR UPDATE',(day,))
                 allow_history=budget['reserved_requests']<300
-            # Unknown abandoned work is blocked, never reclaimed on elapsed time alone.
-            await self._execute("UPDATE minute_ingestion_jobs SET state='blocked' WHERE state='running' AND lease_expires_at<%s",(sqltime(now),))
+            # A lease expiring does not prove the historical request stopped.
+            # Preserve ownership so a late completion can still publish its result.
+            await self._execute("""UPDATE minute_ingestion_jobs
+                SET payload_json=JSON_SET(payload_json,'$.last_result',
+                        JSON_OBJECT('state','blocked','reason_code','request_lifecycle_unknown','detail','lease_expired')),
+                    state=CASE WHEN state='cancel_requested' THEN 'cancelled' ELSE 'blocked' END,
+                    updated_at=%s
+                WHERE lease_expires_at<%s
+                  AND (state IN ('running','cancel_requested')
+                       OR (state='blocked' AND lease_owner IS NOT NULL
+                           AND JSON_EXTRACT(payload_json,'$.last_result') IS NULL))""",(sqltime(now),sqltime(now)))
             job=await self._fetchone('''SELECT * FROM minute_ingestion_jobs
                 WHERE state IN ('queued','retry_wait') AND (next_retry_at IS NULL OR next_retry_at<=%s)
                 AND priority<=%s ORDER BY priority,created_at,job_key LIMIT 1 FOR UPDATE SKIP LOCKED''',
@@ -67,7 +76,7 @@ class StockMinutesMixin:
             if not row or row['lease_owner']!=owner:return False
             value=unpack(row);value['last_result']=result
             log=value.setdefault('attempt_log',[]);log.append({'at':now,'state':result['state'],'reason_code':result.get('reason_code')})
-            state='cancelled' if row['state']=='cancel_requested' else result['state']
+            state='cancelled' if row['state'] in ('cancel_requested','cancelled') else result['state']
             await self._execute('''UPDATE minute_ingestion_jobs SET state=%s,payload_json=%s,next_retry_at=%s,
                 updated_at=%s,lease_owner=NULL,lease_expires_at=NULL WHERE job_key=%s''',
                 (state,encoded(value),sqltime(result['next_retry_at']) if result.get('next_retry_at') else None,sqltime(now),key))
@@ -89,7 +98,7 @@ class StockMinutesMixin:
 
     async def cancel_minute_job(self, key):
         return await self._execute('''UPDATE minute_ingestion_jobs
-            SET state=CASE WHEN state='running' THEN 'cancel_requested' ELSE 'cancelled' END
+            SET state=CASE WHEN lease_owner IS NOT NULL THEN 'cancel_requested' ELSE 'cancelled' END
             WHERE job_key=%s AND state IN ('queued','retry_wait','partial','running','blocked')''',(key,))
 
     async def save_minute_observations(self, rows):
@@ -200,7 +209,7 @@ class StockMinutesMixin:
         async with self.transaction():
             row=await self._fetchone('SELECT * FROM minute_ingestion_jobs WHERE job_key=%s FOR UPDATE',(key,))
             if not row:raise ValueError('job_not_found')
-            value=unpack(row);reason=value.get('last_result',{}).get('reason_code')
+            value=unpack(row);reason=(value.get('last_result') or {}).get('reason_code')
             if row['lease_owner'] or row['state'] not in ('blocked','partial','cancelled') or reason in ('request_lifecycle_unknown',):raise ValueError('request_ownership_unresolved')
             value.setdefault('resume_log',[]).append(now)
             # Attempts remain cumulative; retries cannot reset the daily budget.

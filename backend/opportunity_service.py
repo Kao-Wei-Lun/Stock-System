@@ -30,6 +30,7 @@ class OpportunityService:
         self._market_lock = asyncio.Lock()
         self._health = {}
         self._eligibility_cache = None
+        self._market_roster_cache = None
         self.capital_flow = capital_flow
         self.flow_stream = None
         self.stock_plans = None
@@ -207,8 +208,19 @@ class OpportunityService:
                 receipts[market] = (now or datetime.now(TZ)).isoformat()
         results, errors = [None, None, None], []
         if self.snapshot_provider is not None:
+            async def read_universe():
+                day = requested_at.date()
+                cached = self._market_roster_cache
+                if self.pipeline_mode and now is None and cached and cached[0] == day and monotonic() - cached[1] < 300:
+                    return cached[2]
+                rows = await asyncio.wait_for(
+                    self.db.list_tw_equity_universe(active_only=True, include_etf=True, markets=['TSE', 'OTC']), 8)
+                if self.pipeline_mode and now is None and rows:
+                    self._market_roster_cache = (day, monotonic(), rows)
+                return rows
+
             results = await asyncio.gather(
-                asyncio.wait_for(self.db.list_tw_equity_universe(active_only=True, include_etf=True, markets=['TSE', 'OTC']), 8),
+                read_universe(),
                 *(fetch_market(market) for market in ('TSE', 'OTC')),
                 return_exceptions=True,
             )
@@ -223,11 +235,12 @@ class OpportunityService:
         if self.pipeline_mode and results[0] is not None:
             try:
                 cache=self._eligibility_cache
-                if not cache or cache[0]!=str(as_of.date()) or monotonic()-cache[1]>600:
+                roster = frozenset(r['ticker'] for r in results[0])
+                if not cache or cache[0]!=str(as_of.date()) or cache[3]!=roster or monotonic()-cache[1]>600:
                     from market_breadth import _quote_reason
                     valid={q['ticker'] for payload in results[1:] if isinstance(payload,dict) for q in payload.get('data',[]) if q.get('ticker') and not _quote_reason(q,as_of)}
                     eligibility=await asyncio.wait_for(self.db.get_tw_day_exclusions([r['ticker'] for r in results[0]],str(as_of.date()),valid),8)
-                    self._eligibility_cache=(str(as_of.date()),monotonic(),eligibility)
+                    self._eligibility_cache=(str(as_of.date()),monotonic(),eligibility,roster)
                 else: eligibility=cache[2]
                 excluded={r['ticker'] for r in eligibility.get('exclusions',[])}
                 results[0]=[r for r in results[0] if r['ticker'] not in excluded]

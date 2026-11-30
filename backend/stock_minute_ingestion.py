@@ -13,6 +13,7 @@ from stock_minute_history import minute_failure, MinuteDataError
 from stock_minute_coverage import VERSION as QUALITY_VERSION
 from tw_trading_calendar import calendar
 from archive_inventory import archive_files
+from opportunity_queue import save_json
 
 VERSION='stock-minute-ingestion-v1'
 SUPPORTED={'stock','etf','etn','fund','reit'}
@@ -193,11 +194,13 @@ class MinuteIngestion:
                     await asyncio.sleep(30)
                     await self.db.heartbeat_minute_job(job['job_key'],self.owner,datetime.now(TZ).isoformat())
             pulse=asyncio.create_task(heartbeat())
+            source_ref=None
+            archived=False
             try:
                 contract=self.contract_for(job['ticker'])
                 if job['date']>=str(now.date()) and now.time().replace(tzinfo=None)<time(16,35):raise MinuteDataError('source_not_final')
                 manifest=await self.db.get_minute_manifest('minute_universe_manifests',job['universe_id']) if job.get('universe_id') else None
-                received=[];source_hash=None;source_ref=None
+                received=[];source_hash=None
                 contract_ready = (contract.get('verified') and contract.get('evidence_ref')
                                   and contract.get('timestamp_label') in ('start', 'end')
                                   and contract.get('volume_unit') in ('shares', 'lots'))
@@ -212,26 +215,39 @@ class MinuteIngestion:
                     if not contract_ready:
                         raise MinuteDataError('source_contract_unverified')
                     if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
-                    payload=await self.provider.fetch_stock_historical_candles(job['ticker'].split('.')[0],
-                        from_date=job['date'],to_date=job['date'],timeframe='1',adjusted=False,sort='asc')
-                    received=observations(payload,job['ticker'],received_at=datetime.now(TZ).isoformat(),contract=contract)
-                    if any(r['bar_start'][:10]!=job['date'] for r in received):raise MinuteDataError('source_not_final')
                     from stock_minute_source_cache import check_payload
-                    check_payload(payload,job['ticker'],job['date'],'1')
-                    from opportunity_queue import save_json
+                    previous=job.get('last_result') or {}
+                    if previous.get('reason_code')=='source_response_unpublished':
+                        attempt=previous['source_attempt']
+                        source_ref=f"minute_ingestion_sources/{job['date']}/{job['job_key']}-{attempt}.json"
+                        record=await asyncio.to_thread(lambda: json.loads((self.folder/source_ref).read_text(encoding='utf-8')))
+                        payload=check_payload(record['payload'],job['ticker'],job['date'],'1')
+                        if record['payload_hash']!=digest(payload) or record.get('contract_hash')!=digest(contract):
+                            raise MinuteDataError('source_hash_mismatch')
+                        archived=True
+                    else:
+                        attempt=job['attempts']
+                        payload=await self.provider.fetch_stock_historical_candles(job['ticker'].split('.')[0],
+                            from_date=job['date'],to_date=job['date'],timeframe='1',adjusted=False,sort='asc')
+                        check_payload(payload,job['ticker'],job['date'],'1')
+                        source_ref=f"minute_ingestion_sources/{job['date']}/{job['job_key']}-{attempt}.json"
+                        record={'state':'received','ticker':job['ticker'],'date':job['date'],'timeframe':'1',
+                                'received_at':datetime.now(TZ).isoformat(),'payload':payload,'payload_hash':digest(payload),
+                                'contract_hash':digest(contract),'evidence_ref':source_ref}
+                    received=observations(payload,job['ticker'],received_at=record['received_at'],contract=contract)
+                    if any(r['bar_start'][:10]!=job['date'] for r in received):raise MinuteDataError('source_not_final')
                     source_hash=digest(payload['data'])
-                    source_ref=f"minute_ingestion_sources/{job['date']}/{job['job_key']}-{job['attempts']}.json"
-                    record={'state':'received','ticker':job['ticker'],'date':job['date'],'timeframe':'1',
-                            'received_at':datetime.now(TZ).isoformat(),'payload':payload,'payload_hash':digest(payload),'evidence_ref':source_ref}
-                    await asyncio.to_thread(save_json,self.folder/source_ref,record)
-                    await asyncio.to_thread(save_json,self.folder/'minute_source_requests'/(digest([job['ticker'],job['date'],'1'])+'.json'),record)
+                    if not archived:
+                        await asyncio.to_thread(save_json,self.folder/source_ref,record)
+                        archived=True
+                        await asyncio.to_thread(save_json,self.folder/'minute_source_requests'/(digest([job['ticker'],job['date'],'1'])+'.json'),record)
                     await self.db.save_minute_observations(received)
                     quality = await self._assess_job(job, manifest)
                 await self.db.save_minute_manifest('minute_quality_daily',quality,day=job['date'],ticker=job['ticker'],version=QUALITY_VERSION)
                 result={'state':'succeeded' if quality['status'] in ('complete','not_applicable') else 'partial','reason_code':quality['status'] if quality['status'] in ('complete','not_applicable') else 'pending_coverage_check','quality':quality['status'],'received':len(received)}
                 result.update(source_hash=source_hash,source_evidence_ref=source_ref,counts=quality['counts'],
                               reused_local_evidence=reused)
-                unchanged=bool(source_hash and source_hash==job.get('last_result',{}).get('source_hash'))
+                unchanged=bool(source_hash and source_hash==(job.get('last_result') or {}).get('source_hash'))
                 if result['state']=='partial' and unchanged:
                     # Repeating the same response cannot repair absent source bars.
                     # This stops downloads, NOT the unresolved quality assessment.
@@ -243,7 +259,12 @@ class MinuteIngestion:
                 raise
             except Exception as exc:
                 error=minute_failure(exc)
-                retry=error['reason_code'] in ('source_not_final','not_found_unknown','provider_timeout','connection_failed','rate_limited') and job['attempts']<=3
+                if archived and not isinstance(exc, MinuteDataError):
+                    # A durable response remains valid after a publication
+                    # failure. Retry the local copy, keeping its receipt time.
+                    error={'reason_code':'source_response_unpublished','source_attempt':attempt,
+                           'source_evidence_ref':source_ref,'publication_error':error['reason_code']}
+                retry=error['reason_code'] in ('source_not_final','not_found_unknown','provider_timeout','connection_failed','rate_limited','source_response_unpublished') and job['attempts']<=3
                 result={'state':'retry_wait' if retry else 'blocked',**error}
                 if retry:result['next_retry_at']=(datetime.now(TZ)+timedelta(minutes=(10,30,60)[job['attempts']-1])).isoformat()
             finally:

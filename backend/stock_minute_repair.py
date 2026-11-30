@@ -94,7 +94,7 @@ async def resume_verified(ingestion,day,*,dry_run=True,limit=20,now=None):
     for offset in range(0,5000,100):
         jobs=await ingestion.db.list_minute_jobs(state='blocked',day=day,limit=100,offset=offset)
         for job in jobs:
-            if job.get('last_result',{}).get('reason_code')!='source_contract_unverified':continue
+            if (job.get('last_result') or {}).get('reason_code')!='source_contract_unverified':continue
             c=ingestion.contract_for(job['ticker'])
             if c.get('verified') and c.get('evidence_ref') and c.get('timestamp_label') in ('start','end') and c.get('volume_unit') in ('lots','shares'):
                 candidates.append({'ticker':job['ticker'],'job_key':job['job_key'],'attempts':job['attempts']})

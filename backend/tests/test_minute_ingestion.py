@@ -92,6 +92,20 @@ async def test_sparse_success_is_retried_and_429_is_safe(tmp_path,monkeypatch):
     repeated=db.finish_minute_job.call_args.args[2]
     assert repeated['state']=='partial' and repeated['reason_code']=='source_unchanged_unresolved'
     assert repeated['counts']['missing']==264 and 'next_retry_at' not in repeated
+    # A stored provider response can be published on retry without spending
+    # another request or changing when the source was observed.
+    job.pop('last_result')
+    db.save_minute_observations.side_effect=OSError('disk unavailable')
+    await s.tick(Clock.now())
+    interrupted=db.finish_minute_job.call_args.args[2]
+    assert interrupted['state']=='retry_wait' and interrupted['reason_code']=='source_response_unpublished'
+    job.update(attempts=3,last_result=interrupted)
+    provider.fetch_stock_historical_candles.reset_mock()
+    db.save_minute_observations.side_effect=None
+    await s.tick(Clock.now())
+    provider.fetch_stock_historical_candles.assert_not_awaited()
+    assert db.finish_minute_job.call_args.args[2]['source_evidence_ref']==interrupted['source_evidence_ref']
+    job.update(last_result=repeated)
     from datetime import timedelta
     start = datetime(2026, 10, 20, 9, tzinfo=TZ)
     db.read_minute_observations.return_value = [
