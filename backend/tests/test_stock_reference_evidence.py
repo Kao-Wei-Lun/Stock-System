@@ -42,6 +42,36 @@ async def test_daily_reference_fetches_are_bounded_and_failure_is_not_no_actions
     assert 'private-text' not in (s.folder/'status.json').read_text()
 
 
+@pytest.mark.anyio
+async def test_raw_daily_prices_are_saved_separately_and_respect_cutoff_and_quota(tmp_path):
+    from datetime import date
+    from stock_plan_service import daily_plan_sessions, verified_price_basis
+    dates=daily_plan_sessions(date(2026,10,27))
+    rows=[dict(date=day,open=100,high=101,low=99,close=100,volume=1200) for day in dates]
+    activity={'inflight_requests':1}
+    budget=SimpleNamespace(factor=1,cooldown_seconds=0,activity=lambda:activity)
+    provider=SimpleNamespace(budget=budget,
+                             fetch_stock_historical_candles=AsyncMock(return_value={'symbol':'2330','market':'TSE','data':rows}))
+    s=StockReferenceEvidence(tmp_path,provider)
+    now=datetime(2026,10,27,17,tzinfo=TZ)
+    await s.collect_daily('2330.TW',dates,now)
+    provider.fetch_stock_historical_candles.assert_not_awaited()
+    activity.clear()
+    available_at=await s.collect_daily('2330.TW',dates,now)
+    await s.collect_daily('2330.TW',dates,now)
+    provider.fetch_stock_historical_candles.assert_awaited_once_with('2330',from_date=dates[0],to_date=dates[-1],
+                                                                    timeframe='D',adjusted=False,sort='asc')
+    assert not s.daily_rows('2330.TW',dates,'2026-10-27T13:00:00+08:00')
+    verified=s.daily_rows('2330.TW',dates,available_at)
+    assert len(verified)==23 and verified_price_basis(verified) and verified[0]['evidence_id']
+    assert not verified_price_basis([{**verified[0],'price_basis':'adjusted'}])
+
+    await s.collect_daily('2317.TW',dates,now)
+    assert s.daily_rows('2317.TW',dates,available_at)==[]
+    await s.collect_daily('2317.TW',dates,now)
+    assert provider.fetch_stock_historical_candles.await_count==2
+
+
 def test_standard_cost_is_dated_and_discloses_assumptions():
     from stock_research_runs import StockResearchService
     from stock_execution_research import checked_cost

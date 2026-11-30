@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime,timedelta
 import json
 from pathlib import Path
+import re
 from stock_bar_time import TZ
 from stock_minute_dataset import aware,digest
 from opportunity_queue import save_json
@@ -11,6 +12,66 @@ from opportunity_queue import save_json
 class StockReferenceEvidence:
     def __init__(self,folder,provider):
         self.folder=Path(folder)/'stock_reference';self.provider=provider;self.lock=asyncio.Lock();self.attempts={}
+        self.daily_lock=asyncio.Lock()
+
+    def _daily_path(self,ticker,dates):
+        if (not re.fullmatch(r'[0-9]{4}\.(TW|TWO)',ticker) or len(dates)!=23
+            or dates!=sorted(set(dates)) or not all(re.fullmatch(r'\d{4}-\d{2}-\d{2}',d) for d in dates)):
+            raise ValueError('invalid_daily_reference')
+        return self.folder/'daily_unadjusted'/dates[-1]/(ticker+'.json')
+
+    def daily_rows(self,ticker,dates,cutoff):
+        """Read a validated, separately stored, explicitly unadjusted series."""
+        path=self._daily_path(ticker,dates)
+        try:
+            record=json.loads(path.read_text(encoding='utf-8'))
+            signature=record.pop('evidence_id',None)
+            if (record.get('status')!='available' or record.get('ticker')!=ticker or signature!=digest(record)
+                or [r['date'] for r in record['rows']]!=dates or aware(record['available_at'])>aware(cutoff)):
+                return []
+            return [{**row,'available_at':record['available_at'],'evidence_id':signature} for row in record['rows']]
+        except (OSError,ValueError,KeyError,TypeError):
+            return []
+
+    async def collect_daily(self,ticker,dates,now):
+        """One bounded research request; chart and report prices stay untouched."""
+        from daily_data_quality import valid_daily_tickers
+        from fubon_data_fetcher import _rows_from_fubon_candles
+        from history_diagnostics import history_context
+        from stock_minute_history import minute_failure
+
+        path=self._daily_path(ticker,dates)
+        if path.exists() or self.daily_lock.locked():
+            return
+        async with self.daily_lock:
+            budget=getattr(self.provider,'budget',None)
+            if (not budget or budget.factor!=1 or budget.cooldown_seconds>0 or
+                any(budget.activity().get(key,0) for key in ('queued_requests','inflight_requests'))):
+                return
+            requested={'ticker':ticker,'status':'requested','requested_at':now.isoformat()}
+            await asyncio.to_thread(save_json,path,requested)
+            try:
+                symbol=ticker.split('.')[0]
+                market='OTC' if ticker.endswith('.TWO') else 'TSE'
+                with history_context(caller='stock_plan_daily_reference',timeout_seconds=12):
+                    payload=await asyncio.wait_for(self.provider.fetch_stock_historical_candles(
+                        symbol,from_date=dates[0],to_date=dates[-1],timeframe='D',adjusted=False,sort='asc',
+                    ),timeout=12)
+                if payload.get('symbol')!=symbol or payload.get('market') not in (None,market):
+                    raise ValueError('daily_reference_identity_mismatch')
+                rows=payload.get('data',[])
+                if sorted(r['date'] for r in rows)!=dates or any(
+                    not valid_daily_tickers({ticker:{**row,'source':'fubon_neo'}},row['date'])
+                    or not float(row['volume']).is_integer() for row in rows
+                ):
+                    raise ValueError('daily_reference_rows_incomplete')
+                record={**requested,'status':'available','available_at':datetime.now(TZ).isoformat(),
+                        'rows':sorted(_rows_from_fubon_candles(payload,price_basis='unadjusted'),key=lambda row:row['date'])}
+                record['evidence_id']=digest(record)
+                await asyncio.to_thread(save_json,path,record)
+                return aware(record['available_at'])
+            except Exception as error:
+                await asyncio.to_thread(save_json,path,{**requested,'status':'failed',**minute_failure(error)})
 
     async def corporate(self,now):
         path=self.folder/'corporate'/f'{now.date()}.json'

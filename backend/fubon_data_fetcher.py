@@ -111,7 +111,7 @@ def _merge_unique_rows(rows: list[dict]) -> list[dict]:
     return [by_date[key] for key in sorted(by_date)]
 
 
-def _rows_from_fubon_candles(payload: Optional[dict]) -> list[dict]:
+def _rows_from_fubon_candles(payload: Optional[dict], *, price_basis: str | None = None) -> list[dict]:
     if not isinstance(payload, dict):
         return []
     rows: List[Dict[str, Any]] = []
@@ -134,6 +134,7 @@ def _rows_from_fubon_candles(payload: Optional[dict]) -> list[dict]:
                 "volume": _coerce_int(item.get("volume")),
                 "adj_close": round(close_price, 4),
                 "source": "fubon_neo",
+                **({"price_basis": price_basis} if price_basis else {}),
             }
         )
     return rows
@@ -258,6 +259,7 @@ class HybridDataFetcher:
             return 0
 
         normalized_interval = str(interval or "1d").strip().lower()
+        price_basis = "adjusted" if normalized_interval == "1d" else None
         if normalized_interval in FUBON_INTRADAY_INTERVALS:
             response = await self._fubon_manager.fetch_stock_intraday_candles(
                 symbol,
@@ -281,11 +283,11 @@ class HybridDataFetcher:
             raw = [row for row in (response or {}).get('data', [])
                    if isinstance(row, dict) and row.get('date') == daily_target]
             from daily_data_quality import valid_daily_tickers
-            rows = (_rows_from_fubon_candles({'data': raw})
+            rows = (_rows_from_fubon_candles({'data': raw}, price_basis=price_basis)
                     if len(raw) == 1 and valid_daily_tickers({ticker: {**raw[0], 'source': 'fubon_neo'}}, daily_target)
                     else [])
         else:
-            rows = _merge_unique_rows(_rows_from_fubon_candles(response))
+            rows = _merge_unique_rows(_rows_from_fubon_candles(response, price_basis=price_basis))
         if normalized_interval == '1m' and self.minute_recorder is not None:
             count = await self.minute_recorder(response, ticker)
             if count is not None:

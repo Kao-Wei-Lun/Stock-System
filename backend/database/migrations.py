@@ -350,6 +350,14 @@ def _storage_lifecycle_planner(state: SchemaState) -> List[str]:
     return statements
 
 
+DAILY_PRICE_BASIS_SQL = "ALTER TABLE `ohlcv` ADD COLUMN `price_basis` VARCHAR(16) NULL"
+DAILY_PRICE_BASIS_CHECKSUM = hashlib.sha256(DAILY_PRICE_BASIS_SQL.encode("utf-8")).hexdigest()
+
+
+def _daily_price_basis_planner(state: SchemaState) -> List[str]:
+    return [] if "price_basis" in state.columns.get("ohlcv", set()) else [DAILY_PRICE_BASIS_SQL]
+
+
 # When desired schema definitions change, add a new MigrationSpec instead of
 # editing the baseline version or its frozen checksum. The helper above can be
 # used to calculate the checksum for a newly introduced schema snapshot.
@@ -396,6 +404,8 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
     ),
     MigrationSpec(version='20261027_0002',description='Atomic stock minute historical dispatch budget',
                   checksum=MINUTE_BUDGET_CHECKSUM,planner=minute_budget_plan),
+    MigrationSpec(version="20261130_0001", description="Record OHLC price basis without assuming historical provenance",
+                  checksum=DAILY_PRICE_BASIS_CHECKSUM, planner=_daily_price_basis_planner),
 )
 
 

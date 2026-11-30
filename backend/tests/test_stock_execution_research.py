@@ -102,8 +102,34 @@ async def test_worker_checkpoint_resumes_without_redoing_completed_plan(tmp_path
             await asyncio.sleep(.01)
         result=service.store.get(r['run_id']);assert result['state']=='completed' and result['checkpoint']==2
         assert len(result['outcomes'])==2 and result['outcomes'][0]['reason']=='prior_checkpoint'
-        service.db.read_minute_observations.assert_awaited_once()
+        service.db.read_minute_observations.assert_not_awaited()  # No durable trigger needs no fills.
     finally:await service.stop()
+
+
+@pytest.mark.anyio
+async def test_replay_uses_exact_manifest_and_its_later_cutoff(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from stock_minute_dataset import dataset_manifest
+    from stock_research_runs import StockResearchService
+    from test_minute_evidence import evidence,published
+
+    original=published(evidence(),at='2026-10-28T08:00:00+08:00')
+    cutoff='2026-10-28T08:01:00+08:00'
+    manifest=dataset_manifest([original],cutoff=cutoff,mode='as_observed',universe_id='fixture',quality_version='fixture')
+    revision={**original,'close':900,'observation_id':'another-revision'}
+    db=SimpleNamespace(read_minute_observations=AsyncMock(return_value=[original,revision]))
+    service=StockResearchService(db,None,tmp_path)
+    plan={'ticker':original['ticker'],'target_session':'2026-10-27','execution_dataset_id':manifest['dataset_id']}
+    rows=await service.execution_rows(plan,[manifest])
+    assert len(rows)==1 and rows[0]['close']==original['close'] and rows[0]['quality']=='valid_bar'
+    with pytest.raises(ValueError,match='plan_execution_dataset_missing'):
+        await service.execution_rows({**plan,'target_session':'2026-10-29'},[manifest])
+    with pytest.raises(ValueError,match='ambiguous_plan_execution_dataset'):
+        await service.execution_rows(plan,[manifest,{**manifest,'dataset_id':'other'}])
+    db.read_minute_observations.return_value=[revision]
+    with pytest.raises(ValueError,match='dataset_evidence_missing'):
+        await service.execution_rows(plan,[manifest])
 
 
 def test_research_api_get_never_runs_work(client,monkeypatch,tmp_path):

@@ -34,6 +34,21 @@ def daily_features(rows, index, expected_dates):
             'relative_5d':closes[-1]/closes[-6]-benchmark[expected_dates[-1]]['close']/benchmark[expected_dates[-6]]['close']},[]
 
 
+def daily_plan_sessions(source_day):
+    dates=[]
+    day=source_day
+    while len(dates)<23 and (source_day-day).days<70:
+        status=calendar.session(day)['status']
+        if status=='unknown':break
+        if status=='open':dates.append(str(day))
+        day-=timedelta(days=1)
+    return list(reversed(dates))
+
+
+def verified_price_basis(rows):
+    return bool(rows) and all(r.get('price_basis')=='unadjusted' and r.get('source')=='fubon_neo' for r in rows)
+
+
 class StockPlanService:
     def __init__(self,db,folder,ingestion):
         self.db,self.folder,self.ingestion=db,Path(folder),ingestion
@@ -63,25 +78,30 @@ class StockPlanService:
             datasets.append(data)
         member=next((m for m in (universe or {}).get('members',[]) if m['ticker']==ticker),{})
         if member.get('instrument_type')!='stock':raise ValueError('stock_only_plan')
-        dates=[];day=source_day
-        while len(dates)<23 and (source_day-day).days<70:
-            status=calendar.session(day)['status']
-            if status=='unknown':break
-            if status=='open':dates.append(str(day))
-            day-=timedelta(days=1)
-        dates.reverse()
-        rows=await self.db.get_recent_ohlcv_rows(ticker,limit=23,end_date=str(source_day))
-        index=await self.db.get_recent_ohlcv_rows('^TWOII' if ticker.endswith('.TWO') else '^TWII',limit=23,end_date=str(source_day))
+        if not any(r['bar_start'][:10]==str(source_day) for data in datasets for r in data['selected']):
+            reasons.append('source_session_dataset_missing')
+        dates=daily_plan_sessions(source_day)
+        daily_query={'limit':23,'end_date':str(source_day),'known_before':now.timestamp()}
+        benchmark='^TWOII' if ticker.endswith('.TWO') else '^TWII'
+        rows,index=await asyncio.gather(self.db.get_recent_ohlcv_rows(ticker,**daily_query),
+                                      self.db.get_recent_ohlcv_rows(benchmark,**daily_query))
+        reference=getattr(self.ingestion,'reference',None)
+        if reference and len(dates)==23 and not verified_price_basis(rows):
+            raw_rows=await asyncio.to_thread(reference.daily_rows,ticker,dates,now)
+            if raw_rows:rows=raw_rows
         from fastapi.encoders import jsonable_encoder
         rows,index=jsonable_encoder(rows),jsonable_encoder(index)
-        features,failures=daily_features(rows,index,dates);reasons+=failures
+        features={}
+        if verified_price_basis(rows) and verified_price_basis(index):
+            features,failures=daily_features(rows,index,dates);reasons+=failures
+        else:
+            reasons.append('daily_price_basis_unverified')
         contract=self.ingestion.contract_for(ticker)
         if contract.get('daily_volume_unit')!='shares' or contract.get('daily_price_basis')!='unadjusted' or not contract.get('daily_evidence_ref'):reasons.append('daily_source_contract_unverified')
         if any(r.get('source')!='fubon_neo' for r in rows+index):reasons.append('daily_source_unverified')
         # Daily corporate actions must be reviewed before comparing unadjusted
         # prices; a missing events feed is not evidence of no split/dividend.
         actions=contract.get('corporate_action_checks',{})
-        reference=getattr(self.ingestion,'reference',None)
         if reference and dates:actions=await asyncio.to_thread(reference.corporate_status,ticker,dates[0],str(target),now)
         if not dates or actions.get('from','9999')>dates[0] or actions.get('through','')<str(target) or not actions.get('evidence_ref') or actions.get('has_adjustment') is not False:reasons.append('corporate_action_basis_unverified')
         from afterhours_review import daily_review

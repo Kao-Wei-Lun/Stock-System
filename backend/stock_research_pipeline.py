@@ -77,12 +77,20 @@ class ResearchPipeline:
             previous=[r for r in state['items'] if r['ticker']==ticker]
             if len(previous)==len(registry()) and all(r.get('status') in ('frozen','cancelled') for r in previous):continue
             if previous and (now-aware(previous[-1]['checked_at'])).total_seconds()<3600:continue
-            if work>=2:break  # At most eight drafts per tick; no market-data requests.
+            if work>=2:break  # At most eight drafts and two raw daily references per tick.
             work+=1
             state['items']=[r for r in state['items'] if r['ticker']!=ticker]
             try:dataset=await freeze_day(self.db,ticker,source,now)
             except ValueError as exc:
                 state['items'].append(dict(ticker=ticker,name=names[ticker],status='blocked',reason=str(exc),checked_at=now.isoformat()));continue
+            draft_at=now
+            reference=getattr(getattr(self.plans,'ingestion',None),'reference',None)
+            if reference and dataset.get('quality') and all(q['status']=='complete' for q in dataset['quality']):
+                from stock_plan_service import daily_plan_sessions
+                dates=daily_plan_sessions(datetime.fromisoformat(source).date())
+                if len(dates)==23:
+                    available_at=await reference.collect_daily(ticker,dates,now)
+                    if available_at:draft_at=max(now,available_at)
             for rule in registry():
                 identity=rule['strategy_id'];old=next((p for p in existing if p['ticker']==ticker and p['strategy_id']==identity
                     and (p.get('origin')=='pipeline_v1' or p.get('freeze_event') or p.get('latest_event',{}).get('lifecycle_status')=='cancelled')),None)
@@ -92,14 +100,14 @@ class ResearchPipeline:
                     if old and (old.get('freeze_event') or old.get('latest_event',{}).get('lifecycle_status')=='cancelled'):
                         item.update(status='frozen' if old.get('active_revision') else 'cancelled',plan_id=old['plan_id'],revision=old['revision'])
                     else:
-                        plan=await self.plans.draft(ticker,identity,source,target,[dataset['dataset_id']],now=now,origin='pipeline_v1',
+                        plan=await self.plans.draft(ticker,identity,source,target,[dataset['dataset_id']],now=draft_at,origin='pipeline_v1',
                             **({'plan_id':old['plan_id'],'expected_revision':old['revision']} if old else {}))
                         item.update(plan_id=plan['plan_id'],revision=plan['revision'],status='blocked',
                             reasons=plan.get('evidence_reasons',[])+plan.get('conditions',{}).get('reasons',[]))
                         # Admission uses existing quality/strategy gates, before 08:45 only.
-                        if target>str(now.date()) or now.time().replace(tzinfo=None)<time(8,45):
-                            await asyncio.to_thread(self.plans.store.freeze,plan['plan_id'],plan['revision'],now=now)
-                            await asyncio.to_thread(self.plans.store.export_signals,self.folder,str(now.date()))
+                        if target>str(draft_at.date()) or draft_at.time().replace(tzinfo=None)<time(8,45):
+                            await asyncio.to_thread(self.plans.store.freeze,plan['plan_id'],plan['revision'],now=draft_at)
+                            await asyncio.to_thread(self.plans.store.export_signals,self.folder,str(draft_at.date()))
                             item.update(status='frozen',reasons=[])
                 except ValueError as exc:item.update(status='blocked',reason=str(exc))
                 state['items'].append(item)

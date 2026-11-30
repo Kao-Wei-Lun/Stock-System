@@ -23,8 +23,8 @@ class MarketDataMixin:
 
         sql = """
             INSERT INTO `ohlcv`
-                (`ticker`, `date`, `interval`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (`ticker`, `date`, `interval`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `price_basis`)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             AS `incoming`
             ON DUPLICATE KEY UPDATE
                 `open` = `incoming`.`open`,
@@ -33,7 +33,8 @@ class MarketDataMixin:
                 `close` = `incoming`.`close`,
                 `volume` = `incoming`.`volume`,
                 `adj_close` = `incoming`.`adj_close`,
-                `source` = `incoming`.`source`
+                `source` = `incoming`.`source`,
+                `price_basis` = `incoming`.`price_basis`
         """
         params = [
             (
@@ -47,6 +48,7 @@ class MarketDataMixin:
                 row.get("volume", 0),
                 row.get("adj_close"),
                 row.get("source", "yahoo_finance"),
+                row.get("price_basis") if row.get("price_basis") in ("adjusted", "unadjusted") else None,
             )
             for row in rows
         ]
@@ -664,6 +666,7 @@ class MarketDataMixin:
                 si.`exchange`,
                 si.`country`,
                 mq.`change_pct` AS `quote_change_pct`,
+                mq.`is_delayed` AS `quote_is_delayed`,
                 mq.`quote_timestamp`,
                 mq.`source` AS `quote_source`
             FROM `ohlcv` AS o
@@ -685,7 +688,7 @@ class MarketDataMixin:
         )
         return list(rows)
 
-    async def get_recent_ohlcv_rows_many(self, tickers, limit=260, interval="1d", end_date=None):
+    async def get_recent_ohlcv_rows_many(self, tickers, limit=260, interval="1d", end_date=None, known_before=None):
         """Indexed per-symbol LIMITs in bounded batches; never scan all history."""
         tickers = self._normalized_tickers(tickers)
         grouped = {ticker: [] for ticker in tickers}
@@ -693,10 +696,13 @@ class MarketDataMixin:
             queries, params = [], []
             for ticker in tickers[offset:offset+64]:
                 dated = " AND `date`<=%s" if end_date else ""
+                known = " AND UNIX_TIMESTAMP(`updated_at`)<=%s" if known_before is not None else ""
                 queries.append(f"""(SELECT `ticker`, `date`, `open`, `high`, `low`, `close`,
-                    `volume`, `adj_close`, `source`, `updated_at` FROM `ohlcv`
-                    WHERE `ticker`=%s AND `interval`=%s{dated} ORDER BY `date` DESC LIMIT %s)""")
-                params.extend([ticker, interval, *([end_date] if end_date else []), max(2, min(limit, 1000))])
+                    `volume`, `adj_close`, `source`, `updated_at`,
+                    UNIX_TIMESTAMP(`updated_at`) AS `available_epoch` FROM `ohlcv`
+                    WHERE `ticker`=%s AND `interval`=%s{dated}{known} ORDER BY `date` DESC LIMIT %s)""")
+                params.extend([ticker, interval, *([end_date] if end_date else []),
+                               *([known_before] if known_before is not None else []), max(2, min(limit, 1000))])
             rows = await self._fetchall(" UNION ALL ".join(queries), tuple(params))
             for row in rows:
                 item = dict(row)
@@ -711,18 +717,21 @@ class MarketDataMixin:
         limit: int = 260,
         interval: str = "1d",
         end_date: Optional[str] = None,
+        known_before: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         clean_limit = max(2, min(limit, 1000))
         dated = ' AND `date`<=%s' if end_date else ''
+        known = ' AND UNIX_TIMESTAMP(`updated_at`)<=%s' if known_before is not None else ''
         rows = await self._fetchall(
             f"""
-            SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `updated_at`
+            SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `price_basis`, `updated_at`
             FROM `ohlcv`
-            WHERE `ticker`=%s AND `interval`=%s{dated}
+            WHERE `ticker`=%s AND `interval`=%s{dated}{known}
             ORDER BY `date` DESC
             LIMIT %s
             """,
-            (ticker, interval, *((end_date,) if end_date else ()), clean_limit),
+            (ticker, interval, *((end_date,) if end_date else ()),
+             *((known_before,) if known_before is not None else ()), clean_limit),
         )
         return list(reversed(rows))
 

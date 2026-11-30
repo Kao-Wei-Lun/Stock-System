@@ -162,13 +162,15 @@ class OpportunityService:
         if manager is not None:
             from fubon_data_fetcher import _rows_from_fubon_candles
             for ticker,symbol in (('^TWII','IX0001'),('^TWOII','IX0043')):
-                rows=await self.db.get_recent_ohlcv_rows(ticker,limit=21,end_date=prior)
-                if len(rows)<21 or str(rows[-1]['date'])[:10]!=prior:
+                rows=await self.db.get_recent_ohlcv_rows(ticker,limit=23,end_date=prior)
+                if len(rows)<23 or str(rows[-1]['date'])[:10]!=prior or any(r.get('price_basis')!='unadjusted' for r in rows):
                     try:
                         payload=await asyncio.wait_for(manager.fetch_stock_historical_candles(symbol,
                             from_date=str(now.date()-timedelta(days=80)),to_date=prior,timeframe='D',adjusted=False,sort='asc'),20)
                         if (payload or {}).get('symbol')!=symbol:raise ValueError('指數來源身份不符')
-                        await self.db.upsert_ohlcv_batch(ticker,_rows_from_fubon_candles(payload),'1d')
+                        await self.db.upsert_ohlcv_batch(
+                            ticker, _rows_from_fubon_candles(payload, price_basis='unadjusted'), '1d',
+                        )
                     except Exception as exc:
                         self._health.setdefault('features',{})[ticker]=type(exc).__name__
         universe = await self.db.list_tw_equity_universe(active_only=True, include_etf=False, markets=['TSE','OTC'])

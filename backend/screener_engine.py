@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import asyncio
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 from statistics import mean
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from cache import AsyncTTLCache
 from data_fetcher import normalize_ticker
@@ -15,6 +16,7 @@ from market_intelligence import infer_market
 
 
 SCREEN_CACHE_TTL_SECONDS = 30
+TAIPEI = ZoneInfo("Asia/Taipei")
 _screen_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
 FUTURES_SIGNAL_MAP = {
     "^TWII": "臺股期貨",
@@ -79,6 +81,10 @@ def normalize_screener_filters(filters: Optional[Dict[str, Any]]) -> Dict[str, A
     report_date = source.get('report_date')
     if report_date:
         report_date = date.fromisoformat(str(report_date)).isoformat()
+    cutoff = source.get("analysis_cutoff")
+    if cutoff:
+        cutoff = datetime.fromisoformat(str(cutoff).replace("Z", "+00:00"))
+        cutoff = (cutoff if cutoff.tzinfo else cutoff.replace(tzinfo=TAIPEI)).isoformat()
     market = str(source.get("market") or "ALL").upper()
     if market not in {"ALL", "US", "TW", "HK", "INDEX"}:
         market = "ALL"
@@ -87,7 +93,7 @@ def normalize_screener_filters(filters: Optional[Dict[str, Any]]) -> Dict[str, A
         setup_type = "any"
     return {
         'report_date': report_date,
-        'analysis_cutoff': str(source.get('analysis_cutoff') or '') or None,
+        'analysis_cutoff': cutoff or None,
         "search": str(source.get("search") or "").strip(),
         "market": market,
         "sector": str(source.get("sector") or "").strip(),
@@ -107,6 +113,37 @@ def normalize_screener_filters(filters: Optional[Dict[str, Any]]) -> Dict[str, A
         "sort_by": str(source.get("sort_by") or "score").lower(),
         "limit": max(1, min(_safe_int(source.get("limit"), 50), 200)),
     }
+
+
+def _analysis_cutoff(filters):
+    report_date = filters.get("report_date")
+    if not report_date:
+        return None
+    return datetime.fromisoformat(filters.get("analysis_cutoff") or f"{report_date}T19:30:00+08:00")
+
+
+def _market_close(market, session_day):
+    # A day label alone cannot prove that the session was already closed.
+    zone, close = {
+        "TW": (TAIPEI, clock_time(13, 30)),
+        "US": (ZoneInfo("America/New_York"), clock_time(16)),
+        "HK": (ZoneInfo("Asia/Hong_Kong"), clock_time(16, 10)),
+    }.get(market, (TAIPEI, clock_time(23, 59, 59)))
+    return datetime.combine(date.fromisoformat(session_day), close, zone)
+
+
+def _known_candle_epoch(row):
+    # MySQL TIMESTAMP is read via UNIX_TIMESTAMP so the session timezone does
+    # not change the recorded instant. Already-qualified aware timestamps are
+    # accepted by adapters that do not expose the SQL column.
+    supplied = row.get("available_epoch")
+    if supplied is not None:
+        return float(supplied)
+    try:
+        timestamp = datetime.fromisoformat(str(row.get("updated_at")).replace("Z", "+00:00"))
+        return timestamp.timestamp() if timestamp.tzinfo else None
+    except (TypeError, ValueError):
+        return None
 
 
 def build_screener_presets() -> List[Dict[str, Any]]:
@@ -1022,6 +1059,8 @@ class ScreenerEngine:
                     or infer_market(normalize_ticker(row.get("ticker"))) == filters["market"]]
         if not filters.get("report_date"):
             universe = [row for row in universe if _matches_row_filters(row, filters)]
+        cutoff = _analysis_cutoff(filters)
+        known = {"known_before": cutoff.timestamp()} if cutoff else {}
         for offset in range(0, len(universe), 64):
             batch = universe[offset:offset+64]
             tickers = [normalize_ticker(row.get("ticker")) for row in batch if row.get("ticker")]
@@ -1031,12 +1070,14 @@ class ScreenerEngine:
             tw = [ticker for ticker in tickers if infer_market(ticker) == "TW"]
             # At most two queries per batch, leaving pool capacity for other APIs.
             histories, chips = await asyncio.gather(
-                db.get_recent_ohlcv_rows_many(tickers, limit=history_limit, end_date=filters.get("report_date")),
+                db.get_recent_ohlcv_rows_many(tickers, limit=history_limit, end_date=filters.get("report_date"), **known),
                 db.list_taiwan_chip_snapshots_many(tw,
                     limit=20 if needs_accumulation or filters.get("report_date") else 1,
-                    end_date=filters.get("report_date")),
+                    end_date=filters.get("report_date"), **known),
             )
-            events = await db.list_market_events_many(tickers, date_from=today.isoformat(), date_to=date_to, limit=5) if filters["upcoming_event_days"] is not None else {}
+            events = await db.list_market_events_many(
+                tickers, date_from=today.isoformat(), date_to=date_to, limit=5, **known,
+            ) if filters["upcoming_event_days"] is not None else {}
             for row in batch:
                 ticker = normalize_ticker(row.get("ticker"))
                 yield row, histories.get(ticker, []), chips.get(ticker, []), events.get(ticker, [])
@@ -1046,9 +1087,11 @@ class ScreenerEngine:
     async def _run(self, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         normalized_filters = normalize_screener_filters(filters)
         report_date = normalized_filters.get('report_date')
-        macro_rows = await db.list_macro_snapshots(snapshot_date=report_date) if report_date else await db.list_macro_snapshots()
-        if report_date:
-            cutoff = datetime.fromisoformat(normalized_filters.get('analysis_cutoff') or f'{report_date}T19:30:00+08:00')
+        cutoff = _analysis_cutoff(normalized_filters)
+        macro_rows = await db.list_macro_snapshots(
+            snapshot_date=report_date, known_before=cutoff.timestamp(),
+        ) if cutoff else await db.list_macro_snapshots()
+        if cutoff:
             def known(row):
                 try:
                     stamp=datetime.fromisoformat(str(row.get('quote_timestamp')).replace('Z','+00:00'))
@@ -1099,18 +1142,21 @@ class ScreenerEngine:
             if normalized_filters["market"] != "ALL" and market != normalized_filters["market"]:
                 continue
 
-            dated_rows = None
             if report_date:
-                dated_rows = batch_history
+                if _market_close(market, report_date) > cutoff:
+                    continue
+                dated_rows = [r for r in batch_history if
+                              (version := _known_candle_epoch(r)) is not None and version <= cutoff.timestamp()]
                 if len(dated_rows) < 20 or str(dated_rows[-1]['date'])[:10] != report_date: continue
                 row = {**row, **dated_rows[-1]}
                 row['avg_volume'] = mean(float(r['volume']) for r in dated_rows[-21:-1])
-                row['quote_change_pct'] = (float(dated_rows[-1]['close'])/float(dated_rows[-2]['close'])-1)*100
-                row['quote_timestamp'] = report_date+'T13:30:00+08:00'
                 row['week_52_high'] = max(float(r['high']) for r in dated_rows)
                 row['week_52_low'] = min(float(r['low']) for r in dated_rows)
                 # Undated valuation metadata must not masquerade as historical fundamentals.
                 row['pe_ratio'] = row['dividend_yield'] = row['market_cap'] = None
+                recent_rows = dated_rows
+            else:
+                recent_rows = batch_history
 
             latest_close = _safe_float(row.get("close"))
             if not _matches_row_filters(row, normalized_filters):
@@ -1121,7 +1167,6 @@ class ScreenerEngine:
             pe_ratio = row.get("pe_ratio")
             dividend_yield = row.get("dividend_yield")
 
-            recent_rows = dated_rows if dated_rows is not None else batch_history
             if len(recent_rows) < 20:
                 continue
             ma20 = _mean_close(recent_rows, 20)
@@ -1177,7 +1222,20 @@ class ScreenerEngine:
                 chip_history = batch_chips
 
             institutional_signal = None if report_date else await _institutional_signal_for_ticker(ticker)
-            change_pct = _safe_float(row.get("quote_change_pct"))
+            # The screener's price, volume, daily change and technical scores
+            # all describe daily bars. A newer intraday quote is separate context.
+            previous_close = _safe_float(recent_rows[-2].get("close"))
+            change_pct = (latest_close / previous_close - 1) * 100 if previous_close > 0 else 0
+            price_day = str(row.get("date") or recent_rows[-1]["date"])[:10]
+            quote_timestamp = row.get("quote_timestamp") if not report_date else None
+            live_quote = {
+                "timestamp": (quote_timestamp.replace(tzinfo=timezone.utc).isoformat()
+                              if isinstance(quote_timestamp, datetime) and quote_timestamp.tzinfo is None
+                              else quote_timestamp),
+                "change_pct": row.get("quote_change_pct"),
+                "source": row.get("quote_source"),
+                "is_delayed": bool(row["quote_is_delayed"]) if row.get("quote_is_delayed") is not None else None,
+            } if quote_timestamp else None
             candlestick_profile = _build_candlestick_profile(
                 recent_rows,
                 ma20=ma20,
@@ -1289,7 +1347,10 @@ class ScreenerEngine:
                     "next_event": earliest_event,
                     "chip_summary": chip_summary,
                     "institutional_signal": institutional_signal,
-                    "updated_at": row.get("quote_timestamp") or row.get("date"),
+                    "updated_at": price_day,
+                    "price_date": price_day,
+                    "price_source": row.get("source") or recent_rows[-1].get("source"),
+                    "quote_snapshot": live_quote,
                 }
             )
 
@@ -1334,6 +1395,11 @@ class ScreenerEngine:
         }
         if data_coverage:
             payload["data_coverage"] = data_coverage
+        if cutoff:
+            payload["point_in_time"] = {
+                "cutoff": cutoff.isoformat(),
+                "scope": "已知版本的日 K、籌碼、宏觀及事件。後來覆寫且無舊版本的資料會省略，名稱與產業沿用現有標籤。",
+            }
         # TTL begins only after the expensive scan completes. Bound filter variants.
         if len(_screen_cache) >= 32:
             _screen_cache.pop(min(_screen_cache, key=lambda key: _screen_cache[key][0]))
