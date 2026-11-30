@@ -71,9 +71,12 @@ lanes = {name: IOLane(name, workers) for name, workers in
          [('market-rest', 4), ('market-connect', 2), ('news-read', 2),
           ('news-write', 1), ('news-enrich', 1), ('official-data', 2), ('calendar', 1),
           ('minute-storage', 1), ('macro-read', 1),
-          ('flow-read', 2), ('flow-history', 2), ('flow-daily-review', 1), ('flow-storage', 1), ('flow-write', 1),
+          ('flow-read', 2), ('flow-history', 2), ('flow-storage', 1), ('flow-write', 1),
           ('flow-capture', 1), ('flow-research', 1), ('flow-pressure-review', 1), ('flow-stream', 1),
           ('report-research', 1), ('evidence-backup', 1)]}
+# Stock and ETF summaries may arrive together. Their cold reads can exceed
+# the interactive archive lane's admission limit, even for a valid archive.
+lanes['flow-daily-review'] = IOLane('flow-daily-review', workers=1, queue_limit=2, admission_timeout=24)
 
 
 async def run_io(lane, function, *args, **kwargs):

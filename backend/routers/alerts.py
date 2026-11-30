@@ -7,6 +7,7 @@ from datetime import datetime
 import asyncio
 from isolated_io import IOAdmissionTimeout, run_io
 from typing import Literal
+from cache import AsyncTTLCache
 from portfolio_budget import StockRiskProfile, TZ, read_profile, save_profile, allocate_stock_budget
 from providers import opportunity_service, capital_flow_service, stock_flow_stream
 
@@ -18,11 +19,12 @@ from schemas import (
 )
 
 router = APIRouter(prefix="/api", tags=["alerts"])
+_daily_review_cache = AsyncTTLCache(ttl_seconds=45, max_entries=12)
 
 
-async def _flow_read(lane, function, *args, **kwargs):
+async def _flow_read(lane, function, *args, wait_seconds=8, **kwargs):
     try:
-        return await asyncio.wait_for(run_io(lane, function, *args, **kwargs), timeout=8)
+        return await asyncio.wait_for(run_io(lane, function, *args, **kwargs), timeout=wait_seconds)
     except IOAdmissionTimeout as exc:
         raise HTTPException(503, '行情查詢忙碌，請稍後重試', headers={'Retry-After': '2'}) from exc
     except TimeoutError as exc:
@@ -92,8 +94,11 @@ async def get_daily_capital_flow(report_date: date, cutoff: datetime,
         raise HTTPException(400,'截止時間需帶時區且與報告日期一致')
     if basis is not None:
         from afterhours_review import daily_review
-        return await _flow_read('flow-daily-review', daily_review,capital_flow_service.folder,str(report_date),cutoff,basis=basis,days=days,instrument_type=type)
-    return await _flow_read('flow-daily-review', capital_flow_service.daily_review,str(report_date),cutoff)
+        key = (capital_flow_service.folder, report_date, cutoff, basis, days, type)
+        return await _daily_review_cache.get_or_load(key,lambda: _flow_read(
+            'flow-daily-review', daily_review,capital_flow_service.folder,str(report_date),cutoff,
+            basis=basis,days=days,instrument_type=type,wait_seconds=32))
+    return await _flow_read('flow-daily-review', capital_flow_service.daily_review,str(report_date),cutoff,wait_seconds=32)
 
 
 @router.get('/capital-flow/stream')

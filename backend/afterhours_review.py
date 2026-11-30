@@ -22,8 +22,9 @@ def read(path):
 
 def frames(folder,category,day,cutoff,basis):
     output=[]
+    latest_name=aware(cutoff).strftime('%H%M')
     for path in archive_files(Path(folder)/category/day,'[0-9][0-9][0-9][0-9].json'):
-        if path.stem > aware(cutoff).strftime('%H%M'):
+        if path.stem > latest_name:
             continue
         value=read(path)
         if review_eligible(value,cutoff,basis):output.append(value)

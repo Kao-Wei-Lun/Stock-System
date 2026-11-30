@@ -1,3 +1,9 @@
+import asyncio
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
+
 from afterhours_review import activity_labels,daily_review,events
 from opportunity_queue import save_json
 
@@ -26,3 +32,26 @@ def test_late_event_is_hidden_and_missing_followup_is_unknown(tmp_path):
     assert events(tmp_path,'2026-10-20','2026-10-20T09:30:00+08:00','as_observed')==[]
     result=events(tmp_path,'2026-10-20','2026-10-20T10:05:00+08:00','as_observed')
     assert result[0]['followup_status']=='followup_unknown'
+
+
+@pytest.mark.anyio
+async def test_same_cutoff_daily_review_coalesces_and_gets_its_own_read_budget(tmp_path,monkeypatch):
+    from cache import AsyncTTLCache
+    from routers import alerts
+
+    monkeypatch.setattr(alerts,'capital_flow_service',SimpleNamespace(folder=tmp_path))
+    monkeypatch.setattr(alerts,'_daily_review_cache',AsyncTTLCache(ttl_seconds=5,max_entries=2))
+    calls=[]
+
+    async def read(lane, function, *args, wait_seconds, **kwargs):
+        calls.append((lane,wait_seconds,kwargs['instrument_type']))
+        await asyncio.sleep(0)
+        return {'status':'available'}
+
+    monkeypatch.setattr(alerts,'_flow_read',read)
+    day=date(2026,10,20)
+    cutoff=datetime.fromisoformat('2026-10-20T13:25:00+08:00')
+    values=await asyncio.gather(*(alerts.get_daily_capital_flow(day,cutoff,basis='as_observed',days=5,type='stock')
+                                 for _ in range(2)))
+    assert values==[{'status':'available'}]*2
+    assert calls==[('flow-daily-review',32,'stock')]
