@@ -24,8 +24,8 @@
         <button class="terminal-action" type="button" @click="$emit('toggle-left')">
           {{ leftCollapsed ? "☰ 觀察池" : "✕ 觀察池" }}
         </button>
-        <button class="terminal-action" type="button" @click="openDrawer('alerts')">
-          🔔 警報
+        <button class="terminal-action" type="button" aria-label="警報與分鐘資料" @click="openDrawer('alerts')">
+          🔔 警報／資料
         </button>
         <button class="terminal-action" type="button" @click="openDrawer('journal')">
           ✎ 日誌

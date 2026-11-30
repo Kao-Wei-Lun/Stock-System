@@ -23,8 +23,8 @@ for(const width of [390,1440]){
    await route.fulfill({json:value});
   });
   await page.goto('/app/terminal/2330.TW');
-  if(!await page.locator('.terminal-drawer').isVisible())await page.getByRole('button',{name:'工具抽屜',exact:true}).click();
-  await page.locator('.terminal-drawer').getByRole('button',{name:'警報',exact:true}).click();
+  await page.getByRole('button',{name:'警報與分鐘資料',exact:true}).click();
+  await expect(page.locator('.terminal-drawer')).toBeVisible();
   const health=page.locator('.minute-health');await health.locator(':scope > summary').click();
   const panel=health.locator('.inspector');await panel.locator(':scope > summary').click();
   await panel.getByLabel('診斷標的').fill('2330.TW');
