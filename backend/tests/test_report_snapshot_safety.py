@@ -26,6 +26,8 @@ def test_snapshot_rejects_stale_context_preview_or_ai(tmp_path, monkeypatch):
     sender._verify_snapshot('2026-10-02', analysis)
     with pytest.raises(RuntimeError, match='snapshot_id'):
         sender._verify_snapshot('2026-10-02', 'wrong')
+    with pytest.raises(RuntimeError, match='snapshot_id'):
+        sender._verify_snapshot('2026-10-02', 'wrong first line\n' + analysis)
     path.write_text(text + ' ', encoding='utf-8')
     with pytest.raises(RuntimeError, match='快照已變更'):
         sender._verify_snapshot('2026-10-02', analysis)
@@ -44,6 +46,45 @@ def test_delivery_guard_blocks_pending_and_sent_reruns(tmp_path):
     with pytest.raises(RuntimeError):
         claim_delivery(tmp_path, **kwargs)
     assert json.loads(path.read_text())['status'] == 'sent'
+
+
+def test_revised_content_cannot_bypass_common_delivery_scope(tmp_path):
+    kwargs = dict(report_date='2026-10-02', recipients=['first@example.com', 'second@example.com'],
+                  markdown='original', html='<p>original</p>')
+    mark_sent(claim_delivery(tmp_path, **kwargs))
+    with pytest.raises(RuntimeError, match='收件範圍'):
+        claim_delivery(tmp_path, **{**kwargs, 'recipients': ['SECOND@example.com', 'first@example.com'],
+                                    'markdown': 'edited', 'html': '<p>edited</p>'})
+    assert claim_delivery(tmp_path, **{**kwargs, 'report_date': '2026-10-05'}).exists()
+
+
+def test_concurrent_delivery_channels_share_one_exclusive_claim(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    simultaneous = Barrier(2)
+
+    def claim(body):
+        simultaneous.wait(timeout=5)
+        try:
+            return claim_delivery(tmp_path, report_date='2026-10-02', recipients=['test@example.com'],
+                                  markdown=body, html=f'<p>{body}</p>')
+        except RuntimeError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, ['direct CLI', 'backend API']))
+    assert sum(result is not None for result in results) == 1
+    assert len(list(tmp_path.glob('*.json'))) == 1
+
+
+def test_legacy_delivery_prevents_retry_with_revised_content(tmp_path):
+    legacy = tmp_path / 'cli'
+    legacy.mkdir()
+    (legacy / 'old-hash.json').write_text('{"report_date":"2026-10-02","status":"sent"}', encoding='utf-8')
+    with pytest.raises(RuntimeError, match='舊版寄送紀錄'):
+        claim_delivery(tmp_path, report_date='2026-10-02', recipients=['first@example.com'],
+                       markdown='edited', html='<p>edited</p>')
 
 
 def test_empty_and_degraded_front_page_does_not_invent_opportunities():
@@ -82,8 +123,10 @@ def test_full_degraded_report_snapshot_to_dry_run_without_network_or_email(tmp_p
     requests = []
     def fake_http(url, **kwargs):
         requests.append(url)
-        if '/market/spot-reference' in url:
+        if '/api/reports/daily-tw/spot-reference' in url:
+            run = report.report_evidence.RUN.get()
             return {'spot_reference': [{'ticker': '^TWII', 'price': 22000, 'low': 21900}],
+                    'report_date': run['report_date'], 'cutoff': run['analysis_cutoff'],
                     'futures': {'private_derivative_marker': 'must_not_appear'}}
         return {}
     monkeypatch.setattr(report, '_http_json', fake_http)

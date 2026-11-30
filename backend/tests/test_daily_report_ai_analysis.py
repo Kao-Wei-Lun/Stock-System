@@ -358,11 +358,10 @@ def test_codex_context_includes_news_packet_and_technical_profiles(monkeypatch):
         history_days=30,
     )
 
-    assert "K線結構判讀" in context["ai_output_contract"]["allowed_sections"]
-    assert "今日不做什麼" in context["ai_output_contract"]["allowed_sections"]
-    assert context["ai_output_contract"]["decision_limits"]["max_stocks"] == 5
-    assert "candidates.kline_structure" in context["ai_output_contract"]["primary_evidence"]
-    assert "candidates.news_event_digest" in context["ai_output_contract"]["primary_evidence"]
+    assert context['ai_output_contract']['schema_version'] == 'daily_report_memo_v1'
+    assert context['ai_output_contract']['format'] == 'json'
+    assert context['ai_output_contract']['evidence_path'] == 'afterhours_research_context.facts'
+    assert context['ai_output_contract']['max_evidence_ids'] == 20
     assert context["memo_policy"]["watchlist_only"]
     assert context["data_quality_flags"]
     assert context["electronic_theme_rotation"][0]["state"] == "主線延續"
@@ -540,6 +539,31 @@ def test_candidate_tables_are_split_for_email_readability():
     html = report_tw.markdown_to_email_html("\n".join(lines))
     assert "table-layout:fixed" in html
     assert "overflow-wrap:anywhere" in html
+
+
+def test_candidate_price_conditions_block_inverted_or_display_equal_thresholds():
+    from scripts.daily_report.trade_plans import valid_long_thresholds
+
+    profile = {'candlestick_profile': {'latest': {'high': 60.50, 'low': 60.0}}}
+    blocked = report_tw._k_trade_plan({**profile, 'ma20': 60.52})
+    assert '待核對' in blocked and '60.50' not in blocked and '60.52' not in blocked
+    valid = report_tw._k_trade_plan({**profile, 'ma20': 60.02})
+    assert '突破60.50' in valid and '跌破60.02' in valid
+    assert not valid_long_thresholds(60.5001, 60.5002, 60.55)
+    assert not valid_long_thresholds(60.45, 60.50, 60.49)
+    assert not valid_long_thresholds(float('nan'), 60.50, 60.55)
+
+
+def test_email_navigation_links_to_preserved_evidence_and_retains_wide_table():
+    headers = '| ' + ' | '.join(f'欄位{i}' for i in range(8)) + ' |'
+    bars = '| ' + ' | '.join('---' for _ in range(8)) + ' |'
+    markdown = '\n'.join(['# 日報', '', '## 0A) 下一交易時段觀察摘要', '- 前置摘要', '',
+                          '## 1) 今日結論', '', headers, bars, headers, '',
+                          '## 附錄 A) 研究證據與樣本明細', '技術證據'])
+    html = report_tw.markdown_to_email_html(markdown)
+    assert html.index('前置摘要') < html.index('aria-label="報告章節"') < html.index('id="section-2"')
+    assert 'href="#section-2"' in html and 'href="#section-3"' in html
+    assert 'min-width:640px' in html and 'overflow-x:auto' in html and '技術證據' in html
 
 
 def test_graded_candidate_table_includes_grade_explanations():

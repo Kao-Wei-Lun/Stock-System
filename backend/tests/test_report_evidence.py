@@ -50,12 +50,69 @@ def test_report_chip_enrichment_accepts_explicit_null_accumulation_profile(monke
     evidence=report.report_evidence
     token=evidence.RUN.set(evidence.begin(tmp_path,'2026-10-15'))
     try:
-        monkeypatch.setattr(report,'_fetch_optional_json',lambda *a,**k:{'series':[{'snapshot_date':'2026-10-15','source':'twse_t86','institutional_net_buy_sell':5}]})
+        run = evidence.RUN.get()
+        def fetch(url, **_):
+            assert '/api/reports/daily-tw/evidence/2330.TW' in url and 'kind=chips' in url
+            return {'report_date': run['report_date'], 'cutoff': run['analysis_cutoff'],
+                    'series': [{'snapshot_date': '2026-10-15', 'source': 'twse_t86', 'institutional_net_buy_sell': 5}]}
+        monkeypatch.setattr(report, '_fetch_optional_json', fetch)
         row={'ticker':'2330.TW','accumulation_profile':None}
         report._ensure_chip_profiles('http://test',[row])
         assert row['accumulation_profile']['chip']['latest_date']=='2026-10-15'
         assert row['accumulation_profile']['chip']['institutional_5d_sum'] is None
     finally:evidence.RUN.reset(token)
+
+
+def test_first_ready_run_can_freeze_after_schedule_but_reruns_and_history_cannot(monkeypatch, tmp_path):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, *args):
+            return cls.fromisoformat('2026-11-30T20:08:00+08:00')
+
+    monkeypatch.setattr(e, 'datetime', Clock)
+    day = '2026-11-30'
+    ready_at = '2026-11-30T20:07:00+08:00'
+    approved = e.begin(tmp_path, day, readiness_checked_at=ready_at)
+    assert approved['analysis_cutoff'] == '2026-11-30T20:08:00+08:00'
+    assert approved['cutoff_basis'] == 'actual_ready_context'
+    assert approved['scheduled_cutoff'] == '2026-11-30T19:30:00+08:00'
+
+    frozen = '2026-11-30T19:41:00+08:00'
+    replay = e.begin(tmp_path, day, readiness_checked_at=ready_at, frozen_cutoff=frozen)
+    assert replay['analysis_cutoff'] == frozen and replay['cutoff_basis'] == 'prior_frozen_context'
+    assert e.begin(tmp_path, day)['analysis_cutoff'] == approved['scheduled_cutoff']
+    prior = e.begin(tmp_path, '2026-11-27', readiness_checked_at=ready_at)
+    assert prior['analysis_cutoff'] == '2026-11-27T19:30:00+08:00'
+
+
+def test_news_with_late_first_available_time_is_excluded():
+    early = {'published_at': '2026-10-15T19:00:00+08:00', 'available_at': '2026-10-15T19:28:00+08:00'}
+    late = {**early, 'available_at': '2026-10-15T19:31:00+08:00'}
+    assert e.before_cutoff([early, late], '2026-10-15T19:30:00+08:00') == [
+        {**early, 'publication_status': 'verified_timestamp'}]
+
+
+def test_source_assembly_rejects_legacy_screener_without_frozen_revision(tmp_path):
+    from scripts.daily_report.data_assembly import assemble_source_data
+    from scripts.daily_report.evidence import RUN, begin
+
+    day = '2026-10-15'
+    run = begin(tmp_path, day)
+    token = RUN.set(run)
+
+    def fetch(url, **kwargs):
+        if '/screener/run' in url:
+            filters = kwargs['json_body']['filters']
+            assert filters['analysis_cutoff'] == run['analysis_cutoff']
+            return {'items': [{'ticker': '2330.TW'}], 'filters': filters}
+        return {}
+
+    try:
+        result = assemble_source_data(base_url='http://test', report_date=day, http_json=fetch)
+        assert result.screener['items'] == [] and result.screener['source_error']
+        assert result.momentum_candidates_raw == []
+    finally:
+        RUN.reset(token)
 
 
 def test_prior_context_is_archived_when_a_report_is_regenerated(monkeypatch,tmp_path):

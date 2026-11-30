@@ -153,3 +153,27 @@ def test_daily_tw_report_email_endpoint_rejects_incomplete_report(tmp_path, monk
 
     assert response.status_code == 422
     assert "missing required sections" in response.json()["detail"]
+
+
+def test_backend_refuses_content_revision_already_claimed_by_direct_delivery(tmp_path, monkeypatch):
+    from report_delivery_state import claim_delivery, mark_sent
+
+    monkeypatch.setenv('REPORT_EMAIL_API_TOKEN', 'test-token')
+    monkeypatch.setenv('REPORT_EMAIL_ALLOWED_TO', 'alpha@example.com')
+    monkeypatch.setattr(reports, 'PROJECT_ROOT', tmp_path)
+    log_dir = tmp_path / 'log'
+    day = '2026-05-18'
+    claim = claim_delivery(log_dir / 'report_deliveries', report_date=day,
+                           recipients=['alpha@example.com'], markdown='original', html='<p>original</p>')
+    mark_sent(claim)
+    (log_dir / f'ai_daily_tw_report_{day}.md').write_text(_complete_report(day), encoding='utf-8')
+    (log_dir / f'ai_daily_tw_report_{day}.html').write_text('<p>revised</p>', encoding='utf-8')
+
+    def fail_send_email(**_kwargs):
+        raise AssertionError('SMTP must not receive a second claim')
+
+    monkeypatch.setattr(reports.email_delivery, 'send_email', fail_send_email)
+    response = _client().post('/api/reports/daily-tw/email', headers={'X-Report-Email-Token': 'test-token'},
+                              json={'report_date': day, 'to': ['alpha@example.com']})
+    assert response.status_code == 409
+    assert '收件範圍' in response.json()['detail']

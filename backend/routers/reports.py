@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import os
 from pathlib import Path
 import re
+from typing import Literal
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 import email_delivery
+from database import db
 from report_validation import validate_daily_tw_report_sections
 from report_delivery_state import claim_delivery, mark_sent, content_hash
 
@@ -18,8 +21,56 @@ from report_delivery_state import claim_delivery, mark_sent, content_hash
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost"}
+TAIPEI = ZoneInfo('Asia/Taipei')
+REPORT_TICKER = re.compile(r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$')
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
+
+
+def _report_price_boundary(report_date: date, cutoff: datetime) -> date:
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None or cutoff > datetime.now(timezone.utc):
+        raise HTTPException(422, 'cutoff must be a past, timezone-aware timestamp')
+    local = cutoff.astimezone(TAIPEI)
+    if local.date() < report_date:
+        raise HTTPException(422, 'cutoff precedes report_date')
+    if local.date() == report_date and local.time() < time(13, 30):
+        return report_date - timedelta(days=1)
+    return report_date
+
+
+@router.get('/daily-tw/evidence/{ticker}')
+async def daily_report_evidence(ticker: str, report_date: date, cutoff: datetime,
+                                kind: Literal['prices', 'chips'] = 'prices', limit: int = Query(60, ge=2, le=260)):
+    """Return only versions already available by the frozen report cutoff."""
+    ticker = ticker.upper()
+    if not REPORT_TICKER.fullmatch(ticker):
+        raise HTTPException(422, 'Taiwan cash-market ticker required')
+    end = _report_price_boundary(report_date, cutoff).isoformat()
+    payload = {'ticker': ticker, 'report_date': report_date.isoformat(), 'cutoff': cutoff.isoformat()}
+    if kind == 'chips':
+        histories = await db.list_taiwan_chip_snapshots_many([ticker], limit=limit, end_date=end, known_before=cutoff.timestamp())
+        fields = ('snapshot_date', 'foreign_net_buy_sell', 'investment_trust_net_buy_sell',
+                  'dealer_net_buy_sell', 'institutional_net_buy_sell', 'source')
+        payload['series'] = [{key: row.get(key) for key in fields} for row in reversed(histories.get(ticker, []))]
+    else:
+        payload['data'] = await db.get_recent_ohlcv_rows(ticker, limit=limit, end_date=end, known_before=cutoff.timestamp())
+    return payload
+
+
+@router.get('/daily-tw/spot-reference')
+async def daily_report_spot_reference(report_date: date, cutoff: datetime):
+    end = _report_price_boundary(report_date, cutoff).isoformat()
+    cards = []
+    for ticker in ('^TWII', '^TWOII'):
+        rows = await db.get_recent_ohlcv_rows(ticker, limit=2, end_date=end, known_before=cutoff.timestamp())
+        if not rows or str(rows[-1]['date'])[:10] != report_date.isoformat():
+            continue
+        row = rows[-1]
+        prior = rows[-2]['close'] if len(rows) > 1 else None
+        cards.append({**row, 'ticker': ticker, 'price': row['close'], 'source_date': report_date.isoformat(),
+                      'change': row['close'] - prior if prior else None,
+                      'change_pct': (row['close'] / prior - 1) * 100 if prior else None})
+    return {'spot_reference': cards, 'report_date': report_date.isoformat(), 'cutoff': cutoff.isoformat()}
 
 
 class AfterhoursContextPayload(BaseModel):
@@ -154,7 +205,7 @@ async def send_daily_tw_report_email(
         raise HTTPException(status_code=409, detail="報告檔案已變更，拒絕寄送不同版本。")
     subject = payload.subject or f"台股每日盤後 AI 交易策略報告｜{payload.report_date}"
     try:
-        claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries' / 'backend',
+        claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries',
             report_date=payload.report_date, recipients=recipients, markdown=markdown_text, html=html_text)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from urllib.parse import urlsplit
 
 
 EMAIL_STYLES = {
@@ -12,7 +13,7 @@ EMAIL_STYLES = {
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans TC','Microsoft JhengHei',Arial,sans-serif;"
         "line-height:1.55;"
     ),
-    "content": "max-width:1180px;margin:0 auto;padding:24px;",
+    "content": "max-width:1180px;margin:0 auto;padding:20px 14px;",
     "h1": "font-size:26px;line-height:1.25;margin:0 0 18px;color:#111827;font-weight:700;",
     "h2": "font-size:20px;margin:28px 0 12px;color:#111827;border-bottom:2px solid #d8dee9;padding-bottom:6px;font-weight:700;",
     "h3": "font-size:16px;margin:20px 0 10px;color:#111827;font-weight:700;",
@@ -20,19 +21,17 @@ EMAIL_STYLES = {
     "p": "margin:8px 0 12px;",
     "ul": "margin:8px 0 14px;padding-left:22px;",
     "li": "margin:4px 0;",
-    "table_wrap": "margin:12px 0 22px;background:#ffffff;max-width:100%;",
+    "table_wrap": "margin:12px 0 22px;background:#fff;max-width:100%;overflow-x:auto;",
     "table": (
         "border-collapse:collapse;width:100%;max-width:100%;table-layout:fixed;"
         "font-size:13px;border:1px solid #9ca3af;"
     ),
     "th": (
-        "border:1px solid #9ca3af;padding:8px 10px;text-align:left;vertical-align:top;"
-        "background:#eef2f7;color:#111827;font-weight:700;white-space:normal;"
-        "word-break:break-word;overflow-wrap:anywhere;"
+        "border-bottom:1px solid #9ca3af;padding:6px;text-align:left;vertical-align:top;"
+        "background:#eef2f7;overflow-wrap:anywhere;"
     ),
     "td": (
-        "border:1px solid #9ca3af;padding:8px 10px;text-align:left;vertical-align:top;"
-        "background:#ffffff;color:#1f2937;white-space:normal;word-break:break-word;overflow-wrap:anywhere;"
+        "border-bottom:1px solid #d8dee9;padding:6px;vertical-align:top;overflow-wrap:anywhere;"
     ),
     "code": "background:#eef2f7;border-radius:4px;padding:1px 4px;font-family:Consolas,'Courier New',monospace;",
     "a": "color:#2563eb;text-decoration:none;",
@@ -62,7 +61,14 @@ def inline_markdown_to_html(text: str) -> str:
 
     def replace_link(match: re.Match[str]) -> str:
         label = html.escape(match.group(1), quote=False)
-        url = html.escape(match.group(2), quote=True)
+        raw_url = match.group(2).strip()
+        try:
+            is_web = urlsplit(raw_url).scheme.lower() in {'http', 'https'}
+        except ValueError:
+            is_web = False
+        if not is_web:
+            return hold(label)
+        url = html.escape(raw_url, quote=True)
         return hold(
             f'<a href="{url}" target="_blank" rel="noopener noreferrer" style="{EMAIL_STYLES["a"]}">{label}</a>'
         )
@@ -82,6 +88,21 @@ def inline_markdown_to_html(text: str) -> str:
 
 def markdown_to_email_html(markdown_text: str, *, title: str = "每日盤後 AI 交易策略報告") -> str:
     lines = markdown_text.splitlines()
+    headings = {}
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('## '):
+            headings[index] = (f'section-{len(headings) + 1}', stripped[3:])
+    navigation = []
+    for key, label in (('今日結論', '今日結論'), ('優先觀察清單', '優先觀察'),
+                       ('訊號後績效', '訊號驗證'), ('新聞與事件雷達', '新聞與事件'),
+                       ('研究證據', '研究證據'), ('API/資料池檢查', '資料檢查')):
+        anchor = next((anchor for anchor, heading in headings.values() if key in heading), None)
+        if anchor:
+            navigation.append(f'<a href="#{anchor}" style="{EMAIL_STYLES["a"]}">{label}</a>')
+    navigation_position = next(iter(headings), None)
+    if len(headings) > 1 and next(iter(headings.values()))[1].startswith('0A)'):
+        navigation_position = list(headings)[1]
     body: list[str] = []
     paragraph: list[str] = []
     in_list = False
@@ -117,7 +138,10 @@ def markdown_to_email_html(markdown_text: str, *, title: str = "每日盤後 AI 
             if len(table_lines) >= 2 and is_markdown_table_separator(table_lines[1]):
                 headers = split_markdown_table_row(table_lines[0])
                 rows = [split_markdown_table_row(row) for row in table_lines[2:]]
-                body.append(f'<div style="{EMAIL_STYLES["table_wrap"]}"><table style="{EMAIL_STYLES["table"]}">')
+                table_style = EMAIL_STYLES['table']
+                if len(headers) >= 8:
+                    table_style += 'min-width:640px;'
+                body.append(f'<div style="{EMAIL_STYLES["table_wrap"]}"><table style="{table_style}">')
                 body.append(
                     "<thead><tr>"
                     + "".join(
@@ -150,8 +174,11 @@ def markdown_to_email_html(markdown_text: str, *, title: str = "每日盤後 AI 
             flush_paragraph()
             close_list()
             level = min(len(heading_match.group(1)), 4)
+            if i == navigation_position and navigation:
+                body.append('<p aria-label="報告章節">' + '　·　'.join(navigation) + '</p>')
+            anchor = f' id="{headings[i][0]}"' if i in headings else ''
             body.append(
-                f'<h{level} style="{EMAIL_STYLES[f"h{level}"]}">'
+                f'<h{level}{anchor} style="{EMAIL_STYLES[f"h{level}"]}">'
                 f"{inline_markdown_to_html(heading_match.group(2))}</h{level}>"
             )
             i += 1
@@ -176,6 +203,7 @@ def markdown_to_email_html(markdown_text: str, *, title: str = "每日盤後 AI 
         '<html lang="zh-Hant">\n'
         "<head>\n"
         '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
         f"<title>{escaped_title}</title>\n"
         "</head>\n"
         f'<body style="{EMAIL_STYLES["body"]}">\n'

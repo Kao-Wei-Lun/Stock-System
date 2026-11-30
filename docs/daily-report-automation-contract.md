@@ -12,9 +12,11 @@
 
 排程維持平日19:30、本機專案、原模型與收件人設定。使用專案 `venv/Scripts/python.exe`，先產製 context-only，再由 Codex 閱讀固定快照撰寫分析，最後以 `--require-snapshot` 寄送。主／備援腳本依共用官方股票年度日曆判斷；收到 skipped_market_closed 時應結束該次流程，不沿用舊 context 或繼續寄送。未知年份或無效日曆應停止並回報，不能自行假設平日開市。目前內附 2026 年；臨時休市仍須核對官方公告並更新覆寫檔，維護方式見 docs/trading-calendar-release-2026-10-12.md。
 
-分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。數值唯一來源為 JSON；優先讀取 decision_feedback、observation_plans、signal_backtest_summary。decision_feedback 提供盤中條件事件、近五次市場快照與股票廣度對照；觸發不是成交。保留 1／3／5／10 日實際價格訊號驗證，不把未成熟算失敗，不推算未提供的持倉或觸發價，不宣稱新策略已證實獲利。每日報告僅分析股票、ETF、基金、REIT 與現貨大盤；不加入期貨、選擇權、夜盤、任何模擬交易帳戶或 Bot、模擬持倉、模擬損益與勝率、計畫模擬成交績效、共用資金預算試算。這些研究資料只留在系統介面及研究紀錄；不得讀取舊 plan_evaluations 或其他研究檔案補進報告。其餘原有完整章節與風險提醒保留。
+分析第一行必須為 `<!-- snapshot_id: 快照中的完整ID -->`。新版 `ai_output_contract.schema_version` 為 `daily_report_memo_v1`。分析檔其餘內容寫單一 JSON 物件 `{"schema_version":"daily_report_memo_v1","evidence_ids":["既有編號"]}`，依優先程度排列 `afterhours_research_context.facts` 中的原始編號，最多 20 筆且不重複。沒有可用事實時清單寫 `[]`。程式依編號顯示固定事實並標記採用狀態，驗證失敗就使用固定摘要。舊版快照沿用其原有契約。
 
-產製階段會固定預覽，記錄 `log/report_snapshot_DATE.json`；正式階段驗證 context、preview 的 SHA-256 與 AI 的 snapshot_id，任何不符應重做整個快照與分析。`log/report_deliveries` 保存寄送狀態，只含雜湊與日期，不保存收件人。相同日期、內容與收件人集合不得重寄；pending_or_unknown 不能因逾時而自動解鎖，須先核對 SMTP 紀錄。確定尚未送出的失敗可人工留存舊紀錄後處理，不得自動刪除紀錄。
+報告保留 1／3／5／10 日實際價格訊號驗證，分別標示樣本範圍。盤中條件觸發屬觀察事件，未成熟樣本保留待驗證狀態。每日報告僅分析股票、ETF、基金、REIT 與現貨大盤。交易模擬、衍生品及個人資金研究留在系統介面及研究紀錄。保留原有完整章節與風險提醒。
+
+產製階段會固定預覽，記錄 `log/report_snapshot_DATE.json`。正式階段驗證 context、preview 的 SHA-256 與 AI 的 snapshot_id，任何不符應重做整個快照與分析。`log/report_deliveries` 為 CLI 直送與後端 API 的共用寄送紀錄，只保存狀態、日期及雜湊。相同交易日與收件範圍即使修改正文也會被攔下。同日的舊版紀錄省略了收件範圍，需人工查核。`pending_or_unknown` 須查核 SMTP 紀錄後再處理。確定尚未送出的失敗可人工留存舊紀錄後處理。
 
 `auto` 與 `backend` 寄送失敗均停止，避免 API 已成功寄出但回應逾時後再次 SMTP 寄送。SMTP DATA 開始後的錯誤及部分收件人拒收視為結果未明，不自動重試。context-only 及 dry-run 不寄信；測試不接觸真實收件人。
 
@@ -29,7 +31,9 @@
 
 報告腳本的本機 API 預設為 `http://127.0.0.1:8001`，避免 Windows 的 localhost 優先嘗試未監聽的 IPv6 位址而讓每次呼叫延遲；仍可透過 `QV_API_BASE` 或 `--base` 明確覆寫。
 
-報告讀取 K 線一律指定 `auto_sync=false`，只使用已入庫價格；缺少歷史驗證期間時保留未驗證，不在報告產製中觸發歷史回補。圖表與既有 API 的預設補資料行為保持相容。
+排程 19:30 開始等待。同日首次通過就緒檢查後，以實際開始產製 context 的時間為分析截止，併記預定時間與就緒檢查時間。同交易日已有凍結快照時沿用既定截止。缺少同日就緒證據的歷史重建以上限 19:30 截取，若缺舊版本則保留未驗證。
+
+報告內的選股、日 K、籌碼與現貨指數必須回應一致的報告日期與分析截止。專用唯讀端點只讀取截止前可能取得的現存版本；報告生成期間不觸發歷史回補。圖表的原有 API 仍可按其預設補資料。盤中追蹤若缺乏可驗證時間或超過截止，日報省略該快照。
 
 產生 context 前必須執行 `--wait-for-data-ready --min-stock-kline-ready-pct 99`，以報告日期的有效富邦普通股日 K 覆蓋率及當日 TWSE／TPEX 官方籌碼來源判定。歷史回補佇列、ETF 補檔與「曾經有日 K」不等於當日日報是否就緒。
 

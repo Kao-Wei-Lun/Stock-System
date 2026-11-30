@@ -91,11 +91,12 @@ def test_main_backend_send_mode_writes_report_before_calling_api(tmp_path, monke
 
     calls: list[dict[str, str]] = []
 
-    def fake_send_via_backend_email_api(*, base_url: str, report_date: str, to: str, subject: str):
+    def fake_send_via_backend_email_api(*, base_url: str, report_date: str, to: str, subject: str,
+                                        markdown: str, html: str):
         md_path = tmp_path / "log" / f"ai_daily_tw_report_{report_date}.md"
         html_path = tmp_path / "log" / f"ai_daily_tw_report_{report_date}.html"
-        assert md_path.exists()
-        assert html_path.exists()
+        assert md_path.read_text(encoding='utf-8') == markdown
+        assert html_path.read_text(encoding='utf-8') == html
         calls.append({"base_url": base_url, "report_date": report_date, "to": to, "subject": subject})
         return {
             "status": "sent",

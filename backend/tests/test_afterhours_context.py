@@ -42,6 +42,23 @@ def test_future_or_non_stock_plan_is_not_in_report():
     assert public_report_context({'a':{'net_pnl':50,'return_1d':1},'research_runs':[]})=={'a':{'return_1d':1}}
 
 
+def test_report_context_hides_conflicting_plan_thresholds_and_labels_draft():
+    day, cutoff = '2026-10-27', '2026-10-27T19:00:00+08:00'
+    plan = {'ticker': '2330.TW', 'instrument_type': 'stock', 'report_date': day,
+            'available_at': cutoff, 'plan_id': 'plan-id', 'revision': 1,
+            'target_session': '2026-10-28', 'evidence_status': 'verified',
+            'strategy_id': 'trend_pullback_recovery',
+            'conditions': {'status': 'watch_only', 'reference_price': 60.5,
+                           'invalidation_price': 60.52, 'max_entry_price': 60.6}}
+    saved = build_context(day, cutoff, {}, [plan], {}, [], [])
+    public = saved['watch_plans'][0]['conditions']
+    assert public['reference_price'] is None and public['invalidation_price'] is None
+    display = '\n'.join(context_lines(saved))
+    assert '待核對' in display and '趨勢拉回恢復' in display and '草稿' in display
+    assert '60.50' not in display and '60.52' not in display
+    assert plan['conditions']['invalidation_price'] == 60.52
+
+
 def test_final_sender_uses_same_validation_as_preview(tmp_path,monkeypatch):
     from pathlib import Path
     monkeypatch.syspath_prepend(str(Path(__file__).parents[2]/'scripts'))
@@ -53,6 +70,43 @@ def test_final_sender_uses_same_validation_as_preview(tmp_path,monkeypatch):
     (log/f'codex_ai_analysis_{day}.md').write_text('2330.TW 必漲99%',encoding='utf-8')
     report,_=sender._report_from_context_preview(day)
     assert '必漲' not in report and '固定事實摘要' in report and 'keep' in report
+
+
+def test_versioned_codex_memo_from_frozen_context_to_final_report(tmp_path, monkeypatch):
+    from scripts import send_daily_tw_report_email as sender
+    from scripts.daily_report.afterhours import evidence_memo_contract, report_memo
+    from scripts.daily_report.decision import snapshot_id
+
+    monkeypatch.setattr(sender, 'PROJECT_ROOT', tmp_path)
+    log = tmp_path / 'log'
+    log.mkdir()
+    research = context()
+    day = research['report_date']
+    saved = {'report_date': day, 'ai_output_contract': evidence_memo_contract(),
+             'afterhours_research_context': research}
+    saved['snapshot_id'] = snapshot_id(saved)
+    (log / f'codex_report_context_{day}.json').write_text(json.dumps(saved), encoding='utf-8')
+    sender._freeze_snapshot(day, f"# {saved['snapshot_id']}\n## 1A) 舊段落\n舊內容\n## 1B) 保留")
+
+    selected = research['facts'][1]
+    response = {'schema_version': saved['ai_output_contract']['schema_version'],
+                'evidence_ids': [selected['evidence_id']]}
+    analysis = f"<!-- snapshot_id: {saved['snapshot_id']} -->\n{json.dumps(response)}"
+    sender._codex_analysis_path(day).write_text(analysis, encoding='utf-8')
+    report, note = sender._report_from_context_preview(day, require_snapshot=True)
+    assert 'AI status=validated, facts=1' in note
+    assert 'AI 證據選讀已驗證' in report and '## 1B) 保留' in report
+    assert selected['text'] in report and research['facts'][0]['text'] not in report
+    assert '舊內容' not in report
+
+    for invalid in ({'evidence_ids': response['evidence_ids']},
+                    {**response, 'evidence_ids': response['evidence_ids'] * 2},
+                    {**response, 'evidence_ids': []}):
+        result = report_memo(json.dumps(invalid), saved)
+        assert result.status == 'fixed_facts'
+        assert research['facts'][0]['text'] in result.render()
+    without_evidence = {**saved, 'afterhours_research_context': {'status': 'unavailable'}}
+    assert report_memo(json.dumps({**response, 'evidence_ids': []}), without_evidence).status == 'unavailable'
 
 
 def test_context_api_get_is_read_only(client,monkeypatch,tmp_path):

@@ -31,8 +31,9 @@ try:
     from daily_report import scoring as report_scoring
     from daily_report.data_assembly import assemble_source_data
     from daily_report.validation import persist_and_validate_signals
-    from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
-    from daily_report.decision import decision_lines, snapshot_id
+    from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans, valid_long_thresholds
+    from daily_report.decision import decision_lines, research_details, snapshot_id
+    from daily_report.afterhours import evidence_memo_contract, fetch_report_context, report_memo, uses_evidence_memo
     from daily_report import evidence as report_evidence
     from daily_report.feedback import build_feedback
     from daily_report.security_names import freeze_names
@@ -43,8 +44,9 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report import scoring as report_scoring
     from scripts.daily_report.data_assembly import assemble_source_data
     from scripts.daily_report.validation import persist_and_validate_signals
-    from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans
-    from scripts.daily_report.decision import decision_lines, snapshot_id
+    from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans, valid_long_thresholds
+    from scripts.daily_report.decision import decision_lines, research_details, snapshot_id
+    from scripts.daily_report.afterhours import evidence_memo_contract, fetch_report_context, report_memo, uses_evidence_memo
     from scripts.daily_report import evidence as report_evidence
     from scripts.daily_report.feedback import build_feedback
     from scripts.daily_report.security_names import freeze_names
@@ -515,13 +517,16 @@ def _k_trade_plan(item: dict) -> str:
     l = latest.get("low")
     ma20 = item.get("ma20")
 
-    trigger = float(h) if isinstance(h, (int, float)) else None
-    stop = float(l) if isinstance(l, (int, float)) else None
-    if stop is not None and isinstance(ma20, (int, float)):
+    trigger = h
+    stop = l
+    if (isinstance(stop, (int, float)) and not isinstance(stop, bool)
+            and isinstance(ma20, (int, float)) and not isinstance(ma20, bool)):
         stop = max(stop, float(ma20))
 
-    trigger_text = _fmt_num(trigger, 2) if trigger is not None else "—"
-    stop_text = _fmt_num(stop, 2) if stop is not None else "—"
+    if not valid_long_thresholds(stop, trigger, trigger):
+        return "待核對：確認與失效價缺漏或順序不成立。"
+    trigger_text = _fmt_num(trigger, 2)
+    stop_text = _fmt_num(stop, 2)
     return f"確認：突破{trigger_text}且量不縮；失敗：跌破{stop_text}"
 
 
@@ -714,20 +719,22 @@ def _merge_chip_profile(item: dict, chip: dict) -> None:
 
 def _ensure_chip_profiles(base_url: str, candidates: list[dict]) -> None:
     seen: set[str] = set()
+    run = report_evidence.RUN.get()
     for item in candidates:
         ticker = str(item.get("ticker") or "").strip()
-        run = report_evidence.RUN.get()
         if not ticker or ticker in seen or (_has_chip_profile(item) and not run):
             continue
         seen.add(ticker)
         encoded = urllib.parse.quote(ticker, safe="")
-        date_query = '&date='+run['report_date'] if run else ''
-        payload = _fetch_optional_json(f"{base_url}/api/tw/chips/{encoded}/history?days=20{date_query}", timeout=25)
-        if isinstance(payload, dict):
-            if run:
-                chip = report_evidence.chip_evidence(payload,run['report_date'])
-                item['accumulation_profile']={**(item.get('accumulation_profile') or {}),'chip':chip}
-            else:
+        if run:
+            query = report_evidence.report_query(run, kind='chips', limit=20)
+            payload = _fetch_optional_json(f'{base_url}/api/reports/daily-tw/evidence/{encoded}?{query}', timeout=25)
+            frozen = payload if report_evidence.is_frozen_response(payload, run) else {}
+            chip = report_evidence.chip_evidence(frozen, run['report_date'])
+            item['accumulation_profile'] = {**(item.get('accumulation_profile') or {}), 'chip': chip}
+        else:
+            payload = _fetch_optional_json(f'{base_url}/api/tw/chips/{encoded}/history?days=20', timeout=25)
+            if isinstance(payload, dict):
                 _merge_chip_profile(item, _chip_profile_from_history_payload(payload))
 
 
@@ -1477,8 +1484,14 @@ def _data_status_warning_reasons(
 def _fetch_recent_daily_rows(base_url: str, ticker: str, *, period: str = "3mo") -> list[dict]:
     encoded = urllib.parse.quote(ticker, safe="")
     timeout = _env_int("DAILY_REPORT_KLINE_FETCH_TIMEOUT_SECONDS", 30, minimum=3, maximum=30)
-    # Report generation uses stored prices; missing history stays unavailable.
-    payload = _fetch_optional_json(f"{base_url}/api/kline/{encoded}?period={period}&interval=1d&auto_sync=false", timeout=timeout)
+    run = report_evidence.RUN.get()
+    if run:
+        query = report_evidence.report_query(run, kind='prices', limit=60)
+        payload = _fetch_optional_json(f'{base_url}/api/reports/daily-tw/evidence/{encoded}?{query}', timeout=timeout)
+        if not report_evidence.is_frozen_response(payload, run):
+            return []
+    else:
+        payload = _fetch_optional_json(f'{base_url}/api/kline/{encoded}?period={period}&interval=1d&auto_sync=false', timeout=timeout)
     rows = payload.get("data") or []
     valid_rows: list[dict] = []
     if not isinstance(rows, list):
@@ -1486,7 +1499,6 @@ def _fetch_recent_daily_rows(base_url: str, ticker: str, *, period: str = "3mo")
     for row in rows:
         if not isinstance(row, dict):
             continue
-        run = report_evidence.RUN.get()
         if run and str(row.get('date',''))[:10] > run['report_date']:
             continue
         close = _to_float(row.get("close"))
@@ -2257,58 +2269,17 @@ def _build_codex_analysis_context(
         "report_date": report_date,
         "market_session": calendar.session(report_date),
         "codex_analysis_output_path": str(_codex_automation_analysis_path(report_date)),
-        "ai_output_contract": {
-            "scope": REPORT_SCOPE,
-            "allowed_sections": [
-                "一句話結論",
-                "主線排序",
-                "K線結構判讀",
-                "優先觀察標的",
-                "反證與降權",
-                "明日盯盤劇本",
-                "今日不做什麼",
-            ],
-            "avoid_duplicate_sections": [
-                "可能轉強族群",
-                "ETF / 基金 / REIT 候選",
-                "新聞與事件雷達",
-                "隔日三情境交易策略",
-                "完整候選表",
-            ],
-            "decision_limits": {
-                "max_themes": 3,
-                "max_stocks": 5,
-                "max_etf_fund_reit": 3,
-                "max_rejection_points": 5,
-            },
-            "primary_evidence": [
-                "decision_feedback",
-                "observation_plans",
-                "graded_candidates",
-                "electronic_theme_rotation",
-                "theme_rotation",
-                "candidates.kline_structure",
-                "candidates.technical_profile",
-                "candidates.daily_bars_1m",
-                "candidates.news_event_digest",
-                "signal_backtest_summary",
-                "news_packet",
-            ],
-            "note": "AI section is a decision memo: rank, select, reject, and define invalidation. Deterministic tables remain the single source of tabular truth later in the report.",
-        },
+        "ai_output_contract": evidence_memo_contract(),
         "data_policy": {
             "history_days_per_candidate": history_days,
             "ai_candidate_ticker_count": len(ticker_pool),
             "ai_candidate_tickers": [item.get("ticker") for item in ticker_pool],
-            "note": "AI receives at least one month of compact daily bars, technical profiles, news packet, and computed scores for every ticker in candidates; top graded watchlist names are prioritized before supplemental lists.",
+            "note": "Frozen deterministic candidate evidence retained for report review; the AI memo only selects fact IDs.",
         },
         "memo_policy": {
-            "style": "盤後決策 Memo，不重述表格，不寫固定模板句。",
-            "must_explain": ["為什麼列入", "如果判斷錯了看什麼反證", "隔日只觀察哪些價格或條件"],
-            "feedback_rule": "優先解釋 decision_feedback 中昨日計畫的觸發／失效與近3至5次快照變化；盤中事件不是成交，未成熟或缺資料不推算勝率。",
-            "watchlist_only": "候選標的是觀察清單，不是買賣建議。",
-            "security_name_rule": "標的請顯示名稱（完整代碼）；缺名稱時使用 security_names 的對照，仍缺少則註明名稱待補，不可猜測公司名稱。",
-            "kline_rule": "K線型態只能根據 kline_structure、technical_profile 與 daily_bars_1m 判讀，不可自行補價格；輸出時優先使用 *_label 與 risk_flag_labels，不要把工程 enum 直接寫進報告。",
+            'watchlist_only': '候選標的僅供觀察。',
+            'scope': REPORT_SCOPE,
+            'rule': 'AI 只挑選已封存的證據編號；報告由程式輸出來源事實。',
         },
         "coverage": coverage,
         "history_status_counts": dict(status_counts),
@@ -2466,9 +2437,12 @@ def _call_openai_for_codex_analysis(context: dict) -> tuple[str | None, str | No
         "請根據以下程式篩選後的候選標的與近一個月資料，寫出可放進每日報告的 Codex/AI 盤後決策 Memo。\n\n"
         + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     )
-    if (context.get('afterhours_research_context') or {}).get('schema_version')=='afterhours_research_context_v1':
-        instructions='只能從提供的facts選出最需要閱讀的evidence_id，最多20筆。只輸出JSON物件 {"evidence_ids":["既有編號"]}，不得增加欄位、文字、數字或改寫事實。'
-        user_text=json.dumps(context['afterhours_research_context']['facts'],ensure_ascii=False)
+    if uses_evidence_memo(context):
+        instructions = context.get('ai_output_contract', {}).get('instructions') or (
+            '只能從提供的 facts 選出最需要閱讀的 evidence_id，最多 20 筆。'
+            '只輸出 JSON 物件 {"evidence_ids":["既有編號"]}，不得增加欄位或改寫事實。')
+        facts = (context.get('afterhours_research_context') or {}).get('facts', [])
+        user_text = json.dumps({'facts': facts}, ensure_ascii=False)
     payload = {
         "model": model,
         "instructions": instructions,
@@ -2496,18 +2470,18 @@ def _call_openai_for_codex_analysis(context: dict) -> tuple[str | None, str | No
 def _codex_analysis_section(context: dict) -> list[str]:
     report_date = str(context.get("report_date") or _now_tw().strftime("%Y-%m-%d"))
     automation_text, automation_path = _read_codex_automation_analysis(report_date)
-    afterhours=context.get('afterhours_research_context') or {}
-    if afterhours.get('schema_version')=='afterhours_research_context_v1':
-        try:
-            from daily_report.afterhours import validated_memo
-        except ImportError:
-            from scripts.daily_report.afterhours import validated_memo
+    if uses_evidence_memo(context):
         # Only evidence IDs are accepted for the new section. Fixed candidate
         # tables remain authoritative, never model-authored prices.
-        text=automation_text
-        if not text and _env_flag_auto('DAILY_REPORT_AI_ANALYSIS_ENABLED',default='auto')!='false' and os.environ.get('OPENAI_API_KEY'):
-            text,_error=_call_openai_for_codex_analysis(context)
-        return ['## 1A) Codex/AI 綜合分析',validated_memo(text or '',afterhours,name_context=context),'']
+        text = automation_text
+        snapshot = context.get('snapshot_id')
+        if snapshot and f'<!-- snapshot_id: {snapshot} -->' not in (text or ''):
+            text = None
+        if (not text and (context.get('afterhours_research_context') or {}).get('facts')
+                and _env_flag_auto('DAILY_REPORT_AI_ANALYSIS_ENABLED', default='auto') != 'false'
+                and os.environ.get('OPENAI_API_KEY')):
+            text, _error = _call_openai_for_codex_analysis(context)
+        return ['## 1A) Codex/AI 綜合分析', report_memo(text, context).render(), '']
     if automation_text and not automation_text.startswith("Codex analysis file read failed:"):
         sanitized_text, _removed = _sanitize_codex_analysis_text(automation_text)
         return [
@@ -3620,6 +3594,7 @@ def _signal_backtest_summary_lines(title: str, summary: dict, *, error: str | No
     lines.append("")
     lines.append("- 命中率只統計已有後續交易日可驗證的訊號；今日新訊號會先保存，等後續交易日再納入績效。")
     lines.append("- 本節為訊號收盤後價格觀察，未扣執行成本，不等於可成交交易報酬。")
+    lines.append(f"- 樣本為近 {summary.get('lookback_signal_days', 0)} 個訊號交易日的逐筆日報紀錄，納入 {summary.get('evaluated_signal_count', 0)} 筆。")
     for days, samples in summary.get("horizon_samples", {}).items():
         lines.append(f"- {days}日：成熟{samples.get('mature', 0)}筆；尚未成熟／缺資料{samples.get('pending', 0)}筆。")
     if summary.get("omitted_signal_count"):
@@ -3954,8 +3929,9 @@ def _dated_coverage_markdown(coverage, *, details=False):
     return lines
 
 
-def build_report(*, base_url: str, report_date: str) -> str:
-    run = report_evidence.begin(_report_log_dir(), report_date)
+def build_report(*, base_url: str, report_date: str, readiness_checked_at=None, frozen_cutoff=None) -> str:
+    run = report_evidence.begin(_report_log_dir(), report_date,
+                                readiness_checked_at=readiness_checked_at, frozen_cutoff=frozen_cutoff)
     token = report_evidence.RUN.set(run)
     try:
         return _build_report(base_url=base_url,report_date=report_date)
@@ -4190,10 +4166,6 @@ def _build_report(*, base_url: str, report_date: str) -> str:
         codex_context = report_evidence.attach(codex_context)
         if os.environ.get('AFTERHOURS_REPORT_ENABLED','true').lower() not in ('false','0','no'):
             try:
-                try:
-                    from daily_report.afterhours import fetch_report_context
-                except ImportError:
-                    from scripts.daily_report.afterhours import fetch_report_context
                 codex_context['afterhours_research_context'] = fetch_report_context(
                     _http_json,base_url,{'report_date':report_date,'cutoff':cutoff,
                                'source_quality':codex_context.get('source_completeness',[]),
@@ -4247,7 +4219,11 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     lines.append(f"# 每日盤後 AI 交易策略報告（台股）｜{report_date}")
     lines.append(f"生成時間（台北）：{dt_tw}")
     lines.append("")
-    lines.extend(decision_lines(codex_context, degraded=data_pool_incomplete or bool(codex_context_error)))
+    lines.extend(decision_lines(
+        codex_context, degraded=data_pool_incomplete or bool(codex_context_error),
+        market_summary=_market_context_value_label(market_context.get('regime'), _MARKET_REGIME_LABELS),
+        move_details=True,
+    ))
 
     if data_pool_incomplete:
         lines.append("## 0) 資料狀態警示")
@@ -4447,7 +4423,7 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     lines.append("## 10) 隔日三情境交易策略")
     lines.append("### A. 進攻（突破續強）")
     lines.append("- 進場：候選股「突破今日高點」且量能不縮（若系統判定量能放大更佳）")
-    lines.append("- 停損：跌破 MA20 或跌破今日低點（以較高者為準）")
+    lines.append("- 失效：依已核對的個別失效價；失效價無法低於確認價時，該標的先列待核對。")
     lines.append("- 停利：分批（1R 先回收、2R 再減碼），或跌破5日/10日線再退出")
     lines.append("- 資金控管：單筆風險 0.3%~0.8% 資金；高相關 ETF 限制同向曝險")
     lines.append("- 不交易：開盤直接跳空大幅超過突破價且量縮/急拉長上影")
@@ -4463,7 +4439,9 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     lines.append("- 行動：只保留觀察清單，等待「突破確認」或「回測不破」再出手")
     lines.append("")
 
-    lines.append("## 附錄 A) API/資料池檢查")
+    lines.extend(['## 附錄 A) 研究證據與樣本明細', ''])
+    lines.extend(research_details(codex_context))
+    lines.append("## 附錄 B) API/資料池檢查")
     lines.append(f"- API Base: {base_url}")
     lines.append(
         f"- GET /api/tw/universe/coverage?interval=1d：全商品歷史維護覆蓋率（非當日日報就緒率）={_fmt_num(cov_pct,2)}%（{covered_count}/{universe_count}），"

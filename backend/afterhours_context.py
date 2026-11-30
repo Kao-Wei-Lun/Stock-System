@@ -10,11 +10,15 @@ from stock_bar_time import TZ
 from stock_minute_dataset import aware,digest,encoded
 from afterhours_review import daily_review
 from isolated_io import run_io
+from report_validation import valid_long_thresholds
 
 VERSION='afterhours_research_context_v1'
 KINDS=('stock','etf','etn','fund','reit')
 PREPARE_TIME=time(18,45)
 RISK='候選僅供觀察，不保證獲利；缺漏、成本、跳空與流動性會改變實際結果。成交額不是淨流入。'
+PLAN_LABELS = {'heat_breakout_retest': '熱區突破回測', 'trend_pullback_recovery': '趨勢拉回恢復',
+               'sector_broadening': '族群廣度擴散', 'baseline_opening_retest': '開盤區間回測'}
+PLAN_PRICE_KEYS = ('invalidation_price', 'reference_price', 'max_entry_price')
 
 
 def pick(row,keys):return {k:row[k] for k in keys if k in row}
@@ -23,9 +27,17 @@ def pick(row,keys):return {k:row[k] for k in keys if k in row}
 def public_plan(p,cutoff):
     if p.get('instrument_type')!='stock' or not re.fullmatch(r'[0-9]{4,6}[A-Z]?\.TW(?:O)?',p.get('ticker','')):return None
     if not p.get('available_at') or aware(p['available_at'])>aware(cutoff):return None
+    conditions = pick(p.get('conditions', {}), ('status', *PLAN_PRICE_KEYS, 'opening_range_required', 'reasons'))
+    prices = tuple(conditions.get(key) for key in PLAN_PRICE_KEYS)
+    awaiting_opening_range = conditions.get('opening_range_required') and all(price is None for price in prices)
+    if conditions and not awaiting_opening_range and not valid_long_thresholds(*prices):
+        reasons = list(conditions.get('reasons') or [])
+        conditions.update(dict.fromkeys(PLAN_PRICE_KEYS))
+        conditions.update(status='unavailable', opening_range_required=False,
+                          reasons=[*reasons, 'price_thresholds_unverified'])
     return {**pick(p,('plan_id','revision','ticker','instrument_type','strategy_id','target_session','report_date','created_at','available_at','evidence_status','evidence_reasons')),
             'admission':'frozen' if p.get('freeze_event') else 'draft',
-            'conditions':pick(p.get('conditions',{}),('status','reference_price','invalidation_price','max_entry_price','opening_range_required','reasons')),
+            'conditions':conditions,
             'state':pick(p.get('latest_event',{}),('lifecycle_status','signal_status','quality','reason_code','observed_at','bar_end'))}
 
 
@@ -89,8 +101,20 @@ def build_context(day,cutoff,reviews,plans,quality,source_quality,validation,*,m
         if value['status']=='available':
             fact(f"{labels[kind]}：有連續採樣 {summary.get('observed_minutes','未知')} 分鐘，不能推定全時段完整。",[value['data_revision']])
         else:fact(f"{labels[kind]}：缺少可用封存，無法判定當日活躍機會。",[value.get('data_revision')])
-    for p in result['watch_plans'][:5]:
-        c=p['conditions'];fact(f"{p['ticker']} 第 {p['revision']} 版，目標 {p['target_session']}；確認價 {c.get('reference_price') or '等待完整開盤區間'}，失效價 {c.get('invalidation_price') or '等待完整開盤區間'}，不追價上限 {c.get('max_entry_price') or '開盤高點加半個ATR'}；證據 {p['evidence_status']}。",[p['plan_id'],p['revision']])
+    for plan in result['watch_plans'][:5]:
+        conditions = plan['conditions']
+        stop, trigger, cap = (conditions.get(key) for key in PLAN_PRICE_KEYS)
+        if valid_long_thresholds(stop, trigger, cap):
+            thresholds = f'確認價 {trigger:.2f}，失效價 {stop:.2f}，不追價上限 {cap:.2f}'
+        elif conditions.get('opening_range_required'):
+            thresholds = '等待完整開盤區間後確認價格'
+        else:
+            thresholds = '待核對，缺少順序有效的價格條件'
+        strategy = PLAN_LABELS.get(plan.get('strategy_id'), '觀察計畫')
+        admission = '已凍結' if plan['admission'] == 'frozen' else '草稿'
+        quality = '可核對' if plan['evidence_status'] == 'verified' else '資料不足'
+        fact(f"{plan['ticker']} {strategy}第 {plan['revision']} 版（{admission}），目標 {plan['target_session']}；"
+             f"{thresholds}；來源證據 {quality}。", [plan['plan_id'], plan['revision']])
     fact(RISK,['risk_notice']);result['facts']=facts
     result['data_revision']=digest(result)
     return result

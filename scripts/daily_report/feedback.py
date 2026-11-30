@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from statistics import mean, median
 from zoneinfo import ZoneInfo
+from .evidence import RUN, parse_aware
 from .scope import public_report_context
 
 
@@ -66,9 +67,16 @@ def build_feedback(log_dir, context):
     intraday = {'status': 'unavailable', 'items': [], 'events': [], 'notice': '尚無當日盤中追蹤紀錄，不能判定沒有機會'}
     if path.exists():
         try:
-            intraday = public_report_context(json.loads(path.read_text(encoding='utf-8')))
-            if str(intraday.get('as_of', ''))[11:16] < '13:31':
-                warnings.append('盤中追蹤尚未涵蓋收盤，不能視為完整日內紀錄')
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            run = RUN.get()
+            observed = parse_aware(saved.get('as_of'))
+            cutoff = parse_aware(run['analysis_cutoff']) if run else None
+            if cutoff and (not observed or observed > cutoff or observed.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat() != day):
+                warnings.append('盤中追蹤快照缺少可驗證時間或晚於分析截止，未納入報告。')
+            else:
+                intraday = public_report_context(saved)
+                if observed and observed.astimezone(ZoneInfo('Asia/Taipei')).strftime('%H:%M') < '13:31':
+                    warnings.append('盤中追蹤尚未涵蓋收盤，不能視為完整日內紀錄')
         except ValueError:
             warnings.append('盤中追蹤快照無法讀取')
     breadth_history = []

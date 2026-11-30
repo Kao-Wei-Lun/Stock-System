@@ -6,7 +6,7 @@ from collections import Counter
 import hashlib
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 try:
     from .security_names import security_label
 except ImportError:  # Standalone diagnostic loaders.
@@ -16,12 +16,44 @@ RUN = ContextVar('daily_report_evidence', default=None)
 TZ = ZoneInfo('Asia/Taipei')
 
 
-def begin(folder, day):
+def parse_aware(value):
+    try:
+        result = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        return None
+    return result if result.tzinfo is not None and result.utcoffset() is not None else None
+
+
+def begin(folder, day, *, readiness_checked_at=None, frozen_cutoff=None):
     now = datetime.now(TZ)
-    cutoff = min(now, datetime.fromisoformat(day+'T19:30:00+08:00'))
+    scheduled = datetime.fromisoformat(day+'T19:30:00+08:00')
+    cutoff = min(now, scheduled)
+    basis = 'scheduled_limit'
+    readiness = parse_aware(readiness_checked_at)
+    if frozen_cutoff:
+        frozen = parse_aware(frozen_cutoff)
+        if not frozen or frozen > now or str(frozen.astimezone(TZ).date()) != day:
+            raise ValueError('已凍結的分析截止時間與報告日期不符')
+        cutoff, basis = frozen, 'prior_frozen_context'
+    elif (readiness and readiness <= now and str(now.date()) == day
+          and readiness.astimezone(TZ).date() == now.date()):
+        # Same-day reports may wait for K-line and chip data after the scheduled start.
+        cutoff, basis = now, 'actual_ready_context'
     return {'report_date':day,'analysis_cutoff':cutoff.isoformat(),'fetched_at':now.isoformat(),
+            'scheduled_cutoff':scheduled.isoformat(), 'cutoff_basis':basis,
+            'readiness_checked_at':readiness.isoformat() if readiness else None,
             'mode':'historical_reconstruction' if str(now.date())>day else 'daily_observation',
             'run_id':now.strftime('%Y%m%dT%H%M%S%f'), 'folder':str(folder),'sources':[]}
+
+
+def report_query(run, **params):
+    return urlencode({'report_date': run['report_date'], 'cutoff': run['analysis_cutoff'], **params})
+
+
+def is_frozen_response(payload, run):
+    expected = parse_aware(run['analysis_cutoff'])
+    return (isinstance(payload, dict) and payload.get('report_date') == run['report_date']
+            and expected is not None and parse_aware(payload.get('cutoff')) == expected)
 
 
 def record(url, value=None, error=None):
@@ -57,14 +89,18 @@ def chip_evidence(payload, day):
 
 def attach(context):
     day=context['report_date'];run=RUN.get() or begin('.',day)
-    context['evidence_contract']={k:run[k] for k in ('report_date','analysis_cutoff','fetched_at','mode','run_id')}
+    fields = ('report_date', 'analysis_cutoff', 'scheduled_cutoff', 'cutoff_basis',
+              'readiness_checked_at', 'fetched_at', 'mode', 'run_id')
+    context['evidence_contract'] = {key: run.get(key) for key in fields}
     context['evidence_contract']['notice']='歷史重建按資料日期截取，無當時封存證據者不宣稱可重現當時決策；修訂另存版本。'
     cs=context.get('candidates',[]);intraday=(context.get('decision_feedback') or {}).get('intraday') or {}
     coverage=(context.get('coverage') or {}).get('report_date_coverage') or {}
     sources=[]
     def add(name,valid,total,status,reason,cutoff=None):
         sources.append({'name':name,'target_date':day,'valid':valid,'expected':total,'status':status,'reason':reason,'cutoff':cutoff})
-    add('日K',coverage.get('latest_covered_count'),coverage.get('required_traded_count'),'available' if coverage.get('report_ready_coverage_pct')==100 else 'partial','具證據排除非應交易標的',day)
+    observed_sync = coverage.get('observed_basis') == 'generation_time_sync_status'
+    day_k_note = '生成時讀回的同步狀態；價格版本另外依分析截止查核。' if observed_sync else '具證據排除非應交易標的'
+    add('日K',coverage.get('latest_covered_count'),coverage.get('required_traded_count'),'available' if coverage.get('report_ready_coverage_pct')==100 else 'partial',day_k_note, coverage.get('observed_at') if observed_sync else day)
     items=intraday.get('items',[])
     add('分鐘確認',sum(i.get('quality')=='current' for i in items),len(items),'partial' if any(i.get('quality')!='current' for i in items) else 'available' if items else 'unavailable','缺棒／過期／衝突不算無機會',intraday.get('as_of'))
     chips=[c.get('chip') or {} for c in cs]
@@ -101,13 +137,10 @@ def before_cutoff(records, cutoff):
     result=[]
     limit=datetime.fromisoformat(cutoff)
     for row in records:
-        text=row.get('published_at')
-        try:
-            stamp=datetime.fromisoformat(str(text).replace('Z','+00:00'))
-            if stamp.tzinfo is not None and stamp<=limit:
-                result.append({**row,'publication_status':'verified_timestamp'})
-        except (ValueError,TypeError):
-            pass
+        published = parse_aware(row.get('published_at'))
+        available = parse_aware(row.get('available_at')) if row.get('available_at') is not None else published
+        if published and available and max(published, available) <= limit:
+            result.append({**row,'publication_status':'verified_timestamp'})
     run=RUN.get()
     if run:run['unverified_or_late_news']=run.get('unverified_or_late_news',0)+len(records)-len(result)
     return result
@@ -119,7 +152,12 @@ def lines(context):
     for s in context.get('source_completeness',[]):
         rows.append(f"| {s['name']} | {s['valid'] if s['valid'] is not None else '未知'}／{s['expected'] if s['expected'] is not None else '未知'} | {labels.get(s['status'],'待確認')} | {s.get('cutoff') or '未提供'}；{s['reason']} |")
     contract=context.get('evidence_contract') or {}
-    rows += ['',f"- 分析截止：{contract.get('analysis_cutoff','未提供')}；版本：{contract.get('run_id','未建立')}。",f"- {contract.get('notice','來源缺漏不補零。')}"]
+    rows += ['', f"- 分析截止：{contract.get('analysis_cutoff','未提供')}；版本：{contract.get('run_id','未建立')}。"]
+    if contract.get('cutoff_basis') == 'actual_ready_context':
+        rows.append(f"- 預定排程時間 {contract['scheduled_cutoff']}；資料就緒檢查 {contract['readiness_checked_at']}。")
+    elif contract.get('cutoff_basis') == 'prior_frozen_context':
+        rows.append('- 使用首次凍結的截止時間，重新產製時保留相同的可知資料範圍。')
+    rows.append(f"- {contract.get('notice','來源缺漏不補零。')}")
     f=context.get('opportunity_funnel') or {}
     rows += ['','### 機會篩選流程','',f"- 全市場有效樣本 {f.get('valid_market_sample','未知')} → 入選 {f.get('discovery_eligible','未知')} → 分鐘追蹤 {f.get('tracked','未知')} → 分鐘品質合格 {f.get('minute_current','未知')} → 條件已觸發 {f.get('confirmed_observations','未知')}。各層可能含不同批次，並非轉換率。"]
     for reason,count in f.get('rejection_reasons',{}).items(): rows.append(f'- 次日未建計畫：{reason}，{count} 檔。')

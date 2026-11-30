@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import os
 from typing import Any, Callable
-from .evidence import RUN
+from .evidence import RUN, is_frozen_response, report_query
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ def assemble_source_data(
     http_json: Callable[..., object],
 ) -> DailyReportSourceData:
     """Fetch required sources fail-fast and optional sources independently."""
+    run = RUN.get()
     screener_limit = _env_int("DAILY_REPORT_SCREENER_LIMIT", 200, minimum=20, maximum=500)
     momentum_limit = _env_int("DAILY_REPORT_MOMENTUM_SCREENER_LIMIT", 350, minimum=20, maximum=500)
     coverage_value = http_json(f"{base_url}/api/tw/universe/coverage?interval=1d", timeout=30)
@@ -49,7 +51,9 @@ def assemble_source_data(
     coverage = coverage_value if isinstance(coverage_value, dict) else {}
     try:
         dated = http_json(f"{base_url}/api/tw/universe/analysis-coverage?interval=1d&date={report_date}", timeout=30)
-        coverage['report_date_coverage'] = dated if isinstance(dated, dict) else {}
+        coverage['report_date_coverage'] = ({**dated, 'observed_at': datetime.now(timezone.utc).isoformat(),
+                                             'observed_basis': 'generation_time_sync_status'}
+                                            if isinstance(dated, dict) and dated else {})
     except Exception:
         coverage['report_date_coverage'] = {}
     history_status = history_value if isinstance(history_value, dict) else {}
@@ -80,6 +84,8 @@ def assemble_source_data(
         # an unrelated scoring formula or describe an empty scan as success.
         screener_value = {"items": [], "source_error": f"選股來源不可用：{type(exc).__name__}"}
     screener = screener_value if isinstance(screener_value, dict) else {}
+    if run and not screener.get('source_error') and not _screen_matches_cutoff(screener, run):
+        screener = {'items': [], 'source_error': '選股來源未證實符合本次報告截止時間。'}
     market_context = screener.get("market_context")
     if not isinstance(market_context, dict):
         market_context = {}
@@ -101,18 +107,21 @@ def assemble_source_data(
             },
             timeout=180,
         )
-        if isinstance(momentum_value, dict):
+        if isinstance(momentum_value, dict) and (not run or _screen_matches_cutoff(momentum_value, run)):
             momentum_candidates_raw = list(momentum_value.get("items") or [])
     except Exception:  # noqa: BLE001 - optional momentum pool
         momentum_candidates_raw = []
 
     taifex: dict | None = None  # Legacy field now holds stock-index cards only.
     try:
+        spot_path = (f'/api/reports/daily-tw/spot-reference?{report_query(run)}' if run
+                     else f'/api/market/spot-reference?date={report_date}')
         taifex_value = http_json(
-            f"{base_url}/api/market/spot-reference?date={report_date}",
+            base_url + spot_path,
             timeout=15,
         )
-        taifex = taifex_value if isinstance(taifex_value, dict) else None
+        if isinstance(taifex_value, dict) and (not run or is_frozen_response(taifex_value, run)):
+            taifex = taifex_value
     except Exception:  # noqa: BLE001 - report can render without TAIFEX
         taifex = None
 
@@ -132,3 +141,9 @@ def assemble_source_data(
         taifex=taifex,
         structured=structured,
     )
+
+
+def _screen_matches_cutoff(payload, run):
+    metadata = payload.get('point_in_time') or {}
+    filters = payload.get('filters') or {}
+    return is_frozen_response({'report_date': filters.get('report_date'), 'cutoff': metadata.get('cutoff')}, run)

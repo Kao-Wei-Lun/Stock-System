@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 
 REQUIRED_DAILY_TW_REPORT_SECTIONS = (
     "API/資料池檢查",
@@ -33,3 +35,12 @@ def validate_daily_tw_report_sections(markdown_text: str) -> None:
     missing = missing_daily_tw_report_sections(markdown_text)
     if missing:
         raise ValueError("Daily TW report is missing required sections: " + ", ".join(missing))
+
+
+def valid_long_thresholds(stop, trigger, cap) -> bool:
+    """Check long-side price ordering both at source and the report's shown precision."""
+    values = (stop, trigger, cap)
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+        return False
+    shown_stop, shown_trigger, shown_cap = (float(f'{value:.2f}') for value in values)
+    return 0 < stop < trigger <= cap and 0 < shown_stop < shown_trigger <= shown_cap

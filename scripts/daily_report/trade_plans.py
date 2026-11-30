@@ -6,6 +6,11 @@ import json
 import math
 from pathlib import Path
 
+try:
+    from report_validation import valid_long_thresholds
+except ModuleNotFoundError:  # pragma: no cover - standalone package import
+    from backend.report_validation import valid_long_thresholds
+
 PLAN_VERSION = "stock-observation-v1"
 
 
@@ -54,13 +59,14 @@ def build_stock_plan(signal: dict, bars: list[dict], report_date: str) -> dict:
     strategy = "stock_compression_breakout" if breakout else "stock_trend_pullback"
     trigger = float(last["high"])
     stop = min(float(r["low"]) for r in rows[-3:])
-    if not 0 < stop < trigger:
+    cap = round(min(trigger * 1.015, trigger + .5 * (trigger - stop)), 4)
+    if not valid_long_thresholds(stop, trigger, cap):
         return {**base, "reasons": ["無法建立有效風險距離"]}
     identity = f"{signal.get('ticker')}:{strategy}:{PLAN_VERSION}:{report_date}"
     return {**base, "plan_id": hashlib.sha256(identity.encode()).hexdigest()[:20],
             "setup_id": hashlib.sha256(f"{signal.get('ticker')}:{strategy}:{high20}:{low20}".encode()).hexdigest()[:20],
             "strategy_id": strategy, "execution_status": "pending_trigger",
-            "entry_trigger": trigger, "max_entry_price": round(min(trigger * 1.015, trigger + .5 * (trigger - stop)), 4),
+            "entry_trigger": trigger, "max_entry_price": cap,
             "stop_price": stop, "expiry_trading_bars": 3, "max_holding_bars": 10,
             "target_r_multiple": 2.0, "target_basis": "固定2R出場研究假設，非預測目標價",
             "fee_rate_per_side": .001425, "sell_tax_rate": .003, "slippage_rate": .001,
