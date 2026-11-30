@@ -74,6 +74,25 @@ async def test_failed_scan_can_be_retried(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_different_live_filters_share_market_inputs(monkeypatch):
+    module._screen_cache.clear()
+    database = SimpleNamespace(
+        list_macro_snapshots=AsyncMock(return_value=[]),
+        list_screenable_tickers=AsyncMock(return_value=[]),
+        get_tw_universe_coverage=AsyncMock(return_value={'universe_count': 2000}),
+    )
+    monkeypatch.setattr(module, 'db', database)
+    engine = ScreenerEngine()
+    results = await asyncio.gather(engine.run({'market': 'TW', 'search': '2330'}),
+                                   engine.run({'market': 'TW', 'search': '8069'}))
+    database.list_screenable_tickers.assert_awaited_once_with(limit=5000)
+    database.get_tw_universe_coverage.assert_awaited_once_with('1d')
+    assert [result['filters']['search'] for result in results] == ['2330', '8069']
+    assert results[0]['data_coverage'] == results[1]['data_coverage']
+    module._screen_cache.clear()
+
+
+@pytest.mark.anyio
 async def test_cache_starts_after_slow_scan_and_expires_after_completion(monkeypatch):
     module._screen_cache.clear()
     clock = [100.0]

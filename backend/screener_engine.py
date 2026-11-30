@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import mean
 from typing import Any, Dict, List, Optional
 
+from cache import AsyncTTLCache
 from data_fetcher import normalize_ticker
 from database import db
 from macro_regime import build_macro_summary
@@ -985,6 +986,17 @@ class ScreenerEngine:
     def __init__(self):
         self._inflight = {}
         self._compute_slots = asyncio.Semaphore(2)
+        self._live_market_inputs = AsyncTTLCache(ttl_seconds=30, max_entries=2)
+
+    async def _read_tw_coverage(self):
+        try:
+            value = await self._live_market_inputs.get_or_load(
+                'coverage', lambda: asyncio.wait_for(db.get_tw_universe_coverage('1d'), 5),
+            )
+            return {'tw': value}
+        except Exception:
+            # Coverage is supplementary. Slow telemetry must not block the scan.
+            return {}
 
     async def run(self, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         normalized = normalize_screener_filters(filters)
@@ -1057,14 +1069,16 @@ class ScreenerEngine:
         if cached and now - cached[0] < SCREEN_CACHE_TTL_SECONDS:
             return cached[1]
 
-        universe_limit = 5000 if normalized_filters["market"] in {"TW", "ALL"} else 500
-        universe = await db.list_screenable_tickers(limit=universe_limit)
-        data_coverage: Dict[str, Any] = {}
-        if normalized_filters["market"] in {"TW", "ALL"}:
-            try:
-                data_coverage["tw"] = await db.get_tw_universe_coverage("1d")
-            except Exception:
-                data_coverage = {}
+        includes_tw = normalized_filters["market"] in {"TW", "ALL"}
+        universe_limit = 5000 if includes_tw else 500
+        if includes_tw and not report_date:
+            universe, data_coverage = await asyncio.gather(
+                self._live_market_inputs.get_or_load('universe', lambda: db.list_screenable_tickers(limit=universe_limit)),
+                self._read_tw_coverage(),
+            )
+        else:
+            universe = await db.list_screenable_tickers(limit=universe_limit)
+            data_coverage = await self._read_tw_coverage() if includes_tw else {}
         results: List[Dict[str, Any]] = []
         today = date.fromisoformat(report_date) if report_date else date.today()
         date_to = (today + timedelta(days=normalized_filters["upcoming_event_days"] or 0)).isoformat()
