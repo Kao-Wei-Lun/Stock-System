@@ -4,6 +4,34 @@ from database.core import DEFAULT_OWNER_ID
 # Import common serialization helpers here if needed
 
 class NotificationMixin:
+    async def create_operational_notification(
+        self,
+        payload: Dict[str, Any],
+        owner_id: int = DEFAULT_OWNER_ID,
+    ) -> None:
+        """Persist an incident transition once, including after a lost DB response."""
+        row = _normalize_notification_payload(payload)
+        entity_type, entity_id = row["related_entity_type"], row["related_entity_id"]
+        if entity_type != "operational_incident" or entity_id is None or entity_id <= 0:
+            raise ValueError("a durable incident transition identity is required")
+        # The application has one incident writer. Keep the existence test and
+        # write in one statement so retries do not duplicate a committed notice.
+        await self._execute(
+            """
+            INSERT INTO `notifications`
+                (`owner_id`, `category`, `level`, `title`, `message`,
+                 `related_entity_type`, `related_entity_id`, `link_url`, `payload_json`)
+            SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM `notifications`
+                WHERE `owner_id`=%s AND `related_entity_type`=%s AND `related_entity_id`=%s
+            )
+            """,
+            (owner_id, row["category"], row["level"], row["title"], row["message"],
+             entity_type, entity_id, row["link_url"], _json_dumps(row["payload"]),
+             owner_id, entity_type, entity_id),
+        )
+
     async def create_notification(
         self,
         payload: Dict[str, Any],

@@ -1,0 +1,350 @@
+"""Track verified operational incidents without starting provider or trading work."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, time, timezone
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+from zoneinfo import ZoneInfo
+
+
+_SOURCE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+_DELIVERY_KEY = re.compile(r"^[0-9a-f]{64}$")
+_MAX_HISTORY = 40
+_MAX_PENDING = 80
+_EPISODE_FIELDS = ("id", "title", "message", "first_seen_at", "last_seen_at", "action", "action_detail", "level", "recovered_at")
+_JOB_LABELS = {
+    "opportunity-market": "市場快照收集",
+    "opportunity-minutes": "分鐘行情收集",
+    "stock-minute-archive": "分鐘行情封存",
+    "stock-calendar-maintenance": "交易日曆維護",
+    "flow-archive-maintenance": "行情封存維護",
+    "realtime-polling": "即時報價備援輪詢",
+    "paper-bot-ledger-and-expiry": "模擬交易存檔",
+    "afterhours-report-preparation": "盤後報告資料準備",
+    "report-data-repair": "盤後報告資料補齊",
+    "mysql-auto-backup": "MySQL 自動備份",
+    "market-and-research-backups": "市場與研究備份",
+}
+
+
+@dataclass(frozen=True)
+class Observation:
+    source: str
+    observed_at: datetime
+    unhealthy: bool
+    title: str
+    message: str
+    action_detail: str
+    action: str = "manual"
+    level: str = "warning"
+    confirm_after: int = 2
+    recover_after: int = 2
+
+
+def _stamp(value) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _job_observations(summary: dict, now: datetime):
+    tasks = {}
+    for task in summary.get("tasks", []):
+        name = task.get("name", "")
+        if not isinstance(name, str) or not _SOURCE_NAME.fullmatch(name):
+            continue
+        tasks[name] = task
+        state = task.get("state")
+        if task.get("persistent") is not True or state not in {"running", "retrying", "failed", "completed", "cancelled"}:
+            continue
+        retrying = state == "retrying"
+        yield Observation(f"task:{name}", now, state != "running",
+                          f"背景任務停止 · {_JOB_LABELS.get(name, name)}",
+                          "持續執行的任務已停止，可能影響後續收集或運算。",
+                          "報價備援輪詢將於退避後重新執行，最多 30 分鐘內嘗試兩次。" if retrying else
+                          "到系統設定查閱排程名稱與停止時間，再核對後端和排程日誌。",
+                          action="automatic" if retrying else "manual",
+                          level="warning" if retrying else "error", confirm_after=1)
+
+    jobs = summary.get("jobs", {})
+    for name, job in jobs.items():
+        if not isinstance(name, str) or not _SOURCE_NAME.fullmatch(name):
+            continue
+        failed = int(job.get("consecutive_failures") or 0)
+        recorded_at = _stamp(job.get("last_failure_at" if failed else "last_success_at"))
+        if not recorded_at or recorded_at > now or failed == 1 and name != "mysql-auto-backup":
+            continue
+        details = job.get("details", {})
+        if not failed and details.get("output", {}).get("status") in {"waiting", "idle", "disabled", "skipped"}:
+            continue
+        if not failed and name in {"opportunity-market", "opportunity-minutes"}:
+            section = "market" if name == "opportunity-market" else "minutes"
+            observed_data = _stamp(details.get(section, {}).get("as_of"))
+            previous_failure = _stamp(job.get("last_failure_at"))
+            if not observed_data or previous_failure and observed_data <= previous_failure:
+                continue
+        running = tasks.get(name, {}).get("state") == "running"
+        yield Observation(f"job:{name}", recorded_at, bool(failed),
+                          f"背景工作失敗 · {_JOB_LABELS.get(name, name)}",
+                          "已有執行失敗紀錄，最新一次成功時間及排程明細可在系統設定查看。",
+                          "既有任務仍在運作，會依原排程及限速再處理。" if running else
+                          "到系統設定查閱工作狀態和日誌，確認是否需人工處理。",
+                          action="automatic" if running else "manual", confirm_after=1, recover_after=1)
+
+    # These observations belong to the data attempts themselves. A new poll
+    # or a closed-market skip must not replay old failures or imply recovery.
+    sources = (
+        ("opportunity-market", "market", "source_errors", bool, "市場快照來源失敗",
+         "有行情來源或有效名冊未能完成收集，部分分析可能缺少資料。"),
+        ("opportunity-market", "flow_analysis", "status", lambda value: value == "failed", "行情區間分析失敗",
+         "有原始快照未能完成後續分析，請查看涵蓋率和封存狀態。"),
+        ("opportunity-minutes", "minutes", "failures", bool, "分鐘行情收集失敗",
+         "實際分鐘行情或來源驗證有失敗，行情資料可能有缺口。"),
+    )
+    for name, part, field, unhealthy, title, message in sources:
+        details = jobs.get(name, {}).get("details", {}).get(part, {})
+        recorded_at = _stamp(details.get("completed_at") or details.get("as_of"))
+        if not recorded_at or recorded_at > now or field not in details:
+            continue
+        if part == "flow_analysis" and details.get(field) not in {"failed", "available"}:
+            continue
+        if part == "minutes" and not details.get("requested"):
+            continue
+        running = tasks.get(name, {}).get("state") == "running"
+        yield Observation(f"data:{part}", recorded_at, unhealthy(details[field]), title, message,
+                          "收集或分析會依既有盤中排程再次執行。" if running else "請核對排程與行情來源狀態。",
+                          action="automatic" if running else "manual")
+
+    paper = jobs.get("paper-bot-ledger-and-expiry", {})
+    persisted = paper.get("details", {}).get("output", {}).get("persistence_failures")
+    completed_at = _stamp(paper.get("last_success_at"))
+    if isinstance(persisted, int) and completed_at and completed_at <= now:
+        running = tasks.get("paper-bot-ledger-and-expiry", {}).get("state") == "running"
+        yield Observation("data:paper-ledger", completed_at, persisted > 0, "模擬交易存檔失敗",
+                          "模擬帳戶有持久化失敗紀錄，請查看工作和 Bot 狀態。",
+                          "系統會依既有排程再保存。" if running else "請核對排程與模擬帳戶存檔狀態。",
+                          action="automatic" if running else "manual")
+
+    calendar_job = jobs.get("stock-calendar-maintenance", {})
+    calendar_status = calendar_job.get("details", {}).get("output", {}).get("status")
+    checked = _stamp(calendar_job.get("last_success_at"))
+    if calendar_status in {"available", "review_required"} and checked and checked <= now:
+        yield Observation("data:calendar-review", checked, calendar_status == "review_required",
+                          "交易日曆需要核對", "證交所公告仍有待確認項目，系統暫不以日曆進行需要確認的作業。",
+                          "到系統設定開啟交易日曆維護，核對公告與影響日期。",
+                          confirm_after=1, recover_after=1)
+
+
+def _quality_observations(quality: dict, now: datetime):
+    components = quality.get("components", {})
+    database = components.get("database", {})
+    if database.get("status") in {"healthy", "error"}:
+        yield Observation("quality:database", now, database["status"] == "error", "MySQL 健康檢查失敗",
+                          "資料庫無法查詢，行情寫入和其他資料功能可能受影響。",
+                          "確認資料庫服務、容量與連線狀態。", level="error")
+
+    storage = components.get("flow_storage", {})
+    if storage.get("status") in {"healthy", "error"} or storage.get("warning_level") in {"warning", "critical", "blocked"}:
+        yield Observation("quality:storage", now, storage.get("status") != "healthy", "行情封存容量或維護異常",
+                          "容量檢查或壓縮維護回報問題，容量達上限時寫入會依保護規則停止。",
+                          "查閱封存使用量和壓縮結果，確認容量與路徑權限。")
+
+    fubon = components.get("fubon", {})
+    if fubon.get("status") == "healthy" or (
+        fubon.get("status") in {"warning", "error"}
+        and fubon.get("account_count", 0) > 0
+        and (fubon.get("warmup") or {}).get("state") not in {"scheduled", "running"}
+    ):
+        yield Observation("quality:fubon", now, fubon["status"] != "healthy", "即時行情連線異常",
+                          "已設定的行情連線尚未全部可用，可能影響即時更新。",
+                          "既有連線管理會按規則重連；若持續失敗，可查看各行情連線狀態。",
+                          action="automatic")
+
+    daily = components.get("stock_report_data", {})
+    local = now.astimezone(ZoneInfo("Asia/Taipei"))
+    measured = _stamp(daily.get("checked_at"))
+    if (daily.get("target_date") == local.date().isoformat() and local.time() >= time(19, 45)
+            and measured and daily.get("status") in {"healthy", "warning"}):
+        yield Observation("quality:report-input", measured, daily["status"] != "healthy", "盤後報告日 K 資料待核對",
+                          "日報日 K 涵蓋率或官方狀態來源仍未通過品質檢查。",
+                          "既有補齊工作會依時間窗與限速運作，可在系統設定查看日 K 資料狀態。",
+                          action="automatic")
+
+
+def _delivery_observations(directory: Path, tracked: dict, now: datetime):
+    """Use explicit ledger outcomes. Missing files and recent sends are inconclusive."""
+    local = now.astimezone(ZoneInfo("Asia/Taipei"))
+    day = local.date().isoformat()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    for path in directory.glob("*.json"):
+        key = path.stem
+        if not _DELIVERY_KEY.fullmatch(key):
+            continue
+        source = f"delivery:{key}"
+        try:
+            stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            if stamp > now or (source not in tracked and stamp < midnight):
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("key") != key:
+            continue
+        if source not in tracked and record.get("report_date") != day:
+            continue
+        status = record.get("status")
+        if status not in {"pending_or_unknown", "sent"}:
+            continue
+        pending = status == "pending_or_unknown"
+        if pending and (now - stamp).total_seconds() < 600:
+            continue
+        yield Observation(source, stamp, pending, "日報寄送結果需核對",
+                          "日報已有寄送防重紀錄，但 10 分鐘後仍無成功確認。",
+                          "請核對 SMTP 寄送紀錄或收件匣，確認結果後再決定後續處理。",
+                          confirm_after=1, recover_after=1)
+
+
+def _load(path: Path) -> dict:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "checked_at": None, "tracked": {}, "recent": [], "pending": []}
+    if (not isinstance(state, dict) or state.get("version") != 1
+            or not isinstance(state.get("tracked"), dict) or not isinstance(state.get("recent"), list)
+            or not isinstance(state.get("pending"), list)):
+        raise ValueError("invalid operational incident state")
+    return state
+
+
+def read_incidents(path: Path, *, now: datetime | None = None) -> dict:
+    try:
+        state = _load(path)
+        def public(episode):
+            return {key: episode[key] for key in _EPISODE_FIELDS if key in episode}
+
+        active = [public(value["episode"]) for value in state["tracked"].values() if value.get("episode")]
+        active.sort(key=lambda item: item["first_seen_at"], reverse=True)
+        checked_at = _stamp(state.get("checked_at"))
+        reference = now or datetime.now(timezone.utc)
+        stale = checked_at and (reference - checked_at).total_seconds() > state.get("max_gap_seconds", 240)
+        return {"status": "unavailable" if stale else "monitoring" if checked_at else "waiting",
+                "checked_at": state.get("checked_at"), "active": active, "recent": [public(x) for x in state["recent"]],
+                "pending_notifications": len(state["pending"])}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return {"status": "unavailable", "checked_at": None, "active": [], "recent": []}
+
+
+def _save(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary_path = Path(stream.name)
+            json.dump(state, stream, ensure_ascii=False)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _update(path: Path, now: datetime, observations, max_gap_seconds: int, delivery_path: Path | None) -> dict:
+    state = _load(path)
+    state["checked_at"] = now.isoformat()
+    state["max_gap_seconds"] = max_gap_seconds
+    if delivery_path is not None:
+        observations.extend(_delivery_observations(delivery_path, state["tracked"], now))
+    for observation in observations:
+        observed = observation.observed_at.astimezone(timezone.utc).isoformat()
+        tracked = state["tracked"].get(observation.source)
+        # Monotonic per source, even if an older cached result survives a restart.
+        if tracked and observed <= tracked["observed_at"]:
+            continue
+        if not tracked and not observation.unhealthy:
+            continue
+        if not tracked:
+            tracked = {"bad": 0, "good": 0, "episode": None}
+            state["tracked"][observation.source] = tracked
+        tracked["observed_at"] = observed
+        episode = tracked["episode"]
+        if observation.unhealthy:
+            if not tracked["bad"]:
+                tracked["candidate_at"] = observed
+            tracked["bad"] += 1
+            tracked["good"] = 0
+            new_episode = not episode and tracked["bad"] >= observation.confirm_after
+            if new_episode:
+                started = tracked["candidate_at"]
+                episode = {"id": hashlib.sha256(f"{observation.source}/{started}".encode()).hexdigest()[:24],
+                           "title": observation.title, "message": observation.message, "first_seen_at": started}
+                tracked["episode"] = episode
+            if episode:
+                escalation = episode.get("action") == "automatic" and observation.action == "manual"
+                episode.update(last_seen_at=observed, action=observation.action, action_detail=observation.action_detail,
+                               level=observation.level)
+                if new_episode or escalation:
+                    state["pending"].append({**episode, "phase": "opened" if new_episode else "needs_attention"})
+        else:
+            tracked["bad"] = 0
+            tracked["good"] += 1
+            if episode and tracked["good"] >= observation.recover_after:
+                recovered = {**episode, "recovered_at": observed}
+                state["recent"].insert(0, recovered)
+                state["pending"].append({**recovered, "phase": "recovered"})
+                state["tracked"].pop(observation.source)
+            elif not episode:
+                state["tracked"].pop(observation.source)
+    state["recent"] = state["recent"][:_MAX_HISTORY]
+    state["pending"] = state["pending"][-_MAX_PENDING:]
+    _save(path, state)
+    return state
+
+
+class OperationalIncidentService:
+    def __init__(self, path: Path, notify, *, max_gap_seconds: int = 240, delivery_path: Path | None = None,
+                 logger=None) -> None:
+        self.path = path
+        self.notify = notify
+        self.max_gap_seconds = max_gap_seconds
+        self.delivery_path = delivery_path
+        self.log = logger or logging.getLogger(__name__)
+        self._lock = asyncio.Lock()
+
+    async def observe(self, summary: dict, quality: dict | None, *, now: datetime) -> None:
+        async with self._lock:
+            observations = list(_job_observations(summary, now))
+            observations.extend(_quality_observations(quality or {}, now))
+            state = await asyncio.to_thread(_update, self.path, now, observations, self.max_gap_seconds,
+                                            self.delivery_path)
+            sent = 0
+            for pending in state["pending"][:8]:
+                closed = pending["phase"] == "recovered"
+                prefix = {"recovered": "已恢復 · ", "needs_attention": "需要人工處理 · "}.get(pending["phase"], "")
+                event_key = f"{pending['id']}:{pending['phase']}"
+                event_id = max(1, int.from_bytes(hashlib.sha256(event_key.encode()).digest()[:8], "big") >> 1)
+                try:
+                    await asyncio.wait_for(self.notify({
+                        "category": "system", "level": "info" if closed else pending["level"],
+                        "title": prefix + pending["title"],
+                        "message": ("已收到後續正常的檢查證據。請在系統設定查看發生與恢復時間。" if closed else
+                                    f"{pending['message']} {pending['action_detail']}"),
+                        "related_entity_type": "operational_incident", "related_entity_id": event_id,
+                        "link_url": "/app/settings?tab=system",
+                        "payload": {"incident_id": pending["id"], "phase": pending["phase"]},
+                    }), timeout=3)
+                except Exception as exc:
+                    self.log.warning("Operational incident notice pending: %s", type(exc).__name__)
+                    break
+                sent += 1
+            if sent:
+                state["pending"] = state["pending"][sent:]
+                await asyncio.to_thread(_save, self.path, state)

@@ -426,6 +426,7 @@ class OperationalMetricsService:
         quote_persistence_buffer: Any = None,
         provider_pool: Any = None,
         data_quality_service: Any = None,
+        incident_service: Any = None,
         interval_seconds: float = 60,
         quality_interval_seconds: float = 300,
         startup_delay_seconds: float = 15,
@@ -437,6 +438,7 @@ class OperationalMetricsService:
         self.quote_persistence_buffer = quote_persistence_buffer
         self.provider_pool = provider_pool
         self.data_quality_service = data_quality_service
+        self.incident_service = incident_service
         self.interval_seconds = max(5.0, float(interval_seconds))
         self.quality_interval_seconds = max(self.interval_seconds, float(quality_interval_seconds))
         self.startup_delay_seconds = max(0.0, float(startup_delay_seconds))
@@ -463,6 +465,7 @@ class OperationalMetricsService:
 
     async def collect_once(self, *, now: datetime | None = None, refresh_quality: bool = False) -> dict[str, Any]:
         reference = _utc(now)
+        current_quality = None
         quality_due = (
             refresh_quality
             or self._last_quality_at is None
@@ -471,6 +474,7 @@ class OperationalMetricsService:
         if quality_due and self.data_quality_service is not None:
             try:
                 self._last_quality = await self.data_quality_service.build_snapshot(now=reference)
+                current_quality = self._last_quality
                 self._last_quality_at = reference
                 self._last_error_category = None
             except Exception:
@@ -490,6 +494,11 @@ class OperationalMetricsService:
         except Exception:
             self._last_error_category = "history_persistence"
             self._log.warning("Operational metric persistence failed", exc_info=True)
+        if self.incident_service is not None and self.scheduler is not None:
+            try:
+                await self.incident_service.observe(self.scheduler.health_summary(), current_quality, now=_utc(now))
+            except Exception as exc:
+                self._log.error("Operational incident monitor failed: %s", type(exc).__name__)
         return snapshot
 
     def history(self, *, hours: int = 24, resolution: str = "auto") -> dict[str, Any]:

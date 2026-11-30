@@ -1025,6 +1025,7 @@ async def realtime_polling_loop(
     per_ticker_delay_seconds: float = 0.2,
     startup_delay_seconds: float = 5.0,
     logger: logging.Logger | None = None,
+    cycle_completed: Callable[[], None] | None = None,
 ) -> None:
     log = logger or logging.getLogger(__name__)
     await asyncio.sleep(max(0, startup_delay_seconds))
@@ -1049,7 +1050,38 @@ async def realtime_polling_loop(
                 except Exception as exc:
                     log.debug("quote error %s: %s", ticker, exc)
                 await asyncio.sleep(max(0, per_ticker_delay_seconds))
+        if cycle_completed is not None:
+            cycle_completed()
         await asyncio.sleep(max(1, poll_interval_seconds))
+
+
+async def supervised_realtime_polling_loop(poll, update_state, *, logger, sleep=asyncio.sleep, clock=time.monotonic):
+    """Restart only the quote fallback loop, after the prior worker has exited."""
+    restarts = []
+    retrying = False
+
+    def cycle_completed():
+        nonlocal retrying
+        if retrying:
+            retrying = False
+            update_state(state="running", last_error=None, retry_delay_seconds=None)
+            logger.info("Realtime quote polling completed a cycle after restart")
+
+    while True:
+        try:
+            await poll(cycle_completed)
+            raise RuntimeError("realtime_polling_stopped")
+        except Exception as exc:
+            stamp = clock()
+            restarts = [attempt for attempt in restarts if stamp - attempt < 1800]
+            if len(restarts) >= 2:
+                raise
+            restarts.append(stamp)
+            retrying = True
+            update_state(state="retrying", last_error=type(exc).__name__,
+                         auto_restart_count=len(restarts), retry_delay_seconds=60)
+            logger.warning("Realtime quote polling retry scheduled (%s/2): %s", len(restarts), type(exc).__name__)
+        await sleep(60)
 
 
 async def alert_evaluator_loop(
@@ -1196,7 +1228,10 @@ class BackgroundScheduler:
                         'attempted','recovered','waiting','blocked')
                 details['output'] = {key:value for key in keys if (value:=result.get(key)) is not None
                                      and type(value) in (str,int,bool)}
-            self.record_job_result(name,success=True,duration_seconds=time.monotonic()-started,details=details)
+            calendar_unavailable = (name == 'stock-calendar-maintenance' and isinstance(result, dict)
+                                    and result.get('status') == 'unavailable')
+            self.record_job_result(name,success=not calendar_unavailable,duration_seconds=time.monotonic()-started,
+                                   details=details,error='official_calendar_unavailable' if calendar_unavailable else None)
             return result
         return run
 
@@ -1292,15 +1327,20 @@ class BackgroundScheduler:
             self._log.info("Taiwan full history sync skipped (TW_FULL_HISTORY_SYNC_ENABLED=false).")
         self._create_task(
             "realtime-polling",
-            realtime_polling_loop(
-                get_subscribed_tickers=self._deps.get_subscribed_tickers,
-                fetch_and_store_quote_snapshot=self._deps.fetch_and_store_quote_snapshot,
-                broadcast_to_ticker=self._deps.broadcast_to_ticker,
-                use_fubon_ws=bool(self._deps.fubon_manager),
-                skip_poll_for_ticker=self._deps.skip_poll_for_ticker,
-                poll_interval_seconds=self._settings.realtime_poll_interval_seconds,
-                per_ticker_delay_seconds=self._settings.realtime_per_ticker_delay_seconds,
-                startup_delay_seconds=self._settings.realtime_poll_startup_delay_seconds,
+            supervised_realtime_polling_loop(
+                lambda cycle_completed: realtime_polling_loop(
+                    get_subscribed_tickers=self._deps.get_subscribed_tickers,
+                    fetch_and_store_quote_snapshot=self._deps.fetch_and_store_quote_snapshot,
+                    broadcast_to_ticker=self._deps.broadcast_to_ticker,
+                    use_fubon_ws=bool(self._deps.fubon_manager),
+                    skip_poll_for_ticker=self._deps.skip_poll_for_ticker,
+                    poll_interval_seconds=self._settings.realtime_poll_interval_seconds,
+                    per_ticker_delay_seconds=self._settings.realtime_per_ticker_delay_seconds,
+                    startup_delay_seconds=self._settings.realtime_poll_startup_delay_seconds,
+                    logger=self._log,
+                    cycle_completed=cycle_completed,
+                ),
+                lambda **state: self._task_states["realtime-polling"].update(state),
                 logger=self._log,
             ),
         )
@@ -1410,7 +1450,9 @@ class BackgroundScheduler:
         if self._deps.refresh_company_evidence is not None:
             self._create_task('company-evidence', alert_evaluator_loop(self._deps.refresh_company_evidence, poll_interval_seconds=1800, startup_delay_seconds=20, logger=self._log))
         if self._deps.repair_report_data is not None:
-            self._create_task('report-data-repair', alert_evaluator_loop(self._deps.repair_report_data, poll_interval_seconds=1800, startup_delay_seconds=60, logger=self._log))
+            self._create_task('report-data-repair', alert_evaluator_loop(
+                self._job_callback('report-data-repair', self._deps.repair_report_data),
+                poll_interval_seconds=1800, startup_delay_seconds=60, logger=self._log))
 
         if self._deps.maintain_flow_archives is not None:
             self._create_task('flow-archive-maintenance', alert_evaluator_loop(
@@ -1426,7 +1468,7 @@ class BackgroundScheduler:
                 poll_interval_seconds=60,startup_delay_seconds=100,logger=self._log))
         if self._deps.refresh_stock_calendar is not None:
             self._create_task('stock-calendar-maintenance', alert_evaluator_loop(
-                evaluate_active_alerts=self._deps.refresh_stock_calendar,
+                evaluate_active_alerts=self._job_callback('stock-calendar-maintenance', self._deps.refresh_stock_calendar),
                 poll_interval_seconds=1800, startup_delay_seconds=2, logger=self._log))
 
         if self._deps.backfill_stock_minutes is not None:

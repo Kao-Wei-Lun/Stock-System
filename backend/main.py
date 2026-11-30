@@ -39,6 +39,7 @@ from frontend_static import SPAStaticFiles
 from logging_config import configure_channel_logging, configure_logging
 from lan_security import LanSecurityMiddleware
 from local_access import LocalAccessMiddleware, split_csv
+from operational_incidents import OperationalIncidentService
 from operational_metrics import OperationalMetricStore, OperationalMetricsService
 from performance_timing import RequestTimingMiddleware
 from realtime_quote_persistence import RealtimeQuotePersistenceBuffer
@@ -631,6 +632,11 @@ operational_metrics_service = OperationalMetricsService(
     quote_persistence_buffer=quote_persistence_buffer,
     provider_pool=fubon_realtime_pool,
     data_quality_service=data_quality_service,
+    incident_service=OperationalIncidentService(
+        DEFAULT_RUNTIME_DIR / "operational-incidents.json", db.create_operational_notification,
+        delivery_path=Path(__file__).resolve().parents[1] / "log" / "report_deliveries",
+        max_gap_seconds=max(240, 3 * OPERATIONAL_METRICS_INTERVAL_SECONDS), logger=log,
+    ),
     interval_seconds=OPERATIONAL_METRICS_INTERVAL_SECONDS,
     quality_interval_seconds=OPERATIONAL_METRICS_QUALITY_INTERVAL_SECONDS,
     startup_delay_seconds=OPERATIONAL_METRICS_STARTUP_DELAY_SECONDS,

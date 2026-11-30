@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
+from service_watchdog import watchdog_status
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,9 +75,10 @@ def summarize(ready, scheduler, state=None, restart=None):
 
 
 def collect_snapshot(runtime_dir=ROOT / '.runtime', fetch=read_api):
-    return summarize(fetch('/api/ready'),fetch('/api/scheduler/health'),
-                     read_record(runtime_dir/'backend-service.json'),
-                     read_record(runtime_dir/'backend-service-last-restart.json'))
+    state = summarize(fetch('/api/ready'),fetch('/api/scheduler/health'),
+                      read_record(runtime_dir/'backend-service.json'),
+                      read_record(runtime_dir/'backend-service-last-restart.json'))
+    return {**state, 'watchdog': watchdog_status(runtime_dir)}
 
 
 def local_time(value, missing='無紀錄'):
@@ -89,6 +91,7 @@ def local_time(value, missing='無紀錄'):
 def status_line(snapshot, ascii_only=False):
     # UTF-8 alone cannot make legacy Windows console raster fonts draw CJK.
     # Keep an explicit ASCII display path; never replace unrenderable text with '?'.
+    guard = snapshot.get('watchdog') or {}
     if ascii_only:
         label={'healthy':'HEALTHY','warning':'WARNING','error':'NOT READY'}[snapshot['status']]
         return (f"[{local_time(snapshot['checked_at'], 'no record')}] {label} | "
@@ -96,13 +99,15 @@ def status_line(snapshot, ascii_only=False):
                 f"DB: {'OK' if snapshot['database_connected'] else 'unknown'} | "
                 f"UI: {'OK' if snapshot['frontend_available'] else 'unknown'} | "
                 f"Jobs: {snapshot['active_tasks']}/{snapshot['total_tasks']} "
-                f"task errors: {snapshot['failed_tasks']} job failures: {snapshot.get('business_failed_jobs',0)}")
+                f"task errors: {snapshot['failed_tasks']} job failures: {snapshot.get('business_failed_jobs',0)}"
+                + (f" | Watchdog: {guard['status']} ({guard['code']})" if guard else ""))
     label = {'healthy':'正常','warning':'需注意','error':'尚未就緒／無法連線'}[snapshot['status']]
     return (f"[{local_time(snapshot['checked_at'])}] {label} | "
             f"API：{'就緒' if snapshot['api_ready'] else '未就緒'} | "
             f"資料庫：{'正常' if snapshot['database_connected'] else '無法確認'} | "
             f"前端：{'可用' if snapshot['frontend_available'] else '無法確認'} | "
-            f"排程：{snapshot['active_tasks']}/{snapshot['total_tasks']} 異常 {snapshot['failed_tasks']} 工作失敗 {snapshot.get('business_failed_jobs',0)}")
+            f"排程：{snapshot['active_tasks']}/{snapshot['total_tasks']} 異常 {snapshot['failed_tasks']} 工作失敗 {snapshot.get('business_failed_jobs',0)}"
+            + (f" | 獨立監測：{guard['message']}" if guard else ""))
 
 
 def main(argv=None):
