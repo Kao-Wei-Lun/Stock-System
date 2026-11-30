@@ -4,6 +4,7 @@ import logging
 import time
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
+from cache import AsyncTTLCache
 
 from data_fetcher import normalize_ticker
 from futopt_session import resolve_futopt_session
@@ -159,6 +160,7 @@ class FubonFutoptProvider:
         self._manager = manager
         self._margin_manager_provider = margin_manager_provider
         self._contract_cache: dict[tuple[str, str, str, str | None], tuple[float, list[dict]]] = {}
+        self._public_margin_table = AsyncTTLCache(ttl_seconds=900, max_entries=1)
 
     def configure_margin_manager_provider(self, provider) -> None:
         self._margin_manager_provider = provider
@@ -241,16 +243,15 @@ class FubonFutoptProvider:
         lot: int = 1,
         session: str = "REGULAR",
     ) -> Optional[dict]:
+        margin_manager = self._margin_manager()
+        if margin_manager is None:
+            raise RuntimeError("No futures-compatible Fubon account is connected")
         resolved_session = resolve_futopt_session(session)
         resolved = await self.resolve_contract(symbol, session=resolved_session)
         if not resolved:
             return None
         if str(resolved.get("instrument_type") or "future").lower() != "future":
             raise ValueError(f"Margin estimate only supports futures contracts: {symbol}")
-
-        margin_manager = self._margin_manager()
-        if margin_manager is None:
-            raise RuntimeError("No futures-compatible Fubon account is connected")
 
         quote = await margin_manager.fetch_futopt_quote(
             resolved["resolved_symbol"],
@@ -304,6 +305,14 @@ class FubonFutoptProvider:
             "source": "fubon_query_estimate_margin",
             "provider_account_id": getattr(margin_manager, "active_account_id", None),
         }
+
+    async def estimate_public_margin(self, symbol, trade_date):
+        from paper_trading.taifex_margin import fetch_table, published_margin, supported_product
+
+        if not supported_product(symbol):
+            return None
+        rows = await self._public_margin_table.get_or_load('taifex', fetch_table)
+        return published_margin(rows, symbol, trade_date)
 
     async def fetch_intraday_ohlc(
         self,

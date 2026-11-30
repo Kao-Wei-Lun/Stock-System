@@ -150,9 +150,16 @@ class MarketIntelligenceStore:
         low, high = (now - timedelta(days=days)).date().isoformat(), (now + timedelta(days=future_days)).date().isoformat()
         records = []
         latest = self.records(cutoff=now, kind=kind)
-        confirmed_releases = {bls_release_key(item) for item in latest
-                              if item['source'] == 'bls' and item['kind'] == 'event' and item.get('event_time')}
+        timed_releases = {'bls': set(), 'dol_bls': set()}
         for item in latest:
+            if item['source'] in timed_releases and item['kind'] == 'event' and item.get('event_time'):
+                key = bls_release_key(item)
+                if key:
+                    timed_releases[item['source']].add(key)
+        confirmed_releases = timed_releases['bls'] | timed_releases['dol_bls']
+        for item in latest:
+            if item['source'] == 'dol_bls' and bls_release_key(item) in timed_releases['bls']:
+                continue
             if item['source'] == 'omb_pfei' and (item.get('release_series'), item.get('release_month')) in confirmed_releases:
                 continue
             stamp = item.get('event_date') if item['kind'] == 'event' else datetime.fromisoformat(item.get('published_at') or item['available_at']).astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()

@@ -154,3 +154,24 @@ async def test_scheduled_bulk_sync_skips_configuration_errors_but_manual_refresh
     assert scheduled["skipped"] == 1
     assert provider.calls == 1
     assert manual["failed"] == 1
+
+
+@pytest.mark.anyio
+async def test_existing_broker_configuration_failure_can_recover_via_published_margin():
+    from paper_trading.taifex_margin import published_margin
+
+    class PublicMarginProvider(StubMarginProvider):
+        async def estimate_public_margin(self, symbol, today):
+            return published_margin([
+                {'Contract': '微型臺指期貨', 'Date': today.strftime('%Y%m%d'), 'InitialMargin': '35050',
+                 'MaintenanceMargin': '26900', 'ClearingMargin': '25950'},
+            ], symbol, today)
+
+    account = account_fixture(margin_last_success_at=None, margin_synced_at=None,
+                              margin_error_category='configuration_error')
+    db = StubPaperDb([account])
+    provider = PublicMarginProvider(error=RuntimeError('No futures-compatible Fubon account is connected'))
+    updated = await ensure_account_margin_current(db, provider, account)
+    assert updated['initial_margin_per_contract'] == 35050
+    assert updated['margin_source'] == 'taifex_index_margin'
+    assert updated['margin_last_error'] is None

@@ -1147,6 +1147,7 @@ function formatTime(val) {
 function marginSourceLabel(source) {
   return {
     fubon_query_estimate_margin: "\u5bcc\u90a6 API",
+    taifex_index_margin: "期交所公告",
     fallback_existing: "\u4fdd\u7559\u539f\u503c",
     fallback_product_spec: "\u5546\u54c1\u9810\u8a2d",
     fallback_default: "\u7cfb\u7d71\u9810\u8a2d",

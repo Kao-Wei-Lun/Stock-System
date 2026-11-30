@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -23,7 +24,7 @@ def _coerce_positive_float(value: Any) -> float | None:
         numeric = float(value)
     except (TypeError, ValueError):
         return None
-    return numeric if numeric > 0 else None
+    return numeric if math.isfinite(numeric) and numeric > 0 else None
 
 
 def _parse_datetime(value: Any, app_tz: tzinfo = APP_TZ) -> datetime | None:
@@ -68,10 +69,11 @@ def margin_retry_allowed(
     *,
     app_tz: tzinfo = APP_TZ,
     manual: bool = False,
+    public_fallback: bool = False,
 ) -> bool:
     if manual or not account:
         return True
-    if account.get("margin_error_category") == "configuration_error":
+    if account.get("margin_error_category") == "configuration_error" and not public_fallback:
         return False
     next_retry = _parse_datetime(account.get("margin_next_retry_at"), app_tz)
     return next_retry is None or next_retry <= datetime.now(app_tz)
@@ -98,10 +100,19 @@ async def build_margin_update(
     attempted_at = datetime.now(app_tz).replace(microsecond=0)
     attempted_at_text = attempted_at.strftime("%Y-%m-%d %H:%M:%S")
     try:
-        estimate = await provider.estimate_margin(symbol, lot=1, session="REGULAR")
+        try:
+            estimate = await provider.estimate_margin(symbol, lot=1, session="REGULAR")
+        except Exception as broker_error:
+            public_estimate = getattr(provider, 'estimate_public_margin', None)
+            if not callable(public_estimate) or classify_margin_error(broker_error) != 'configuration_error':
+                raise
+            estimate = await public_estimate(symbol, attempted_at.date())
+            if estimate is None:
+                raise broker_error
+            log.info('Paper margin uses TAIFEX table for %s dated %s', symbol, estimate['published_date'])
         margin = _coerce_positive_float((estimate or {}).get("initial_margin_per_contract"))
         if margin is None:
-            raise RuntimeError("Fubon margin estimate returned no usable margin")
+            raise RuntimeError("Margin estimate returned no usable margin")
         update = {
             "initial_margin_per_contract": margin,
             "margin_source": str((estimate or {}).get("source") or "fubon_query_estimate_margin"),
@@ -146,6 +157,13 @@ async def build_margin_update(
         )
 
 
+def _supports_public_fallback(provider, account):
+    from paper_trading.taifex_margin import supported_product
+
+    return (callable(getattr(provider, 'estimate_public_margin', None))
+            and bool(supported_product(account.get('product_symbol') or 'TMF')))
+
+
 async def sync_paper_trading_account_margin(
     db,
     provider,
@@ -155,7 +173,8 @@ async def sync_paper_trading_account_margin(
     app_tz: tzinfo = APP_TZ,
     manual: bool = True,
 ) -> dict:
-    if not margin_retry_allowed(account, app_tz=app_tz, manual=manual):
+    if not margin_retry_allowed(account, app_tz=app_tz, manual=manual,
+                                public_fallback=_supports_public_fallback(provider, account)):
         return {
             "ok": False,
             "skipped": True,
@@ -259,7 +278,8 @@ async def ensure_account_margin_current(
 ) -> dict:
     if margin_synced_today(account, app_tz):
         return account
-    if not margin_retry_allowed(account, app_tz=app_tz, manual=False):
+    if not margin_retry_allowed(account, app_tz=app_tz, manual=False,
+                                public_fallback=_supports_public_fallback(provider, account)):
         return account
     result = await sync_paper_trading_account_margin(
         db,

@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import httpx
 from bs4 import BeautifulSoup
 from company_evidence import SOURCES, roc_date
+from dol_bls_calendar import URL as DOL_BLS, documents as dol_documents, read_pdf as read_dol_pdf
 from market_importance import revenue_evidence
 from omb_calendar import INDEX as OMB_INDEX, documents as omb_documents, read_pdf as read_omb_pdf
 
@@ -274,6 +275,22 @@ async def collect_omb(fetch=download, now=None):
     return [row for row in rows if row['event_date'] >= today.isoformat()]
 
 
+async def collect_dol_bls(fetch=download, now=None):
+    from isolated_io import run_io
+
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(ZoneInfo('America/New_York')).date()
+    documents = dol_documents(await fetch(DOL_BLS))
+
+    async def collect(series, stamp, url):
+        if stamp > today:
+            raise ValueError('dol_bls_document_date_invalid')
+        return await run_io('official-data', read_dol_pdf, await fetch(url, binary=True), series, stamp, url)
+
+    rows = await asyncio.gather(*(collect(series, stamp, url) for series, (stamp, url) in documents.items()))
+    return [row for row in rows if datetime.fromisoformat(row['event_time']) >= now]
+
+
 def register_market_sources(service, evidence, futures):
     import json
     async def parsed(url, parser):
@@ -343,6 +360,8 @@ def register_market_sources(service, evidence, futures):
     async def bls(): return await collect_bls()
     service.register('fomc',fomc,label='FOMC 會議日程',markets=['US','GLOBAL'],interval=86400,coverage='官方會議日期，時刻未定')
     service.register('bls',bls,label='BLS 經濟數據日程',markets=['US','GLOBAL'],interval=86400,coverage='官方 ICS／官方年度日程備援；皆被拒絕時保留舊資料並標示失敗')
+    service.register('dol_bls',collect_dol_bls,label='美國勞工部轉載 BLS 公報',markets=['US','GLOBAL'],interval=86400,
+        coverage='就業報告、CPI、PPI 公報各自列出的下次發布日期與時間')
     service.register('omb_pfei',collect_omb,label='OMB 美國經濟指標預定日程',markets=['US','GLOBAL'],interval=86400,
         coverage='官方年度 PDF 的 CPI、PPI 與就業報告預定日期；以 BLS 最新公告為準')
     service.register('bea',collect_bea,label='BEA 經濟數據日程',markets=['US','GLOBAL'],interval=21600,
