@@ -172,9 +172,9 @@ import { computed, defineAsyncComponent, nextTick, onMounted } from "vue";
 
 import ChartWorkspace from "../ChartWorkspace.vue";
 import BidAskPanel from "../terminal/BidAskPanel.vue";
-import TerminalTickerRail from "./TerminalTickerRail.vue";
 import { markQuantVisionPerformance, QV_PERFORMANCE_MARKS } from "../../utils/performanceMarks";
 
+const TerminalTickerRail = defineAsyncComponent(() => import("./TerminalTickerRail.vue"));
 const TerminalUtilityDrawer = defineAsyncComponent(() => import("./TerminalUtilityDrawer.vue"));
 
 const props = defineProps({
