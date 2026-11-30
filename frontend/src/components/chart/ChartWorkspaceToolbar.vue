@@ -283,4 +283,30 @@ const chartModeLabel = computed(() => chartModes.find((mode) => mode.key === pro
   min-width: 78px;
   justify-content: center;
 }
+
+@media (max-width: 960px) {
+  .compact-toolbar {
+    position: relative;
+    z-index: 2;
+    padding: 5px 7px;
+  }
+
+  .toolbar-menu {
+    position: static;
+  }
+
+  .toolbar-menu-panel {
+    inset-inline: 7px;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .tool-btn {
+    min-height: 30px;
+  }
+
+  .menu-trigger {
+    min-width: 0;
+  }
+}
 </style>

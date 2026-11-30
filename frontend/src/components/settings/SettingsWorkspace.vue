@@ -5,11 +5,16 @@
         <div class="settings-kicker">Settings</div>
         <h1>系統設定</h1>
       </div>
-      <div class="settings-tabs" role="tablist" aria-label="設定分類">
+      <div class="settings-tabs" role="tablist" aria-label="設定分類" @keydown="moveTabFocus">
         <button
           v-for="tab in tabs"
           :key="tab.key"
+          :id="`settings-tab-${tab.key}`"
           type="button"
+          role="tab"
+          aria-controls="settings-tabpanel"
+          :aria-selected="activeTab === tab.key"
+          :tabindex="activeTab === tab.key ? 0 : -1"
           :class="{ active: activeTab === tab.key }"
           @click="activeTab = tab.key"
         >
@@ -18,7 +23,7 @@
       </div>
     </div>
 
-    <div class="settings-content">
+    <div id="settings-tabpanel" class="settings-content" role="tabpanel" :aria-labelledby="`settings-tab-${activeTab}`" tabindex="0">
       <FubonAccountsPanel v-if="activeTab === 'fubon'" />
 
       <section v-else-if="activeTab === 'notifications'" class="settings-placeholder">
@@ -32,7 +37,7 @@
 </template>
 
 <script setup>
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 
 import FubonAccountsPanel from "./FubonAccountsPanel.vue";
 import SystemHealthPanel from "./SystemHealthPanel.vue";
@@ -44,6 +49,15 @@ const tabs = [
   { key: "notifications", label: "通知" },
   { key: "system", label: "系統" },
 ];
+
+function moveTabFocus(event) {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const current = tabs.findIndex(tab => tab.key === activeTab.value);
+  const steps = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: tabs.length - 1 };
+  activeTab.value = tabs[(steps[event.key] + tabs.length) % tabs.length].key;
+  nextTick(() => document.getElementById(`settings-tab-${activeTab.value}`)?.focus());
+}
 </script>
 
 <style scoped>

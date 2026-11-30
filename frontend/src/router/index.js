@@ -27,6 +27,7 @@ const BacktestView = recoverableRoute(() => import("../views/BacktestView.vue"))
 const AssetsView = recoverableRoute(() => import("../views/AssetsView.vue"));
 const SettingsView = recoverableRoute(() => import("../views/SettingsView.vue"));
 const PaperTradingView = recoverableRoute(() => import("../views/PaperTradingView.vue"));
+const NotFoundView = recoverableRoute(() => import("../views/NotFoundView.vue"));
 
 const redirectWithTicker = (name) => (to) => ({
   name,
@@ -105,6 +106,11 @@ const routes = [
   {
     path: "/db/:ticker?",
     redirect: redirectWithTicker("overview"),
+  },
+  {
+    path: "/:pathMatch(.*)*",
+    name: "not-found",
+    component: NotFoundView,
   },
 ];
 

@@ -8,6 +8,9 @@
       <div class="book-spread">{{ spreadLabel }}</div>
     </div>
 
+    <p v-if="bookTimestamp" class="book-data-time">
+      五檔時間 <time :datetime="quote.order_book_timestamp">{{ bookTimestamp }}</time>
+    </p>
     <div v-if="hasBookData" class="book-grid">
       <div class="book-section ask">
         <div v-for="row in askRows" :key="row.key" class="book-row">
@@ -92,6 +95,10 @@ function enrichRows(rows, prefix, reverse = false) {
 const askRows = computed(() => enrichRows(baseAskLevels.value, "A", true));
 const bidRows = computed(() => enrichRows(baseBidLevels.value, "B"));
 const hasBookData = computed(() => [...baseAskLevels.value, ...baseBidLevels.value].some((row) => row.price !== null));
+const bookTimestamp = computed(() => {
+  const timestamp = Date.parse(props.quote.order_book_timestamp);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }) : "";
+});
 const symbolLabel = computed(() => props.quote?.resolved_symbol || props.quote?.ticker || props.ticker || "-");
 const topBid = computed(() => baseBidLevels.value.find(row => row.price !== null)?.price ?? null);
 const topAsk = computed(() => baseAskLevels.value.find(row => row.price !== null)?.price ?? null);
@@ -116,6 +123,12 @@ function formatSize(value) {
 </script>
 
 <style scoped>
+.book-data-time {
+  margin: 0 0 8px;
+  color: var(--text2);
+  font-size: 11px;
+}
+
 .book-panel {
   display: flex;
   flex-direction: column;

@@ -93,8 +93,9 @@ describe("ProChartTerminalWorkspace", () => {
 
     expect(wrapper.find(".terminal-commandbar").exists()).toBe(true);
     expect(wrapper.find(".chart-workspace-stub").exists()).toBe(true);
-    expect(wrapper.find(".bid-ask-panel-stub").exists()).toBe(true);
-    expect(wrapper.findAll(".terminal-action")).toHaveLength(4);
+    expect(wrapper.find(".terminal-book-shell .bid-ask-panel-stub").exists()).toBe(true);
+    expect(wrapper.findAll(".terminal-commandbar .terminal-action:not(.mobile-book-toggle)")).toHaveLength(4);
+    expect(wrapper.get("dialog.mobile-book-dialog").attributes("open")).toBeUndefined();
   });
 
   it("only renders the commandbar watchlist toggle when the left rail is collapsed", () => {

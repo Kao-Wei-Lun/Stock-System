@@ -1,11 +1,22 @@
 <template>
   <div class="paper-trading-page">
-    <PaperTradingDashboard />
+    <PaperTradingDashboard @return-to-workspace="returnToWorkspace" />
   </div>
 </template>
 
 <script setup>
+import { useRouter } from "vue-router";
 import PaperTradingDashboard from "../components/PaperTradingDashboard.vue";
+
+const router = useRouter();
+
+function returnToWorkspace() {
+  if (window.history.state?.enteredFromWorkspace && window.history.state?.back) {
+    router.back();
+  } else {
+    void router.replace({ name: "overview" });
+  }
+}
 </script>
 
 <style scoped>

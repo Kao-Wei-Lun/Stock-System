@@ -70,6 +70,7 @@
     />
 
     <ChartIndicatorDeck
+      v-if="indicatorDeckOpen"
       :open="indicatorDeckOpen"
       :active-ind="activeInd"
       :active-panels="activePanels"
@@ -103,42 +104,54 @@
       @jump-to-latest="jumpToLatest"
     />
 
-    <ChartWorkspaceControls
-      v-if="!isFullscreen"
-      v-model:workspace-preset-name="workspacePresetName"
-      v-model:workspace-selection="workspaceSelection"
-      v-model:compare-input="compareInput"
-      :workspace-presets="workspacePresets"
-      :comparison-mode="comparisonMode"
-      :compare-series="compareSeries"
-      :show-compare-panel="showComparePanel"
-      @save-workspace="saveWorkspace"
-      @load-workspace="loadWorkspace"
-      @delete-workspace="deleteWorkspace"
-      @submit-compare="submitCompare"
-      @set-compare-mode="emit('set-compare-mode', $event)"
-      @clear-compare="emit('clear-compare')"
-      @remove-compare="emit('remove-compare', $event)"
-    />
+    <div v-if="!isFullscreen" class="chart-extra-controls">
+      <button
+        class="mobile-chart-controls-toggle"
+        type="button"
+        aria-controls="chart-extra-control-panel"
+        :aria-expanded="mobileChartControlsOpen"
+        @click="mobileChartControlsOpen = !mobileChartControlsOpen"
+      >
+        {{ mobileChartControlsOpen ? "收合圖表設定" : "工作區、比較與繪圖設定" }}
+      </button>
+      <div id="chart-extra-control-panel" :class="{ 'is-open': mobileChartControlsOpen }">
+        <ChartWorkspaceControls
+          v-model:workspace-preset-name="workspacePresetName"
+          v-model:workspace-selection="workspaceSelection"
+          v-model:compare-input="compareInput"
+          :workspace-presets="workspacePresets"
+          :comparison-mode="comparisonMode"
+          :compare-series="compareSeries"
+          :show-compare-panel="showComparePanel"
+          @save-workspace="saveWorkspace"
+          @load-workspace="loadWorkspace"
+          @delete-workspace="deleteWorkspace"
+          @submit-compare="submitCompare"
+          @set-compare-mode="emit('set-compare-mode', $event)"
+          @clear-compare="emit('clear-compare')"
+          @remove-compare="emit('remove-compare', $event)"
+        />
 
-    <DrawingManager
-      v-if="!isFullscreen"
-      :drawings="drawings"
-      :selected-drawing-id="selectedDrawingId"
-      :selected-drawing="selectedDrawing"
-      :supports-line-width="supportsLineWidth"
-      :supports-line-style="supportsLineStyle"
-      :supports-fill-opacity="supportsFillOpacity"
-      :supports-text="supportsText"
-      :drawing-type-label="drawingTypeLabel"
-      :drawing-label="drawingLabel"
-      @select-drawing="emit('select-drawing', $event)"
-      @toggle-drawing-visibility="emit('toggle-drawing-visibility', $event)"
-      @toggle-drawing-lock="emit('toggle-drawing-lock', $event)"
-      @remove-drawing="emit('remove-drawing', $event)"
-      @update-selected-drawing="updateSelectedDrawing"
-      @remove-selected-drawing="removeSelectedDrawing"
-    />
+        <DrawingManager
+          v-if="drawings.length"
+          :drawings="drawings"
+          :selected-drawing-id="selectedDrawingId"
+          :selected-drawing="selectedDrawing"
+          :supports-line-width="supportsLineWidth"
+          :supports-line-style="supportsLineStyle"
+          :supports-fill-opacity="supportsFillOpacity"
+          :supports-text="supportsText"
+          :drawing-type-label="drawingTypeLabel"
+          :drawing-label="drawingLabel"
+          @select-drawing="emit('select-drawing', $event)"
+          @toggle-drawing-visibility="emit('toggle-drawing-visibility', $event)"
+          @toggle-drawing-lock="emit('toggle-drawing-lock', $event)"
+          @remove-drawing="emit('remove-drawing', $event)"
+          @update-selected-drawing="updateSelectedDrawing"
+          @remove-selected-drawing="removeSelectedDrawing"
+        />
+      </div>
+    </div>
 
     <ChartCanvasArea
       v-if="!isLwcMode"
@@ -200,15 +213,14 @@
 </template>
 
 <script setup>
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 
 import { normalizeTicker } from "../composables/useDashboard";
 import { useChartSyncPanes } from "../composables/useChartSyncPanes";
 import { fmtPrice } from "../utils/formatters";
 import { markQuantVisionPerformance, QV_PERFORMANCE_MARKS } from "../utils/performanceMarks";
+import { quoteDisplayState } from "../utils/realtimeQuote";
 import ChartCanvasArea from "./chart/ChartCanvasArea.vue";
-import ChartIndicatorDeck from "./chart/ChartIndicatorDeck.vue";
-import DrawingManager from "./chart/DrawingManager.vue";
 import ChartIndicatorPanel from "./chart/ChartIndicatorPanel.vue";
 import ChartSyncPaneGrid from "./chart/ChartSyncPaneGrid.vue";
 import LWCChartCanvas from "./chart/LWCChartCanvas.vue";
@@ -216,6 +228,9 @@ import ChartWorkspaceControls from "./chart/ChartWorkspaceControls.vue";
 import ChartWorkspaceHeader from "./chart/ChartWorkspaceHeader.vue";
 import ChartWorkspaceMetaBar from "./chart/ChartWorkspaceMetaBar.vue";
 import ChartToolbar from "./chart/ChartToolbar.vue";
+
+const ChartIndicatorDeck = defineAsyncComponent(() => import("./chart/ChartIndicatorDeck.vue"));
+const DrawingManager = defineAsyncComponent(() => import("./chart/DrawingManager.vue"));
 
 const props = defineProps({
   currentTicker: { type: String, required: true },
@@ -286,6 +301,8 @@ const emit = defineEmits([
 const lifecycleTarget = getCurrentInstance();
 let workspaceMounted = false;
 let chartPaintFrame = null;
+const quoteClock = ref(Date.now());
+let quoteClockTimer;
 const chartAreaRef = ref(null);
 const chartContainerRef = ref(null);
 const mainCanvas = ref(null);
@@ -308,6 +325,7 @@ const adxCanvas = ref(null);
 const cmfCanvas = ref(null);
 const compareInput = ref("");
 const workspacePresetName = ref("");
+const mobileChartControlsOpen = ref(false);
 const workspaceSelection = ref(props.activeWorkspacePresetId || "");
 const focusedEventKey = ref("");
 const indicatorDeckOpen = ref(false);
@@ -579,9 +597,10 @@ const displayChange = computed(() => {
 const quoteTimestampLabel = computed(() => {
   if (!props.quote.quote_timestamp && !props.quote.synced_at) return "報價資料時間：—";
   const value = props.quote.quote_timestamp || props.quote.synced_at;
+  const label = props.quote.quote_timestamp ? "報價資料時間" : "快照同步時間";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return `報價資料時間：${value}`;
-  return `報價資料時間：${date.toLocaleString("zh-TW", { hour12: false })}`;
+  if (Number.isNaN(date.getTime())) return `${label}：${value}`;
+  return `${label}：${date.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false })}`;
 });
 
 const latestCandleTime = computed(() => props.ohlcData.at(-1)?.date ?? null);
@@ -593,49 +612,36 @@ const viewBehindLatest = computed(() => {
 });
 
 const quoteSourceLabel = computed(() => `來源：${props.quote.source || "local_cache"}`);
-const quoteDelayLabel = computed(() => (props.quote.is_delayed ? "延遲快照" : "最新快照"));
+const quoteDelayLabel = computed(() => (props.quote.is_delayed ? "延遲快照" : "行情來源"));
 function formatCompactDateTime(value) {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return String(value || "稍後");
-  return parsed.toLocaleString("zh-TW", { hour12: false });
+  return parsed.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
 }
-const quoteFreshnessState = computed(() => {
-  if (props.quote.freshness_status === "missing") return "missing";
-  if (props.quote.provider_degraded) return "degraded";
-  if (props.quote.is_stale === true || props.quote.freshness_status === "stale") return "stale";
-  if (props.quote.freshness_status === "market_closed") return "closed";
-  if (props.quote.freshness_status === "current") {
-    return props.quote.is_delayed ? "delayed" : "live";
-  }
-  const rawValue = props.quote.quote_timestamp || props.quote.synced_at;
-  if (!rawValue) return "missing";
-  const parsed = new Date(rawValue);
-  if (Number.isNaN(parsed.getTime())) return "missing";
-  const ageMs = Date.now() - parsed.getTime();
-  if (ageMs > 24 * 60 * 60 * 1000) return "stale";
-  return props.quote.is_delayed ? "delayed" : "live";
-});
+const quoteFreshnessState = computed(() => quoteDisplayState(props.quote, Math.max(quoteClock.value, Date.now())));
 const quoteFreshnessLabel = computed(() => {
   if (quoteFreshnessState.value === "missing") return "無時間戳";
   if (quoteFreshnessState.value === "stale") return "資料較舊";
   if (quoteFreshnessState.value === "degraded") return "供應商退避";
   if (quoteFreshnessState.value === "closed") return "休市快照有效";
+  if (quoteFreshnessState.value === "snapshot") return "報價快照";
   return quoteFreshnessState.value === "live" ? "資料已更新" : "盤中延遲資料";
 });
 const quoteFreshnessHint = computed(() => {
   if (quoteFreshnessState.value === "missing") return "目前報價缺少時間戳，請先確認資料來源";
-  if (quoteFreshnessState.value === "stale") return "目前資料落後於應有交易時段，建議手動同步後再判斷";
+  if (quoteFreshnessState.value === "stale") return "目前顯示較早的報價，請先查看報價資料時間。";
   if (quoteFreshnessState.value === "degraded") {
     const retryAt = props.quote.backoff_until || props.quote.next_refresh;
     return retryAt ? `行情供應商暫時退避，預計 ${formatCompactDateTime(retryAt)} 後重試` : "行情供應商暫時退避，系統顯示最近可用快照";
   }
   if (quoteFreshnessState.value === "closed") return "市場目前休市；最近完成交易時段的快照仍有效";
+  if (quoteFreshnessState.value === "snapshot") return "目前顯示快照，請查看來源時間。";
   return "盤中請留意本畫面為延遲快照，不適合超短線下單判斷";
 });
 const quoteFreshnessChipClass = computed(() => ({
   up: quoteFreshnessState.value === "live",
   dn: quoteFreshnessState.value === "stale" || quoteFreshnessState.value === "missing",
-  warn: ["delayed", "degraded", "closed"].includes(quoteFreshnessState.value),
+  warn: ["delayed", "degraded", "closed", "snapshot"].includes(quoteFreshnessState.value),
 }));
 const showMacroRegimeBanner = computed(() => Boolean(
   props.macroSummary?.trade_posture
@@ -847,13 +853,14 @@ const quoteTimestampCompactLabel = computed(() => {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value).slice(-8);
-  return date.toLocaleTimeString("zh-TW", { hour12: false });
+  return date.toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
 });
 
 const quoteModeLabel = computed(() => {
-  if (props.quote.is_delayed === false) return "即時";
-  if (props.quote.quote_type === "delayed_snapshot") return "盤後快照";
-  return "快照";
+  return {
+    missing: "待確認", degraded: "來源退避", stale: "報價較舊",
+    closed: "休市快照", live: "即時", delayed: "延遲快照", snapshot: "快照",
+  }[quoteFreshnessState.value];
 });
 
 function removeSelectedDrawing() {
@@ -954,6 +961,7 @@ watch(
 
 onMounted(() => {
   workspaceMounted = true;
+  quoteClockTimer = window.setInterval(() => { quoteClock.value = Date.now(); }, 15_000);
   window.addEventListener("keydown", handleKeydown);
   if (!isLwcMode.value) {
     void loadLegacyChart().then((controller) => {
@@ -971,6 +979,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   workspaceMounted = false;
+  window.clearInterval(quoteClockTimer);
   if (chartPaintFrame != null) {
     const cancel = globalThis.cancelAnimationFrame || globalThis.clearTimeout;
     cancel(chartPaintFrame);
@@ -995,5 +1004,63 @@ onBeforeUnmount(() => {
 .center.is-chart-fullscreen :deep(.chart-area) {
   flex: 1 1 auto;
   min-height: clamp(480px, 72vh, 920px);
+}
+
+.chart-extra-controls {
+  flex: none;
+  min-width: 0;
+}
+
+.mobile-chart-controls-toggle {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .mobile-chart-controls-toggle {
+    display: block;
+    min-height: 34px;
+    width: 100%;
+    padding: 5px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg2);
+    color: #d4e7ff;
+    text-align: left;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .chart-extra-controls > div:not(.is-open) {
+    display: none;
+  }
+
+  .center :deep(.chart-meta) {
+    flex: none;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding: 4px 6px;
+  }
+
+  .center :deep(.meta-chip) {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .center :deep(.chart-header) {
+    padding: 6px 8px;
+    gap: 5px 8px;
+  }
+
+  .center :deep(.ch-price),
+  .center :deep(.ch-ticker) {
+    font-size: 16px;
+  }
+
+  .center :deep(.ch-stats) {
+    gap: 7px;
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
 }
 </style>

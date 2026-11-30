@@ -21,7 +21,7 @@
     </button>
     <div class="meta-chip">{{ quoteTimestampLabel }}</div>
     <div class="meta-chip">{{ quoteSourceLabel }}</div>
-    <div class="meta-chip" :class="{ up: !quote.is_delayed, dn: quote.is_delayed }">{{ quoteDelayLabel }}</div>
+    <div class="meta-chip" :class="{ dn: quote.is_delayed }">{{ quoteDelayLabel }}</div>
     <div class="meta-chip" :class="quoteFreshnessChipClass">{{ quoteFreshnessLabel }}</div>
     <div v-if="institutionalOverlay" class="meta-chip">
       {{ institutionalOverlay.label }} / Basis

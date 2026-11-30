@@ -6,7 +6,7 @@
         <div class="ch-name">{{ currentName || "載入中..." }}</div>
       </div>
       <div class="quote-meta-row">
-        <span class="quote-meta-pill" :class="quote.is_delayed === false ? 'live' : 'delayed'">
+        <span class="quote-meta-pill" :class="quoteFreshnessState === 'live' ? 'live' : 'delayed'">
           {{ quoteModeLabel }}
         </span>
         <span class="quote-meta-pill">{{ quoteTimestampLabel }}</span>

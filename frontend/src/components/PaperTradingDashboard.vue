@@ -3,7 +3,7 @@
     <!-- ─── Header ────────────────────────────────────────── -->
     <header class="pt-header">
       <div class="pt-header-left">
-        <button class="pt-back-btn" @click="$router.push('/')">← 返回</button>
+        <button class="pt-back-btn" type="button" @click="$emit('return-to-workspace')">← 返回</button>
         <h1 class="pt-title">
           <span class="pt-title-icon">⚡</span>
           TMF 模擬交易
@@ -762,6 +762,8 @@ import { usePaperAccounts } from "../composables/paper/usePaperAccounts";
 import { usePaperBots } from "../composables/paper/usePaperBots";
 import { usePaperMargin } from "../composables/paper/usePaperMargin";
 import { usePaperReplays } from "../composables/paper/usePaperReplays";
+
+defineEmits(["return-to-workspace"]);
 
 const DEFAULT_INITIAL_MARGIN = 28900;
 

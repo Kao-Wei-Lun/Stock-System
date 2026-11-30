@@ -737,6 +737,7 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
     bids: [],
     asks: [],
     quote_timestamp: null,
+    order_book_timestamp: null,
     synced_at: null,
     freshness_status: null,
     is_stale: null,
@@ -1515,7 +1516,8 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
   }
 
   function resetQuote() {
-    applyQuote({
+    // A different symbol must not inherit a previous quote or partial book.
+    Object.assign(quote, {
       price: null,
       open: null,
       high: null,
@@ -1539,7 +1541,12 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
       bids: [],
       asks: [],
       quote_timestamp: null,
+      order_book_timestamp: null,
       synced_at: null,
+      data_timestamp: null,
+      data_age_seconds: null,
+      freshness_threshold_seconds: null,
+      market_timezone: null,
       freshness_status: null,
       is_stale: null,
       market_is_open: null,
@@ -1551,6 +1558,7 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
       last_refresh_error_category: null,
       provider_degraded: false,
     });
+    lastUpdate.value = formatQuoteTimestampLabel(null);
   }
 
   function updateCurrentCandleFromQuote(data) {
@@ -1630,8 +1638,7 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
       hasField("ask") || hasField("ask_size") ? { price: quote.ask, size: quote.ask_size } : null,
     );
     if (data.quote_timestamp) {
-      quote.quote_timestamp = data.quote_timestamp;
-      lastUpdate.value = formatQuoteTimestampLabel(data.quote_timestamp);
+      quote.order_book_timestamp = data.quote_timestamp;
     }
   }
 
@@ -2172,10 +2179,12 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
 
   async function selectTicker(ticker, name = ticker) {
     const normalized = normalizeTicker(ticker);
+    const changedTicker = normalized !== currentTicker.value;
     realtimeUiBatcher.clearTicker(currentTicker.value);
     dashboardRealtime.unsubscribeTicker(normalizeTicker(currentTicker.value));
     currentTicker.value = normalized;
     currentName.value = name || normalized;
+    if (changedTicker) resetQuote();
     compareTickers.value = compareTickers.value.filter((item) => item !== normalized);
     drawings.value = [];
     selectedDrawingId.value = null;
@@ -2791,25 +2800,29 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
     crosshair.canvasY = null;
   }
 
+  let searchGeneration = 0;
+
   async function searchSymbols(query) {
+    const generation = ++searchGeneration;
     searchQuery.value = query;
+    searchResults.value = [];
+    searchOpen.value = false;
     const trimmed = query.trim();
-    if (!trimmed) {
-      searchResults.value = [];
-      searchOpen.value = false;
-      return;
-    }
+    if (!trimmed) return;
     try {
       const results = await dashboardApi.searchSymbols(trimmed);
+      if (generation !== searchGeneration) return;
       searchResults.value = results;
       searchOpen.value = results.length > 0;
     } catch (error) {
+      if (generation !== searchGeneration) return;
       searchResults.value = [];
       searchOpen.value = false;
     }
   }
 
   function closeSearch() {
+    searchGeneration++;
     searchOpen.value = false;
   }
 
@@ -2818,13 +2831,13 @@ export function useDashboard({ initialWorkspacePage = "overview", initialTicker:
     const ticker = matched?.ticker || normalizeTicker(searchQuery.value);
     if (!ticker) return;
     searchQuery.value = "";
-    searchOpen.value = false;
+    closeSearch();
     await selectTicker(ticker, matched?.name || ticker);
   }
 
   async function selectSearchResult(result) {
     searchQuery.value = "";
-    searchOpen.value = false;
+    closeSearch();
     await selectTicker(result.ticker, result.name || result.ticker);
   }
 

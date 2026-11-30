@@ -64,7 +64,20 @@
       </div>
       <template v-else>
         <div class="chart-context"><span>{{ activeSector || '全部產業' }}<small>{{ windowMinutes==='day' ? '當日累積' : '近 '+windowMinutes+' 分鐘' }}</small></span><button v-if="activeSector" class="heatmap-back-btn" @click="clearSector">← 返回全部產業</button><span v-else class="chart-tip">點選產業放大 · 點選個股查看</span></div>
-        <v-chart :key="chartEpoch" ref="chartRef" class="echarts-heatmap" :option="chartOption" autoresize @click="handleChartClick" />
+        <v-chart :key="chartEpoch" ref="chartRef" class="echarts-heatmap" :option="chartOption" aria-hidden="true" autoresize @click="handleChartClick" />
+        <details class="heatmap-symbol-list">
+          <summary>用清單找標的</summary>
+          <label>標的代號或名稱 <input v-model.trim="symbolQuery" type="search" autocomplete="off"></label>
+          <p v-if="symbolMatches.length > 20">顯示成交額前 20 檔，可再依代號或名稱篩選。</p>
+          <p v-if="!symbolMatches.length">此視圖沒有符合的標的。</p>
+          <ul>
+            <li v-for="row in symbolMatches.slice(0, 20)" :key="row.ticker">
+              <button type="button" @click="emit('select-ticker', { ticker: row.ticker, name: row.name })">
+                {{ row.ticker }} {{ row.name }} · {{ formatNumber(row.trade_value) }}
+              </button>
+            </li>
+          </ul>
+        </details>
       </template>
     </div>
     <section v-if="displayMode==='activity'" class="activity-ranking" aria-label="異常活躍榜">
@@ -117,6 +130,7 @@ const chartRef = ref(null);
 const heatmapRoot=ref(null),chartEpoch=ref(0);
 let resizeObserver,resizeTimer;
 const activeSector = ref(null);
+const symbolQuery = ref("");
 const windowMinutes = ref('5');
 const displayMode = ref('activity');
 const minimumAmount = ref(1000000);
@@ -143,6 +157,13 @@ let streamController, streamTimer;
 const stale = computed(()=>sourceStale.value || !freshAt(sourceAsOf.value,clock.value,180));
 const historicalMetricsBlocked=computed(()=>stale.value && !auctionArchive.value);
 const visibleData = computed(()=>marketData.value.filter(r=>displayMode.value==='size' || r.trade_value>=minimumAmount.value));
+const symbolMatches = computed(() => {
+  const term = symbolQuery.value.toUpperCase();
+  return visibleData.value
+    .filter(row => (!activeSector.value || (row.sector || "其他") === activeSector.value)
+      && `${row.ticker} ${row.name || ""}`.toUpperCase().includes(term))
+    .sort((left, right) => right.trade_value - left.trade_value);
+});
 const pressureRows=computed(()=>{
   if(displayMode.value!=='pressure')return [];
   const market=new Map(marketData.value.map(row=>[row.ticker,row]));
@@ -632,6 +653,37 @@ onUnmounted(()=>{clearTimeout(reconstructionTimer);clearInterval(refreshTimer);c
 </script>
 
 <style scoped>
+.heatmap-symbol-list {
+  padding: 8px 12px;
+  border-top: 1px solid #31475f;
+  color: #d4e7ff;
+  font-size: 12px;
+}
+
+.heatmap-symbol-list summary {
+  min-height: 28px;
+  padding: 4px;
+  cursor: pointer;
+}
+
+.heatmap-symbol-list input,
+.heatmap-symbol-list button {
+  padding: 6px 8px;
+  border: 1px solid #385478;
+  border-radius: 6px;
+  background: #142136;
+  color: inherit;
+}
+
+.heatmap-symbol-list ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+}
+
 .quality-details{margin:8px 16px;padding:10px 12px;border:1px solid #2a3c50;border-radius:10px;font-size:12px;color:#b0c4da;line-height:1.7}.quality-details summary{cursor:pointer;color:#9fdad9}
 .pressure-summary{margin:0 18px 12px;padding:8px 12px;border:1px solid #2a3c50;border-radius:9px;color:#b0c4da;font-size:12px}.pressure-summary p{margin:4px 0}.pressure-summary summary{cursor:pointer;margin:6px 0}.pressure-summary ul{list-style:none;padding:0;margin:6px 0;max-height:170px;overflow:auto}.pressure-summary li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;border-top:1px solid #2a3c50;padding:5px 0}.pressure-summary button,.pressure-summary select{background:#162131;color:#cde3f1;border:1px solid #344356;border-radius:4px;padding:3px 6px}.pressure-message{color:#edbb92}
 .tw-heatmap-container{--flow-border:rgba(148,163,184,.12);--flow-muted:#91a1b7;--flow-text:#e2ebf5;--flow-accent:#89e0df;container-type:inline-size;position:relative;display:flex;flex-direction:column;gap:0;width:100%;min-width:0;min-height:590px;flex:1;box-sizing:border-box;color:var(--flow-text);border:1px solid var(--flow-border);border-radius:16px;background:linear-gradient(145deg,#101a27 0%,#0e1622 45%,#0c131d 100%);font-family:"Segoe UI","Microsoft JhengHei",sans-serif;font-size:13px;overflow:hidden}

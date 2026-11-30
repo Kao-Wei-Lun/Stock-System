@@ -33,6 +33,12 @@ async function handleRouteChange(payload) {
   ) {
     return;
   }
-  await router.replace(target);
+  if (target.name === "paper-trading") {
+    await router.push({ ...target, state: { enteredFromWorkspace: true } });
+  } else if (target.name !== route.name) {
+    await router.push(target);
+  } else {
+    await router.replace(target);
+  }
 }
 </script>

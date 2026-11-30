@@ -12,6 +12,23 @@ function toPositiveQuoteValue(value) {
   return numeric != null && numeric > 0 ? numeric : null;
 }
 
+// The streaming badge represents the actual observation time. A snapshot sync
+// timestamp alone cannot establish when the last quote was observed.
+export function quoteDisplayState(quote = {}, now = Date.now()) {
+  const observationTime = Date.parse(quote.quote_timestamp);
+  const availableTime = Number.isFinite(observationTime) ? observationTime : Date.parse(quote.synced_at);
+  if (!Number.isFinite(availableTime) || quote.freshness_status === "missing") return "missing";
+  if (quote.provider_degraded) return "degraded";
+  if (quote.is_stale === true || quote.freshness_status === "stale") return "stale";
+  if (quote.freshness_status === "market_closed") return "closed";
+  if (quote.is_delayed === false && Number.isFinite(observationTime)) {
+    const age = (now - observationTime) / 1000;
+    return age >= -5 && age <= 120 ? "live" : "stale";
+  }
+  if (quote.freshness_status !== "current" && now - availableTime > 24 * 60 * 60 * 1000) return "stale";
+  return quote.is_delayed ? "delayed" : "snapshot";
+}
+
 function normalizeBookLevel(level = {}) {
   if (!level || typeof level !== "object") return null;
   const normalized = {};
@@ -106,6 +123,7 @@ export function mergeRealtimeQuote(previousQuote = {}, incomingQuote = {}, fallb
       ? mergeBookLevels(previousQuote.asks, incomingQuote.asks, askTopLevel)
       : (previousQuote.asks || []),
     quote_timestamp: nextDefinedValue("quote_timestamp", null),
+    order_book_timestamp: nextDefinedValue("order_book_timestamp", null),
     synced_at: nextDefinedValue("synced_at", null),
     data_timestamp: nextDefinedValue("data_timestamp", null),
     data_age_seconds: nextDefinedValue("data_age_seconds", null),

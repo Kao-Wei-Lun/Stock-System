@@ -20,6 +20,10 @@ vi.mock("vue", async () => {
             data-testid="emit-review-route"
             @click="$emit('route-change', { workspaceTab: 'review', rightTab: 'backtest', currentTicker: 'msft' })"
           />
+          <button
+            data-testid="emit-symbol-route"
+            @click="$emit('route-change', { workspaceTab: 'terminal', rightTab: 'alerts', currentTicker: 'msft' })"
+          />
         </div>
       `,
     }),
@@ -32,10 +36,11 @@ const routeState = reactive({
 });
 
 const replace = vi.fn();
+const push = vi.fn();
 
 vi.mock("vue-router", () => ({
   useRoute: () => routeState,
-  useRouter: () => ({ replace }),
+  useRouter: () => ({ replace, push }),
 }));
 
 import AppShellRouteView from "./AppShellRouteView.vue";
@@ -45,6 +50,7 @@ describe("AppShellRouteView", () => {
     routeState.name = "terminal";
     routeState.params = { ticker: "aapl" };
     replace.mockReset();
+    push.mockReset();
   });
 
   it("normalizes the route ticker before passing it into the app shell", async () => {
@@ -72,9 +78,10 @@ describe("AppShellRouteView", () => {
     await wrapper.get('[data-testid="emit-same-route"]').trigger("click");
 
     expect(replace).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
   });
 
-  it("replaces the route when the app shell requests a different view", async () => {
+  it("adds history when the app shell requests a different view", async () => {
     const wrapper = mount(AppShellRouteView, {
       props: {
         workspaceTab: "terminal",
@@ -85,9 +92,19 @@ describe("AppShellRouteView", () => {
     await flushPromises();
     await wrapper.get('[data-testid="emit-review-route"]').trigger("click");
 
-    expect(replace).toHaveBeenCalledWith({
+    expect(push).toHaveBeenCalledWith({
       name: "backtest",
       params: { ticker: "MSFT" },
     });
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("replaces the current route when just the symbol changes", async () => {
+    const wrapper = mount(AppShellRouteView, { props: { workspaceTab: "terminal", rightTab: "alerts" } });
+    await flushPromises();
+    await wrapper.get('[data-testid="emit-symbol-route"]').trigger("click");
+
+    expect(replace).toHaveBeenCalledWith({ name: "terminal", params: { ticker: "MSFT" } });
+    expect(push).not.toHaveBeenCalled();
   });
 });

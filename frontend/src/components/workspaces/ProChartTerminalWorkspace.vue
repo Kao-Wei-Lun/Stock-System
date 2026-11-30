@@ -30,6 +30,9 @@
         <button class="terminal-action" type="button" @click="openDrawer('journal')">
           ✎ 日誌
         </button>
+        <button class="terminal-action mobile-book-toggle" type="button" aria-haspopup="dialog" @click="bookDialog?.showModal()">
+          五檔
+        </button>
         <button class="terminal-action emphasis" type="button" @click="$emit('toggle-fullscreen')">
           {{ chartFullscreen ? "✕⛶" : "⛶ Zen" }}
         </button>
@@ -129,6 +132,12 @@
       <aside v-if="!chartFullscreen" class="terminal-book-shell">
         <BidAskPanel :quote="quote" :ticker="currentTicker" />
       </aside>
+      <dialog v-if="!chartFullscreen" ref="bookDialog" class="mobile-book-dialog" aria-label="五檔報價" @keydown.esc.stop.prevent="bookDialog?.close()">
+        <form method="dialog" class="mobile-book-close">
+          <button class="terminal-action" type="submit" autofocus>關閉五檔</button>
+        </form>
+        <BidAskPanel :quote="quote" :ticker="currentTicker" />
+      </dialog>
 
       <button
         v-if="!chartFullscreen && rightCollapsed"
@@ -168,7 +177,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, ref } from "vue";
 
 import ChartWorkspace from "../ChartWorkspace.vue";
 import BidAskPanel from "../terminal/BidAskPanel.vue";
@@ -274,6 +283,7 @@ const emit = defineEmits([
 ]);
 
 const normalizedDrawerTab = computed(() => (props.rightTab === "journal" ? "journal" : "alerts"));
+const bookDialog = ref(null);
 
 onMounted(async () => {
   await nextTick();
@@ -389,6 +399,33 @@ function openDrawer(tab) {
   color: #d7fbff;
 }
 
+.mobile-book-toggle {
+  display: none;
+}
+
+.mobile-book-dialog {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 20px));
+  max-height: calc(100dvh - 28px);
+  inset: auto 0 10px;
+  margin: auto;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid #385478;
+  border-radius: 12px;
+  background: #101927;
+  color: #e3effc;
+}
+
+.mobile-book-dialog::backdrop {
+  background: rgba(3, 8, 16, 0.7);
+}
+
+.mobile-book-close {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .terminal-stage {
   display: flex;
   flex: 1;
@@ -483,11 +520,39 @@ function openDrawer(tab) {
   .terminal-book-shell {
     display: none;
   }
+
+  .mobile-book-toggle {
+    display: inline-flex;
+  }
 }
 
 @media (max-width: 960px) {
   .terminal-title-row h1 {
     font-size: 24px;
+  }
+
+  .terminal-commandbar {
+    padding: 4px 8px;
+    gap: 0;
+  }
+
+  .terminal-commandbar-main,
+  .terminal-collapsed-toggle.right {
+    display: none;
+  }
+
+  .terminal-commandbar-actions {
+    width: 100%;
+    gap: 4px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+
+  .terminal-action {
+    min-height: 38px;
+    padding: 6px 8px;
+    align-items: center;
+    white-space: nowrap;
   }
 }
 </style>

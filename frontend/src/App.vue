@@ -492,6 +492,7 @@ const pseudoFullscreen = ref(false);
 const commandPaletteOpen = ref(false);
 const routeStateReady = ref(false);
 const applyingRouteState = ref(false);
+let routeApplyGeneration = 0;
 const initialWorkspacePage = normalizeWorkspacePage(props.routeWorkspaceTab);
 const activeWorkspacePage = ref(initialWorkspacePage);
 const terminalLeftCollapsed = ref(true);
@@ -923,6 +924,7 @@ async function applyIncomingRouteState() {
   const nextPage = normalizeWorkspacePage(props.routeWorkspaceTab);
   const nextRightTab = String(props.routeRightTab || "indicators");
 
+  const generation = ++routeApplyGeneration;
   applyingRouteState.value = true;
   try {
     const previousPage = activeWorkspacePage.value;
@@ -935,10 +937,14 @@ async function applyIncomingRouteState() {
       ? selectTicker(nextTicker, nextTicker)
       : Promise.resolve();
     const resourcePromise = ensureWorkspaceResources(nextPage, nextRightTab);
-    await Promise.allSettled([tickerPromise, resourcePromise]);
+    // Commit the route immediately. Slow data loaders must not block the next user navigation.
+    void Promise.allSettled([tickerPromise, resourcePromise]);
   } finally {
-    applyingRouteState.value = false;
-    routeStateReady.value = true;
+    await nextTick();
+    if (generation === routeApplyGeneration) {
+      applyingRouteState.value = false;
+      routeStateReady.value = true;
+    }
   }
 }
 
@@ -1021,27 +1027,26 @@ async function toggleTerminalRight() {
   }
 }
 
-async function handleNavigate(page) {
-  if (page === "paper-trading") {
-    emit("route-change", {
-      workspaceTab: "paper-trading",
-      rightTab: "paper-trading",
-      currentTicker: "",
-    });
-    return;
-  }
-  const nextPage = normalizeWorkspacePage(page);
-  await applyWorkspacePage(nextPage, nextPage === "review" ? reviewTab.value : nextPage === "assets" ? "assets" : drawerTab.value);
+function handleNavigate(page) {
+  const nextPage = page === "paper-trading" ? page : normalizeWorkspacePage(page);
+  const secondaryTab = { review: reviewTab.value, assets: "assets", "paper-trading": "paper-trading" }[nextPage];
+  emit("route-change", {
+    workspaceTab: nextPage,
+    rightTab: secondaryTab || drawerTab.value,
+    currentTicker: nextPage === "paper-trading" ? "" : readStateValue(currentTicker),
+  });
 }
 
-async function handleReviewTabChange(tab) {
-  reviewTab.value = normalizeReviewTab(tab);
-  await applyWorkspacePage("review", reviewTab.value);
+function handleReviewTabChange(tab) {
+  emit("route-change", {
+    workspaceTab: "review",
+    rightTab: normalizeReviewTab(tab),
+    currentTicker: readStateValue(currentTicker),
+  });
 }
 
-async function handleReviewWorkspaceTabChange(tab) {
-  reviewTab.value = normalizeReviewTab(tab);
-  await setRightTab(reviewTab.value);
+function handleReviewWorkspaceTabChange(tab) {
+  handleReviewTabChange(tab);
 }
 
 async function handleDrawerTabChange(tab) {
@@ -1049,14 +1054,12 @@ async function handleDrawerTabChange(tab) {
   await setRightTab(drawerTab.value);
 }
 
-async function handleOpenTerminal(ticker) {
-  await applyWorkspacePage("terminal", drawerTab.value);
-  if (ticker) {
-    const normalized = String(ticker).trim().toUpperCase();
-    if (normalized && normalized !== readStateValue(currentTicker)) {
-      await selectTicker(normalized, normalized);
-    }
-  }
+function handleOpenTerminal(ticker) {
+  emit("route-change", {
+    workspaceTab: "terminal",
+    rightTab: drawerTab.value,
+    currentTicker: ticker || readStateValue(currentTicker),
+  });
 }
 
 async function openReviewWithJournal(payload) {

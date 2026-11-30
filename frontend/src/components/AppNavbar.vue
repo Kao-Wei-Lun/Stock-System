@@ -7,12 +7,13 @@
       </button>
     </div>
 
-    <nav class="workspace-nav" aria-label="Primary workspace navigation">
+    <nav class="workspace-nav" aria-label="工作區導覽">
       <button
         v-for="item in navItems"
         :key="item.key"
         class="workspace-nav-btn"
         :class="{ active: workspacePage === item.key }"
+        :aria-current="workspacePage === item.key ? 'page' : undefined"
         type="button"
         :title="`${item.label} · ${item.shortcut}`"
         @click="$emit('navigate', item.key)"
@@ -24,31 +25,43 @@
 
     <div class="navbar-tools">
       <div ref="rootRef" class="search-wrap">
-        <span class="search-icon">⌕</span>
+        <span class="search-icon" aria-hidden="true">⌕</span>
         <input
           ref="searchInputRef"
           :value="searchQuery"
           type="text"
           placeholder="搜尋代號或名稱..."
           autocomplete="off"
-          @input="$emit('search-change', $event.target.value)"
-          @keydown.enter.prevent="$emit('submit-search')"
+          role="combobox"
+          aria-label="搜尋代號或名稱"
+          aria-autocomplete="list"
+          aria-controls="navbar-symbol-results"
+          :aria-expanded="searchOpen"
+          :aria-activedescendant="searchOpen && activeResult >= 0 ? searchOptionId(activeResult) : undefined"
+          @input="onSearchInput"
+          @keydown="onSearchKey"
         >
         <button
           class="search-command-badge"
           type="button"
           title="Ctrl/Cmd + K"
+          aria-label="開啟命令選單"
           @click="$emit('open-command-palette')"
         >
           ⌘K
         </button>
 
-        <div class="search-dropdown" :class="{ open: searchOpen }">
+        <div id="navbar-symbol-results" class="search-dropdown" :class="{ open: searchOpen }" role="listbox" aria-label="標的搜尋結果">
           <button
-            v-for="result in searchResults"
+            v-for="(result, index) in searchResults"
             :key="result.ticker"
+            :id="searchOptionId(index)"
             class="search-item"
             type="button"
+            role="option"
+            tabindex="-1"
+            :aria-selected="activeResult === index"
+            @mousedown.prevent
             @click="$emit('select-search-result', result)"
           >
             <div class="search-item-main">
@@ -77,18 +90,10 @@
         Heatmap
       </button>
 
-      <div class="market-pills">
-        <div class="mpill">
-          <div class="dot" :class="marketStatus.nyseOpen ? 'live' : 'closed'"></div>
-          NYSE
-        </div>
-        <div class="mpill">
-          <div class="dot" :class="marketStatus.nasdaqOpen ? 'live' : 'closed'"></div>
-          NASDAQ
-        </div>
-        <div class="mpill">
-          <div class="dot" :class="marketStatus.tseOpen ? 'live' : 'closed'"></div>
-          TSE
+      <div class="market-pills" aria-label="市場例行交易時段">
+        <div v-for="market in marketSessions" :key="market.name" class="mpill" :title="market.description">
+          <span class="dot" :class="market.open ? 'live' : 'closed'" aria-hidden="true"></span>
+          <span :aria-label="market.description">{{ market.name }}</span>
         </div>
       </div>
 
@@ -97,10 +102,25 @@
         <span>{{ fubonStatusLabel }}</span>
       </div>
 
-      <div class="quote-badge" :class="quoteStatusClass">
+      <div class="quote-badge" :class="quoteStatusClass" :title="quoteDescription">
         <span class="quote-badge-dot"></span>
         <span>{{ quoteStatusLabel }}</span>
+        <time v-if="quoteTime" :datetime="quoteTime">{{ quoteClockLabel }}</time>
       </div>
+
+      <details class="mobile-market-context">
+        <summary>行情狀態</summary>
+        <div class="mobile-context-panel">
+          <p>{{ fubonStatusLabel }} · {{ wsConnected ? '應用行情連線正常' : '應用行情連線中斷' }}</p>
+          <p>{{ quoteDescription }}</p>
+          <p>市場例行交易時段（依當地時區，國定假日以交易所公告為準）</p>
+          <ul>
+            <li v-for="market in marketSessions" :key="market.name">{{ market.description }}</li>
+          </ul>
+          <button class="heatmap-link" type="button" @click="openMobileHeatmap">熱力圖</button>
+          <button class="heatmap-link" type="button" @click="openMobileAlert">新增警報</button>
+        </div>
+      </details>
 
       <div v-if="workspacePage === 'review'" class="review-switch">
         <button
@@ -125,7 +145,7 @@
         <button class="action-btn" type="button" title="新增警報" @click="$emit('open-alert-modal')">
           🔔
         </button>
-        <div class="action-btn status" :class="wsConnected ? 'live' : 'warn'" title="WebSocket 狀態">
+        <div class="action-btn status" :class="wsConnected ? 'live' : 'warn'" title="WebSocket 狀態" role="img" :aria-label="wsConnected ? '應用行情連線正常' : '應用行情連線中斷'">
           📡
         </div>
       </div>
@@ -134,7 +154,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { quoteDisplayState } from "../utils/realtimeQuote";
 
 const props = defineProps({
   workspacePage: { type: String, required: true },
@@ -180,20 +201,43 @@ const navItems = [
 
 const rootRef = ref(null);
 const searchInputRef = ref(null);
+const activeResult = ref(-1);
+const now = ref(Date.now());
+let statusTimer;
 
+const quoteTime = computed(() => {
+  const value = props.activeQuote?.quote_timestamp || props.activeQuote?.synced_at;
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : "";
+});
+const quoteClockLabel = computed(() => quoteTime.value ? new Date(quoteTime.value).toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }) : "");
 const quoteStatusLabel = computed(() => {
-  if (props.activeQuote?.is_delayed === false) return "即時";
-  if (props.activeQuote?.quote_type === "delayed_snapshot") return "盤後快照";
-  return "快照";
+  const state = quoteDisplayState(props.activeQuote, Math.max(now.value, Date.now()));
+  return {
+    missing: "報價待確認", degraded: "來源退避", stale: "報價較舊",
+    closed: "休市快照", live: "即時報價", delayed: "延遲報價", snapshot: "報價快照",
+  }[state];
 });
 
 const quoteStatusClass = computed(() => ({
-  live: props.activeQuote?.is_delayed === false,
-  delayed: props.activeQuote?.is_delayed !== false,
+  live: quoteStatusLabel.value === "即時報價",
+  delayed: quoteStatusLabel.value !== "即時報價",
 }));
+const quoteDescription = computed(() => {
+  const time = quoteTime.value ? new Date(quoteTime.value).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }) : "未取得";
+  const qualifier = props.activeQuote?.quote_timestamp ? "報價時間" : "同步時間";
+  const source = props.activeQuote?.source;
+  return [quoteStatusLabel.value, `${qualifier} ${time}${quoteTime.value ? "（台北）" : ""}`, source ? `來源 ${source}` : ""].filter(Boolean).join(" · ");
+});
+const marketSessions = computed(() => [
+  { name: "NYSE", open: props.marketStatus.nyseOpen },
+  { name: "NASDAQ", open: props.marketStatus.nasdaqOpen },
+  { name: "TSE", open: props.marketStatus.tseOpen },
+].map(market => ({ ...market, description: `${market.name} 例行時段${market.open ? "內" : "外"}` })));
 
 const fubonStatusLabel = computed(() => ({
-  connected: "富邦即時",
+  connected: "富邦已連線",
   connecting: props.fubonProgress?.configured > 0
     ? `連線中 ${props.fubonProgress.connected || 0}/${props.fubonProgress.configured}`
     : "連線中",
@@ -234,6 +278,50 @@ function handleDocumentClick(event) {
   }
 }
 
+function searchOptionId(index) {
+  return `navbar-symbol-option-${index}`;
+}
+
+function onSearchInput(event) {
+  activeResult.value = -1;
+  emit("search-change", event.target.value);
+}
+
+function onSearchKey(event) {
+  if (event.isComposing) return;
+  if (event.key === "Escape" && (props.searchOpen || props.searchQuery)) {
+    event.preventDefault();
+    event.stopPropagation();
+    emit("close-search");
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const selected = props.searchOpen && props.searchResults[activeResult.value];
+    if (selected) emit("select-search-result", selected);
+    else emit("submit-search");
+    return;
+  }
+  if (!props.searchOpen || !props.searchResults.length || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+  event.preventDefault();
+  const length = props.searchResults.length;
+  const start = activeResult.value;
+  activeResult.value = event.key === "ArrowDown" ? (start + 1) % length : (start <= 0 ? length - 1 : start - 1);
+  nextTick(() => document.getElementById(searchOptionId(activeResult.value))?.scrollIntoView?.({ block: "nearest" }));
+}
+
+function openMobileHeatmap(event) {
+  event.target.closest("details").open = false;
+  emit("open-heatmap");
+}
+
+function openMobileAlert(event) {
+  event.target.closest("details").open = false;
+  emit("open-alert-modal");
+}
+
+watch(() => [props.searchOpen, props.searchResults], () => { activeResult.value = -1; });
+
 function focusSearchInput() {
   searchInputRef.value?.focus();
   searchInputRef.value?.select?.();
@@ -245,10 +333,12 @@ defineExpose({
 
 onMounted(() => {
   window.addEventListener("click", handleDocumentClick);
+  statusTimer = window.setInterval(() => { now.value = Date.now(); }, 15_000);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("click", handleDocumentClick);
+  window.clearInterval(statusTimer);
 });
 </script>
 
@@ -413,6 +503,8 @@ onBeforeUnmount(() => {
   background: rgba(11, 17, 26, 0.98);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
   z-index: 20;
+  max-height: min(400px, 55dvh);
+  overflow-y: auto;
 }
 
 .search-dropdown.open {
@@ -430,6 +522,16 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 10px;
   cursor: pointer;
+}
+
+.search-item[aria-selected="true"] {
+  background: #1b3b52;
+  outline: 1px solid #75c9e6;
+  outline-offset: -1px;
+}
+
+.search-wrap input:focus-visible {
+  border-color: #75c9e6;
 }
 
 .search-item-main {
@@ -531,22 +633,25 @@ onBeforeUnmount(() => {
   height: 38px;
 }
 
+.mobile-market-context {
+  display: none;
+}
+
 @media (max-width: 1500px) {
   .app-navbar {
-    grid-template-areas:
-      "brand"
-      "nav"
-      "tools";
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "brand tools" "nav nav";
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 14px;
+    padding: 10px 14px;
   }
 
-  .navbar-tools {
-    justify-content: flex-start;
-    justify-self: stretch;
+  .brand-block {
+    min-width: 0;
   }
 
-  .workspace-nav {
-    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  .workspace-nav-btn {
+    min-height: 52px;
+    padding: 6px 10px;
   }
 }
 
@@ -618,24 +723,6 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 900px) {
-  .brand-block {
-    min-width: 0;
-  }
-
-  .workspace-nav {
-    grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
-  }
-
-  .search-wrap {
-    flex-basis: 100%;
-    min-width: 0;
-    max-width: none;
-    width: 100%;
-  }
-
-}
-
 @media (max-width: 1100px) {
   .app-navbar.asset-mode {
     grid-template-areas:
@@ -654,33 +741,121 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 980px) {
+  .app-navbar,
   .app-navbar.asset-mode {
-    gap: 8px;
+    grid-template-areas: "brand tools" "nav nav";
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 8px;
     padding: 8px 10px;
+    position: relative;
+    z-index: 4;
   }
 
+  .brand-block,
+  .app-navbar.asset-mode .brand-block {
+    min-width: 0;
+  }
+
+  .brand-kicker,
+  .workspace-nav-hint {
+    display: none;
+  }
+
+  .brand-mark,
   .app-navbar.asset-mode .brand-mark {
     font-size: 19px;
   }
 
-  .app-navbar.asset-mode .search-wrap,
-  .app-navbar.asset-mode .heatmap-link,
-  .app-navbar.asset-mode .fubon-badge,
+  .navbar-tools,
+  .app-navbar.asset-mode .navbar-tools {
+    width: 100%;
+    gap: 5px;
+    flex-wrap: nowrap;
+  }
+
+  .search-wrap,
+  .app-navbar.asset-mode .search-wrap {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: min(360px, 100%);
+    width: auto;
+  }
+
+  .search-wrap input {
+    font-size: 16px;
+    min-height: 42px;
+    border-radius: 8px;
+    padding: 7px 7px 7px 24px;
+  }
+
+  .search-icon {
+    left: 7px;
+  }
+
+  .search-command-badge,
+  .tf-btns,
+  .navbar-tools > .heatmap-link,
+  .fubon-badge,
+  .market-pills,
+  .nav-actions,
+  .review-switch,
+  .quote-badge,
   .app-navbar.asset-mode .quote-badge {
     display: none;
   }
 
+  .mobile-market-context {
+    display: block;
+    flex: 0 0 auto;
+  }
+
+  .mobile-market-context summary {
+    display: flex;
+    align-items: center;
+    min-height: 42px;
+    padding: 4px 7px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    color: #d4e7ff;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .mobile-context-panel {
+    position: absolute;
+    z-index: 22;
+    inset: 53px 10px auto;
+    padding: 12px;
+    border: 1px solid #385478;
+    border-radius: 10px;
+    background: #142136;
+    color: #e3effc;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .mobile-context-panel ul {
+    padding-inline-start: 1.35em;
+    margin-block: 4px;
+  }
+
+  .workspace-nav,
   .app-navbar.asset-mode .workspace-nav {
     grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 4px;
   }
 
+  .workspace-nav-btn,
   .app-navbar.asset-mode .workspace-nav-btn {
-    min-height: 32px;
-    padding: 4px 5px;
+    min-height: 44px;
+    padding: 4px;
+    border-radius: 8px;
+    align-items: center;
   }
 
+  .workspace-nav-label,
   .app-navbar.asset-mode .workspace-nav-label {
     font-size: 12px;
   }

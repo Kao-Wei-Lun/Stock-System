@@ -346,6 +346,7 @@ describe("ChartWorkspace", () => {
     const deckToggle = wrapper.findAll(".chart-toolbar .tool-btn").find((button) => button.text() === "指標面板");
 
     await deckToggle.trigger("click");
+    await vi.waitFor(() => expect(wrapper.find(".indicator-deck").exists()).toBe(true));
 
     const macdToggle = wrapper.findAll(".indicator-chip").find((button) => button.text().startsWith("MACD"));
     await macdToggle.trigger("click");

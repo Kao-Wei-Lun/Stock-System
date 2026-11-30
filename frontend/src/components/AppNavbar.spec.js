@@ -51,6 +51,7 @@ describe("AppNavbar", () => {
         activeQuote: {
           is_delayed: false,
           quote_type: "realtime",
+          quote_timestamp: new Date().toISOString(),
         },
       }),
     });
@@ -67,7 +68,37 @@ describe("AppNavbar", () => {
     });
 
     expect(wrapper.find(".fubon-badge").classes()).toContain("connected");
-    expect(wrapper.text()).toContain("富邦即時");
+    expect(wrapper.text()).toContain("富邦已連線");
+    expect(wrapper.find(".quote-badge").classes()).not.toContain("live");
+  });
+
+  it("keeps a live feed connection separate from a stale quote", () => {
+    const wrapper = mount(AppNavbar, {
+      props: createProps({
+        fubonStatus: "connected",
+        activeQuote: {
+          is_delayed: false,
+          quote_timestamp: new Date(Date.now() - 180_000).toISOString(),
+          freshness_status: "current",
+        },
+      }),
+    });
+
+    expect(wrapper.find(".fubon-badge").classes()).toContain("connected");
+    expect(wrapper.find(".quote-badge").classes()).not.toContain("live");
+    expect(wrapper.find(".quote-badge").text()).toContain("報價較舊");
+  });
+
+  it("selects the active autocomplete option and dismisses suggestions with Escape", async () => {
+    const candidates = [{ ticker: "2317.TW", name: "鴻海" }, { ticker: "2330.TW", name: "台積電" }];
+    const wrapper = mount(AppNavbar, { props: createProps({ searchOpen: true, searchResults: candidates }) });
+    const input = wrapper.get('[role="combobox"]');
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(input.attributes("aria-activedescendant")).toBe(wrapper.get('[aria-selected="true"]').attributes("id"));
+    await input.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("select-search-result")).toEqual([[candidates[0]]]);
+    await input.trigger("keydown", { key: "Escape" });
+    expect(wrapper.emitted("close-search")).toHaveLength(1);
   });
 
   it("shows background account warmup progress without blocking navigation", () => {

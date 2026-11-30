@@ -16,6 +16,12 @@
       </div>
     </div>
 
+    <nav class="overview-jump-links" aria-label="總覽區塊捷徑">
+      <button v-for="section in overviewSections" :key="section.id" type="button" @click="focusOverviewSection(section.id)">
+        {{ section.label }}
+      </button>
+    </nav>
+
     <div class="overview-macro">
       <MacroDashboard
         :macro-dashboard="macroDashboard"
@@ -139,7 +145,7 @@
         </div>
       </div>
 
-      <div class="overview-card widget-card local-heatmap-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twEchartsHeatmap' }">
+      <div id="overview-stock-heatmap" tabindex="-1" class="overview-card widget-card local-heatmap-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twEchartsHeatmap' }">
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Local Data</div>
@@ -150,11 +156,11 @@
           </button>
         </div>
         <div class="widget-shell heatmap-shell">
-          <TaiwanHeatmap mode="stocks" @select-ticker="$emit('select-ticker', $event)" />
+          <TaiwanHeatmap mode="stocks" @select-ticker="$emit('open-terminal', $event.ticker)" />
         </div>
       </div>
 
-      <div class="overview-card widget-card local-heatmap-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twIndicesHeatmap' }">
+      <div id="overview-listing-heatmap" tabindex="-1" class="overview-card widget-card local-heatmap-card" :class="{ 'is-fullscreen': fullscreenWidget === 'twIndicesHeatmap' }">
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Local Data</div>
@@ -165,7 +171,7 @@
           </button>
         </div>
         <div class="widget-shell heatmap-shell">
-          <TaiwanHeatmap mode="indices" @select-ticker="$emit('select-ticker', $event)" />
+          <TaiwanHeatmap mode="indices" @select-ticker="$emit('open-terminal', $event.ticker)" />
         </div>
       </div>
 
@@ -242,7 +248,7 @@
         />
       </div>
 
-      <div class="overview-card overview-events">
+      <div id="overview-events" tabindex="-1" class="overview-card overview-events">
         <div class="overview-card-head">
           <div>
             <div class="overview-card-kicker">Event Center</div>
@@ -260,13 +266,13 @@
           :ticker-news="tickerNews"
           @refresh-events="$emit('refresh-events')"
           @refresh-news="$emit('refresh-news')"
-          @open-ticker="$emit('select-ticker', { ticker: $event, name: $event })"
+          @open-ticker="$emit('open-terminal', $event)"
           @create-alert="$emit('create-alert', $event)"
         />
       </div>
     </div>
 
-    <div class="overview-card overview-screener">
+    <div id="overview-screener" tabindex="-1" class="overview-card overview-screener">
       <div class="overview-card-head">
         <div>
           <div class="overview-card-kicker">Screener Workspace</div>
@@ -284,7 +290,7 @@
         @save-preset="$emit('save-screener-preset', $event)"
         @load-preset="$emit('load-screener-preset', $event)"
         @delete-preset="$emit('delete-screener-preset', $event)"
-        @open-ticker="$emit('select-ticker', { ticker: $event, name: $event })"
+        @open-ticker="$emit('open-terminal', $event)"
         @add-watchlist="$emit('add-to-watchlist', $event)"
         @open-journal-entry="$emit('open-journal-entry', $event)"
         @add-alert="$emit('open-alert-modal', $event)"
@@ -308,6 +314,18 @@ const TaiwanHeatmap = defineAsyncComponent(() => import("./TaiwanHeatmap.vue"));
 
 const heatmapSectionRef = ref(null);
 const fullscreenWidget = ref(null);
+const overviewSections = [
+  { id: "overview-stock-heatmap", label: "台股熱力圖" },
+  { id: "overview-listing-heatmap", label: "ETF 等商品" },
+  { id: "overview-events", label: "事件與新聞" },
+  { id: "overview-screener", label: "選股器" },
+];
+
+function focusOverviewSection(id) {
+  const section = document.getElementById(id);
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: "start" });
+}
 
 const baseHeatmapConfig = {
   blockSize: "market_cap_basic",
@@ -486,6 +504,28 @@ defineEmits([
 </script>
 
 <style scoped>
+.overview-jump-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overview-jump-links button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #31475f;
+  border-radius: 8px;
+  background: #142136;
+  color: #d4e7ff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.overview-card[tabindex="-1"]:focus-visible {
+  outline: 2px solid #90deff;
+  outline-offset: -2px;
+}
+
 .workspace-page {
   height: 100%;
   overflow: auto;
