@@ -18,6 +18,7 @@ function buildBreadthCard(label, market, payload) {
     advancers,
     decliners,
     unchanged,
+    unknown: summary.unknown == null ? null : Number(summary.unknown),
     date: payload?.date || null,
     time: payload?.time || null,
     totalTradeValue: Number(summary.total_trade_value || 0),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import math
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -19,16 +20,15 @@ SUPPORTED_ACTIVE_TRADES = {"value", "volume"}
 
 def _coerce_float(value: Any) -> Optional[float]:
     try:
-        return float(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _coerce_int(value: Any) -> Optional[int]:
-    try:
-        return int(float(value)) if value not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
+    parsed = _coerce_float(value)
+    return int(parsed) if parsed is not None else None
 
 
 def _normalize_market(value: str) -> str:
@@ -104,9 +104,17 @@ def _normalize_snapshot_payload(payload: Dict[str, Any], market: str) -> Dict[st
         )
         if normalized
     ]
-    advancers = sum(1 for item in rows if (item.get("change_pct") or item.get("change") or 0) > 0)
-    decliners = sum(1 for item in rows if (item.get("change_pct") or item.get("change") or 0) < 0)
-    unchanged = max(len(rows) - advancers - decliners, 0)
+    changes = []
+    for item in rows:
+        if item["price"] is None or item["price"] <= 0 or item["is_trial"]:
+            continue
+        # An absolute change can still be nonzero when rounded percent is zero.
+        change = item["change"] if item["change"] is not None else item["change_pct"]
+        if change is not None:
+            changes.append(change)
+    advancers = sum(change > 0 for change in changes)
+    decliners = sum(change < 0 for change in changes)
+    unchanged = len(changes) - advancers - decliners
     total_trade_value = sum(item.get("trade_value") or 0 for item in rows)
 
     return {
@@ -118,6 +126,7 @@ def _normalize_snapshot_payload(payload: Dict[str, Any], market: str) -> Dict[st
             "advancers": advancers,
             "decliners": decliners,
             "unchanged": unchanged,
+            "unknown": len(rows) - len(changes),
             "total_trade_value": total_trade_value,
         },
         "data": rows,

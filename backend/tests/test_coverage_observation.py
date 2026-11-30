@@ -42,6 +42,20 @@ def test_bad_records_do_not_become_observable(update, reason):
     assert result['observation_exclusions'] == {reason: 1}
 
 
+@pytest.mark.parametrize('fields,expected', [
+    ({'price': None, 'volume': 0, 'trade_value': 0}, 'zero_trade_reported'),
+    ({'price': None, 'volume': 0, 'trade_value': 1}, 'invalid_quote'),
+    ({'price': None, 'volume': 0, 'trade_value': 0, 'quote_timestamp': None}, 'invalid_quote'),
+    ({'price': None, 'volume': 0, 'trade_value': 0, 'is_trial': True}, 'trial'),
+])
+def test_zero_trade_without_price_is_diagnostic_only(fields, expected):
+    universe, snapshots = fixture()
+    snapshots['TSE']['data'][0].update(fields)
+    market = build_market_breadth(universe, snapshots, NOW)['markets'][0]
+    assert market['observation_exclusions'] == {expected: 1}
+    assert market['universe_count'] == 2 and market['observation_count'] == 1
+
+
 @pytest.mark.parametrize('clock', ['095659', '100001', None])
 def test_stale_future_or_missing_snapshot_cannot_validate_quiet_stocks(clock):
     universe, snapshots = fixture()
@@ -68,9 +82,9 @@ def test_v2_audit_reports_new_metric_and_legacy_quality_separately(tmp_path):
     write_day(tmp_path, mutate=mutate)
     result = audit_coverage(tmp_path, '2026-10-21', START.replace(hour=14))
     assert result['status'] == 'passed'
-    assert result['valid_samples'] == 251
+    assert result['valid_samples'] == 250
     assert result['recent_quote_qualified_samples'] == 0
-    assert result['sample_versions'] == {VERSION: 251}
+    assert result['sample_versions'] == {VERSION: 250}
     path = tmp_path/'market_coverage'/'2026-10-21'/'1000.json'
     value = json.loads(path.read_text()); value['version'] = LEGACY_VERSION
     path.write_text(json.dumps(value))
@@ -85,7 +99,7 @@ def test_v2_missing_new_metric_or_source_errors_cannot_pass(tmp_path):
     write_day(tmp_path, mutate=mutate)
     result = audit_coverage(tmp_path, '2026-10-21', START.replace(hour=14))
     assert result['status'] == 'failed' and result['valid_samples'] == 0
-    assert result['failure_sample_counts']['採樣來源或名冊檢查失敗'] == 251
+    assert result['failure_sample_counts']['採樣來源或名冊檢查失敗'] == 250
 
 
 def test_attempts_and_diagnostics_preserved_without_extra_minute_slots(tmp_path):

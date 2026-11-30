@@ -50,6 +50,7 @@
               <span class="up">上漲 {{ formatCount(card.advancers) }}</span>
               <span class="dn">下跌 {{ formatCount(card.decliners) }}</span>
               <span>平盤 {{ formatCount(card.unchanged) }}</span>
+              <span v-if="card.unknown > 0">未有有效漲跌 {{ formatCount(card.unknown) }}</span>
             </div>
           </div>
         </div>

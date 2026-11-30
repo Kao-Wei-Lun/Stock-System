@@ -23,9 +23,20 @@ def write_day(folder, count=251, mutate=None):
 def test_full_day_pass_and_partial_day_never_passes(tmp_path):
     write_day(tmp_path)
     result=audit_coverage(tmp_path,'2026-10-21',START.replace(hour=14))
-    assert result['status']=='passed' and result['valid_samples']==251
+    assert result['status']=='passed' and result['valid_samples']==250
     result=audit_coverage(tmp_path,'2026-10-21',START+timedelta(minutes=20))
     assert result['status']=='collecting' and result['collected_samples']==21
+
+
+def test_closing_auction_neither_counts_as_data_nor_as_corruption(tmp_path):
+    write_day(tmp_path)
+    path=tmp_path/'market_coverage'/'2026-10-21'/'1325.json'
+    path.write_text('not valid JSON',encoding='utf-8')
+    closing=START.replace(hour=13,minute=25)
+    result=audit_coverage(tmp_path,'2026-10-21',closing)
+    assert result['status']=='passed'
+    assert result['expected_samples']==result['collected_samples']==250
+    assert result['corrupt_files']==0
 
 
 def test_repeated_source_and_missing_market_fail(tmp_path):

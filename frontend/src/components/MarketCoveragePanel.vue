@@ -83,7 +83,7 @@ const bar=value=>value==null?'0%':Math.max(0,Math.min(100,Number(value)))+'%';
 const stamp=value=>value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}) : '未提供';
 const clockTime=value=>value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}) : '未知';
 const intervalStatus=value=>({available:'區間完整',partial:'部分可用',gap:'區間缺口',warming_up:'區間建立中',unavailable:'尚無資料'})[value] || '未知';
-const reasonLabel=code=>({snapshot_stale:'市場快照過期或時間無效',trial:'試撮資料',invalid_quote:'報價欄位無效',invalid_timestamp:'個股時間無效',quote_session:'個股資料非當日交易時段',future_quote:'個股時間在未來',missing_quote:'缺少標的資料',duplicate_conflict:'重複報價衝突',universe_stale:'名冊日期未驗證',universe_conflict:'名冊紀錄衝突',market_closed:'非已確認交易時段',universe_unavailable:'尚無有效名冊',source_unavailable:'行情來源不可用',snapshot_market:'行情市場不符',snapshot_date:'行情快照非當日'})[code] || '其他資料檢查未通過';
+const reasonLabel=code=>({snapshot_stale:'市場快照過期或時間無效',trial:'試撮資料',invalid_quote:'報價欄位無效',zero_trade_reported:'來源回報零成交且無成交價',invalid_timestamp:'個股時間無效',quote_session:'個股資料非當日交易時段',future_quote:'個股時間在未來',missing_quote:'缺少標的資料',duplicate_conflict:'重複報價衝突',universe_stale:'名冊日期未驗證',universe_conflict:'名冊紀錄衝突',market_closed:'非已確認交易時段',universe_unavailable:'尚無有效名冊',source_unavailable:'行情來源不可用',snapshot_market:'行情市場不符',snapshot_date:'行情快照非當日'})[code] || '其他資料檢查未通過';
 const componentLabel=code=>({TSE:'上市',OTC:'上櫃',universe:'股票名冊',dated_eligibility:'當日交易狀態',provider:'行情連線'})[code] || '資料來源';
 const fieldLabel=code=>({price:'價格',volume:'成交量',change_pct:'漲跌幅'})[code] || code;
 const errorLabel=code=>({TimeoutError:'取得資料逾時',NotConfigured:'尚未設定',ConnectionError:'連線失敗'})[code] || '取得或檢查資料失敗';

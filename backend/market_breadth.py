@@ -50,6 +50,10 @@ def _quote_reason(row, now, *, observation_only=False):
             or float(row['price']) <= 0 or float(row['volume']) < 0
             or (not observation_only and float(row['volume']) == 0)):
         return 'invalid_quote'
+    return _quote_time_reason(row, now, observation_only=observation_only)
+
+
+def _quote_time_reason(row, now, *, observation_only=False):
     try:
         stamp = datetime.fromisoformat(str(row.get('quote_timestamp')).replace('Z', '+00:00'))
         if stamp.tzinfo is None:
@@ -63,6 +67,15 @@ def _quote_reason(row, now, *, observation_only=False):
         return 'future_quote'
     cutoff = min(now, datetime.combine(now.date(), time(13, 30), TZ))
     return 'stale_quote' if not observation_only and (cutoff - stamp).total_seconds() > 180 else None
+
+
+def _zero_trade_without_price(row, now):
+    price = row.get('price')
+    return (
+        (price is None or _finite(price) and float(price) == 0)
+        and all(_finite(row.get(key)) and float(row[key]) == 0 for key in ('volume', 'trade_value'))
+        and _quote_time_reason(row, now, observation_only=True) is None
+    )
 
 
 def _stats(entries):
@@ -165,6 +178,10 @@ def build_market_breadth(universe, snapshots, now):
                 observation_reason = ('snapshot_stale' if not source_fresh else
                                       'trial' if row.get('is_trial') else
                                       _quote_reason(row, now, observation_only=True))
+                # Record a reported zero separately. A missing traded price
+                # still fails the observable-price metric and stays in scope.
+                if observation_reason == 'invalid_quote' and _zero_trade_without_price(row, now):
+                    observation_reason = 'zero_trade_reported'
                 if observation_reason is None:
                     category = ('zero_volume' if float(row['volume']) == 0 else
                                 'older_quote' if reason == 'stale_quote' else 'recent_quote')

@@ -1,6 +1,6 @@
 import asyncio
 
-from fubon_market_snapshot_provider import FubonMarketSnapshotProvider
+from fubon_market_snapshot_provider import FubonMarketSnapshotProvider, _normalize_snapshot_payload
 
 
 class StubSnapshotManager:
@@ -111,11 +111,27 @@ def test_snapshot_provider_normalizes_market_snapshot_rows():
         "advancers": 1,
         "decliners": 1,
         "unchanged": 1,
+        "unknown": 0,
         "total_trade_value": 38735000,
     }
     assert payload["data"][0]["ticker"] == "2330.TW"
     assert payload["data"][1]["ticker"] == "2317.TW"
     assert payload["data"][0]["quote_timestamp"].startswith("2025-")
+
+
+def test_snapshot_summary_distinguishes_confirmed_flat_from_unavailable_quotes():
+    rows = [
+        {"symbol": "2330", "closePrice": 100, "change": 0, "changePercent": 0},
+        {"symbol": "2317", "closePrice": 100, "change": -1, "changePercent": 0},
+        {"symbol": "2454", "closePrice": 100, "changePercent": 1},
+        {"symbol": "2308", "closePrice": 100},
+        {"symbol": "2303", "change": 0},
+        {"symbol": "2301", "closePrice": "NaN", "change": 0, "tradeValue": "inf"},
+        {"symbol": "2302", "closePrice": 98, "change": -2, "isTrial": True},
+    ]
+    summary = _normalize_snapshot_payload({"data": rows}, "TSE")["summary"]
+    assert summary == {"count": 7, "advancers": 1, "decliners": 1, "unchanged": 1,
+                       "unknown": 4, "total_trade_value": 0}
 
 
 def test_snapshot_provider_limits_movers_and_caches_results():

@@ -1,6 +1,6 @@
 """Read-only continuity audit; a partial day can never pass a full-day check."""
 from collections import Counter
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from pathlib import Path
 import json
 
@@ -12,23 +12,28 @@ from tw_trading_calendar import calendar
 def audit_coverage(folder, day, now=None, window='5'):
     day=date.fromisoformat(str(day));now=instant(now or datetime.now(TZ))
     if str(window) not in ('1','5','15'):raise ValueError('window must be 1, 5 or 15')
-    # Start after all windows can warm up; exclude the closing auction period.
+    # At exactly 13:25 the closing auction starts on both cash markets.
     start=datetime.combine(day,time(9,15),TZ);end=datetime.combine(day,time(13,25),TZ)
-    full_day=now>=end+timedelta(minutes=1)
+    full_day=now>=end
     session=calendar.session(day)['status']
-    report={'version':'market-coverage-audit-v2','date':str(day),'checked_at':now.isoformat(),
+    report={'version':'market-coverage-audit-v3','date':str(day),'checked_at':now.isoformat(),
             'metric_notice':'v1 沿用近期有效報價；v2 檢查新鮮快照的可觀測報價，另保留近期報價合格數。不同口徑不可直接視為改善幅度。',
             'start':start.isoformat(),'end':end.isoformat(),'window_minutes':str(window),
             'full_day':full_day,'session':session,'thresholds':{'sample_pct':95,'valid_sample_pct':95,'each_market_pct':90,'max_gap_seconds':95},
-            'scope':'09:15–13:25 主要連續交易時段：上市與上櫃有效普通股名冊、快照區間。排除開盤暖機及收盤集合競價；不代表所有交易時段、官方全商品或全市場逐筆完整性。'}
+            'scope':'09:15 起至 13:25 前的連續交易時段：上市與上櫃有效普通股名冊、快照區間。排除開盤暖機與收盤集合競價；不代表所有交易時段、官方全商品或全市場逐筆完整性。'}
     if session!='open':return {**report,'status':'not_applicable','reason':'非已確認交易日，不能宣稱通過盤中驗收。'}
-    minutes=max(0,min(251,int((now-start).total_seconds()//60)+1))
+    slots=int((end-start).total_seconds()//60)
+    minutes=max(0,min(slots,int((now-start).total_seconds()//60)+1))
     if minutes==0:return {**report,'status':'not_started','expected_samples':0,'reason':'尚未到達驗收時段。'}
     limit=min(end,now);samples={};corrupt=0
+    first_slot,closing_slot=start.strftime('%H%M'),end.strftime('%H%M')
     for path in sorted((Path(folder)/'market_coverage'/str(day)).glob('*.json')):
+        if len(path.stem) == 4 and path.stem.isascii() and path.stem.isdigit():
+            if not first_slot <= path.stem < closing_slot:
+                continue
         try:
             value=json.loads(path.read_text(encoding='utf-8'));stamp=instant(value['as_of'])
-            if stamp.date()!=day or stamp>now or stamp<start or stamp>=end+timedelta(minutes=1):continue
+            if stamp.date()!=day or stamp>now or stamp<start or stamp>=end:continue
             if value.get('version') not in (VERSION,LEGACY_VERSION):continue
             samples[stamp.replace(second=0,microsecond=0)]=value
         except (OSError,ValueError,KeyError,TypeError):corrupt+=1
