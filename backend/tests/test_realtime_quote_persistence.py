@@ -45,6 +45,27 @@ def test_merge_quote_updates_protects_latest_fields_and_session_extrema():
     assert merged["quote_timestamp"] == "2026-07-23T01:02:00+00:00"
 
 
+@pytest.mark.parametrize(("ticker", "previous", "current"), [
+    ("2330.TW", "2026-11-27T05:30:00Z", "2026-11-30T01:01:00Z"),
+    ("AAPL", "2026-11-27T22:01:00Z", "2026-11-30T14:33:00Z"),
+    ("TMFL6", "2026-11-30T05:45:00Z", "2026-11-30T07:01:00Z"),
+])
+def test_new_quote_session_starts_with_its_own_fields(ticker, previous, current):
+    old = {"ticker": ticker, "quote_timestamp": previous, "price": 110, "high": 120,
+           "low": 100, "open": 105, "volume": 22, "bids": [{"price": 110}]}
+    new = {"ticker": ticker, "quote_timestamp": current, "price": 49, "high": 50}
+    result = merge_quote_updates(old, new)
+    assert result == new
+    assert merge_quote_updates(result, old) == result
+    assert merge_quote_updates(result, {"ts": 1234, "synced_at": current, "high": 222}) == result
+
+
+def test_futures_night_session_preserves_fields_across_taipei_midnight():
+    old = {"ticker": "TMFL6", "quote_timestamp": "2026-11-30T23:59:00+08:00", "high": 50}
+    new = {"ticker": "TMFL6", "quote_timestamp": "2026-12-01T00:00:00+08:00", "price": 49}
+    assert merge_quote_updates(old, new)["high"] == 50
+
+
 @pytest.mark.anyio
 async def test_buffer_coalesces_one_hundred_updates_into_one_write():
     persisted = []

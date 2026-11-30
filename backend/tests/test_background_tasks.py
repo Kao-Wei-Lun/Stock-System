@@ -1,6 +1,7 @@
 import pytest
 
 from background_tasks import BackgroundTaskService
+from quote_session import merge_quote_updates
 
 
 class FakeDb:
@@ -39,7 +40,7 @@ class FakeDb:
 
     async def upsert_market_quote(self, quote):
         self.last_upsert = dict(quote)
-        self.quotes[quote["ticker"]] = dict(quote)
+        self.quotes[quote["ticker"]] = merge_quote_updates(self.quotes.get(quote["ticker"]), quote)
         return dict(quote)
 
 
@@ -77,13 +78,14 @@ async def test_store_realtime_quote_preserves_existing_fields_when_trade_payload
 
     assert db.last_upsert["ticker"] == "2330.TW"
     assert db.last_upsert["price"] == 820.0
-    assert db.last_upsert["open"] == 815.0
-    assert db.last_upsert["high"] == 818.0
-    assert db.last_upsert["low"] == 812.0
-    assert db.last_upsert["prev_close"] == 810.0
+    assert "high" not in db.last_upsert
+    assert result["open"] == 815.0
+    assert result["high"] == 818.0
+    assert result["low"] == 812.0
+    assert result["prev_close"] == 810.0
     assert db.last_upsert["quote_timestamp"] == "2026-04-17T01:01:00+00:00"
-    assert db.last_upsert["bids"] == [{"price": 816.0, "size": 21}]
-    assert db.last_upsert["asks"] == [{"price": 817.0, "size": 15}]
+    assert result["bids"] == [{"price": 816.0, "size": 21}]
+    assert result["asks"] == [{"price": 817.0, "size": 15}]
     assert result["price"] == 820.0
 
 

@@ -6,59 +6,11 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from datetime import datetime
 from typing import Any, Awaitable, Callable
 
 from data_fetcher import normalize_ticker
+from quote_session import merge_quote_updates
 from realtime_performance import realtime_performance_metrics
-
-
-def _timestamp_rank(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        numeric = float(value)
-        while numeric > 10_000_000_000:
-            numeric /= 1000
-        return numeric
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
-        return None
-
-
-def _meaningful(value: Any) -> bool:
-    return value is not None and value != "" and value != []
-
-
-def merge_quote_updates(current: dict | None, incoming: dict | None) -> dict | None:
-    """Merge latest-state quotes while protecting event-time order and session extrema."""
-    if not current and not incoming:
-        return None
-    if not current:
-        return dict(incoming or {})
-    if not incoming:
-        return dict(current)
-
-    merged = dict(current)
-    source = dict(incoming)
-    current_rank = _timestamp_rank(current.get("quote_timestamp") or current.get("ts"))
-    incoming_rank = _timestamp_rank(source.get("quote_timestamp") or source.get("ts"))
-    incoming_is_latest = current_rank is None or incoming_rank is None or incoming_rank >= current_rank
-
-    if incoming_is_latest:
-        for key, value in source.items():
-            if key in {"high", "low"} or not _meaningful(value):
-                continue
-            merged[key] = value
-
-    highs = [value for value in (current.get("high"), source.get("high")) if isinstance(value, (int, float))]
-    lows = [value for value in (current.get("low"), source.get("low")) if isinstance(value, (int, float))]
-    if highs:
-        merged["high"] = max(highs)
-    if lows:
-        merged["low"] = min(lows)
-    return merged
 
 
 class RealtimeQuotePersistenceBuffer:

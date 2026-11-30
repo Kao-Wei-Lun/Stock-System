@@ -8,30 +8,6 @@ from typing import Any
 from data_fetcher import normalize_ticker
 
 
-def _merge_market_quote(existing: dict | None, incoming: dict | None) -> dict | None:
-    if not incoming and not existing:
-        return None
-
-    merged = dict(existing or {})
-    source = dict(incoming or {})
-    incoming_ticker = normalize_ticker(source.get("ticker")) if source.get("ticker") else None
-    if incoming_ticker:
-        merged["ticker"] = incoming_ticker
-
-    for key, value in source.items():
-        if key == "ticker":
-            continue
-        if value is None:
-            continue
-        if key == "name" and merged.get("name") and incoming_ticker and str(value).upper() == incoming_ticker.upper():
-            continue
-        if key in {"bids", "asks"} and not value:
-            continue
-        merged[key] = value
-
-    return merged
-
-
 @dataclass(slots=True)
 class BackgroundTaskService:
     db: Any
@@ -169,11 +145,9 @@ class BackgroundTaskService:
 
         incoming = dict(quote)
         incoming["ticker"] = ticker
-        existing = await self.db.get_market_quote(ticker)
-        merged = _merge_market_quote(existing, incoming)
-        if not merged:
-            return None
-        return await self.db.upsert_market_quote(merged)
+        # Read the atomic result, including any newer update from another writer.
+        await self.db.upsert_market_quote(incoming)
+        return await self.db.get_market_quote(ticker)
 
     async def persist_realtime_quote(self, quote: dict | None) -> dict | None:
         """Persist an already coalesced snapshot without adding a read-before-write query."""

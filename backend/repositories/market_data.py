@@ -2,6 +2,7 @@ import asyncio
 from typing import Any, Dict, List, Optional
 from database.helpers import *
 from database.core import DEFAULT_OWNER_ID
+from quote_session import quote_event_time, quote_session
 from stock_bar_time import stock_minutes, normalized, query_bounds, select_range
 # Import common serialization helpers here if needed
 
@@ -727,80 +728,74 @@ class MarketDataMixin:
 
     async def upsert_market_quote(self, quote: Dict[str, Any]) -> Dict[str, Any]:
         normalized = _normalize_quote_payload(quote)
+        stamp = quote_event_time(quote)
+        normalized["quote_timestamp"] = stamp.isoformat() if stamp else None
         payload_json = {
-            key: value
-            for key, value in normalized.items()
-            if value is not None and value != "" and value != []
+            key: value for key, value in normalized.items()
+            if value not in (None, "", [])
         }
+        if stamp:
+            payload_json["_quote_session"] = quote_session(normalized["ticker"], stamp)
+            payload_json["_quote_event_us"] = round(stamp.timestamp() * 1_000_000)
+
+        # Keep the compare-and-merge atomic for competing REST and WS writers.
+        # Event time in JSON retains microseconds even on legacy DATETIME columns.
+        inc, row = "`incoming`", "`market_quotes_latest`"
+        def event_us(alias):
+            return (
+                f"COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT({alias}.`payload_json`, "
+                f"'$._quote_event_us')) AS SIGNED), "
+                f"TIMESTAMPDIFF(MICROSECOND, '1970-01-01', {alias}.`quote_timestamp`))"
+            )
+
+        latest = (
+            f"({row}.`quote_timestamp` IS NULL OR "
+            f"({inc}.`quote_timestamp` IS NOT NULL AND {event_us(inc)} >= {event_us(row)}))"
+        )
+        same_session = (
+            f"(JSON_EXTRACT({inc}.`payload_json`, '$._quote_session') = "
+            f"JSON_EXTRACT({row}.`payload_json`, '$._quote_session') AND "
+            f"JSON_EXTRACT({inc}.`payload_json`, '$.source') = "
+            f"JSON_EXTRACT({row}.`payload_json`, '$.source'))"
+        )
+        assignments = [
+            f"`{key}`=IF({latest}, {inc}.`{key}`, {row}.`{key}`)"
+            for key in ("source", "quote_type", "is_delayed")
+        ]
+        assignments.extend((
+            f"`name`=IF({latest}, COALESCE(NULLIF({inc}.`name`, {inc}.`ticker`), "
+            f"{row}.`name`, {inc}.`name`), {row}.`name`)",
+            f"`currency`=IF({latest}, COALESCE({inc}.`currency`, {row}.`currency`), {row}.`currency`)",
+        ))
+        for key in ("price", "open", "prev_close", "change_amount", "change_pct", "volume", "market_cap"):
+            new, old = f"{inc}.`{key}`", f"{row}.`{key}`"
+            assignments.append(f"`{key}`=IF({latest}, IF({same_session}, COALESCE({new}, {old}), {new}), {old})")
+        for key, extreme in (("high", "GREATEST"), ("low", "LEAST")):
+            new, old = f"{inc}.`{key}`", f"{row}.`{key}`"
+            assignments.append(
+                f"`{key}`=CASE WHEN {same_session} THEN "
+                f"COALESCE({extreme}({old}, {new}), {new}, {old}) "
+                f"WHEN {latest} THEN {new} ELSE {old} END"
+            )
+        assignments.append(
+            f"`payload_json`=IF({latest}, IF({same_session}, "
+            f"JSON_MERGE_PATCH({row}.`payload_json`, {inc}.`payload_json`), {inc}.`payload_json`), "
+            f"{row}.`payload_json`)"
+        )
+        # Must be last so the guards above evaluate against the previous event.
+        assignments.append(
+            f"`quote_timestamp`=COALESCE(GREATEST({row}.`quote_timestamp`, {inc}.`quote_timestamp`), "
+            f"{inc}.`quote_timestamp`, {row}.`quote_timestamp`)"
+        )
         await self._execute(
-            """
+            f"""
             INSERT INTO `market_quotes_latest`
                 (`ticker`, `source`, `quote_type`, `is_delayed`, `name`, `currency`, `price`,
                  `open`, `high`, `low`, `prev_close`, `change_amount`, `change_pct`,
                  `volume`, `market_cap`, `quote_timestamp`, `payload_json`)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             AS `incoming`
-            ON DUPLICATE KEY UPDATE
-                `source`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(NULLIF(`incoming`.`source`, ''), `market_quotes_latest`.`source`),
-                    `market_quotes_latest`.`source`),
-                `quote_type`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(NULLIF(`incoming`.`quote_type`, ''), `market_quotes_latest`.`quote_type`),
-                    `market_quotes_latest`.`quote_type`),
-                `is_delayed`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    `incoming`.`is_delayed`, `market_quotes_latest`.`is_delayed`),
-                `name`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(NULLIF(`incoming`.`name`, `incoming`.`ticker`), `market_quotes_latest`.`name`, `incoming`.`name`),
-                    `market_quotes_latest`.`name`),
-                `currency`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`currency`, `market_quotes_latest`.`currency`),
-                    `market_quotes_latest`.`currency`),
-                `price`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`price`, `market_quotes_latest`.`price`), `market_quotes_latest`.`price`),
-                `open`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`open`, `market_quotes_latest`.`open`), `market_quotes_latest`.`open`),
-                `high`=CASE
-                    WHEN `market_quotes_latest`.`high` IS NULL THEN `incoming`.`high`
-                    WHEN `incoming`.`high` IS NULL THEN `market_quotes_latest`.`high`
-                    ELSE GREATEST(`market_quotes_latest`.`high`, `incoming`.`high`) END,
-                `low`=CASE
-                    WHEN `market_quotes_latest`.`low` IS NULL THEN `incoming`.`low`
-                    WHEN `incoming`.`low` IS NULL THEN `market_quotes_latest`.`low`
-                    ELSE LEAST(`market_quotes_latest`.`low`, `incoming`.`low`) END,
-                `prev_close`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`prev_close`, `market_quotes_latest`.`prev_close`),
-                    `market_quotes_latest`.`prev_close`),
-                `change_amount`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`change_amount`, `market_quotes_latest`.`change_amount`),
-                    `market_quotes_latest`.`change_amount`),
-                `change_pct`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`change_pct`, `market_quotes_latest`.`change_pct`),
-                    `market_quotes_latest`.`change_pct`),
-                `volume`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`volume`, `market_quotes_latest`.`volume`), `market_quotes_latest`.`volume`),
-                `market_cap`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    COALESCE(`incoming`.`market_cap`, `market_quotes_latest`.`market_cap`),
-                    `market_quotes_latest`.`market_cap`),
-                `payload_json`=IF(`incoming`.`quote_timestamp` IS NULL OR `market_quotes_latest`.`quote_timestamp` IS NULL
-                    OR `incoming`.`quote_timestamp` >= `market_quotes_latest`.`quote_timestamp`,
-                    JSON_MERGE_PATCH(`market_quotes_latest`.`payload_json`, `incoming`.`payload_json`),
-                    `market_quotes_latest`.`payload_json`),
-                `quote_timestamp`=CASE
-                    WHEN `incoming`.`quote_timestamp` IS NULL THEN `market_quotes_latest`.`quote_timestamp`
-                    WHEN `market_quotes_latest`.`quote_timestamp` IS NULL THEN `incoming`.`quote_timestamp`
-                    ELSE GREATEST(`market_quotes_latest`.`quote_timestamp`, `incoming`.`quote_timestamp`) END
+            ON DUPLICATE KEY UPDATE {", ".join(assignments)}
             """,
             (
                 normalized["ticker"],

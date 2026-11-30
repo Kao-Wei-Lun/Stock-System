@@ -131,6 +131,9 @@ def _deserialize_market_quote(row: Optional[Dict[str, Any]]) -> Optional[Dict[st
     if not row:
         return None
     payload = _json_loads(row.get("payload_json"), {})
+    verified_session = payload.pop("_quote_session", None)
+    payload.pop("_quote_event_us", None)
+    event_time = payload.get("quote_timestamp") if verified_session else None
     payload.update(
         {
             "ticker": row.get("ticker"),
@@ -148,10 +151,18 @@ def _deserialize_market_quote(row: Optional[Dict[str, Any]]) -> Optional[Dict[st
             "change_pct": row.get("change_pct"),
             "volume": row.get("volume"),
             "market_cap": row.get("market_cap"),
-            "quote_timestamp": _datetime_to_iso(row.get("quote_timestamp")),
+            "quote_timestamp": event_time or _datetime_to_iso(row.get("quote_timestamp")),
             "synced_at": _datetime_to_iso(row.get("synced_at")),
         }
     )
+    if not verified_session and row.get("payload_json"):
+        # Old caches did not record which session supplied these fields.
+        # The next real snapshot atomically replaces them.
+        for key in ("open", "high", "low", "prev_close", "change", "change_pct", "volume",
+                    "bid", "ask", "bid_size", "ask_size", "bids", "asks", "trade_value",
+                    "trade_volume_at_bid", "trade_volume_at_ask", "average_price", "trade_serial", "is_trial"):
+            payload[key] = None
+        payload["is_delayed"] = True
     return payload
 
 def _deserialize_backtest_run(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -676,6 +687,12 @@ def _normalize_quote_payload(quote: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "change_pct": _optional_float(source.get("change_pct")),
         "volume": _optional_int(source.get("volume")),
         "market_cap": _optional_int(source.get("market_cap")),
+        "trade_value": _optional_float(source.get("trade_value")),
+        "trade_volume_at_bid": _optional_float(source.get("trade_volume_at_bid")),
+        "trade_volume_at_ask": _optional_float(source.get("trade_volume_at_ask")),
+        "average_price": _optional_float(source.get("average_price")),
+        "trade_serial": (source.get("trade_serial") if isinstance(source.get("trade_serial"), (int, str)) else None),
+        "is_trial": _coerce_bool(source["is_trial"]) if source.get("is_trial") is not None else None,
         "bid": _optional_float(source.get("bid")),
         "ask": _optional_float(source.get("ask")),
         "bid_size": _optional_int(source.get("bid_size")),
