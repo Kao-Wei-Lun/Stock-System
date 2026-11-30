@@ -14,6 +14,7 @@ from flow_pressure_windows import pressure_window
 from fubon_quote_provider import fubon_timestamp_to_iso
 from stock_bar_time import instant
 from opportunity_queue import save_json
+from isolated_io import run_io
 
 VERSION='stock-flow-stream-v1'
 
@@ -330,20 +331,24 @@ class StockFlowStream:
                 if self.pending and (monotonic()-self._last_flush>=1 or len(self.pending)>=5000):
                     pending=self.pending;self.pending=[]
                     try:
-                        await asyncio.to_thread(self._archive,pending)
+                        await run_io('flow-stream', self._archive, pending)
                         self._health['archive_error']=None;self._health['archive_success_at']=datetime.now().astimezone().isoformat()
                     except Exception as exc:
                         self._health['archive_error']=type(exc).__name__;self.counters['archive_lost']+=len(pending);self._drop_generation+=1
                     self._last_flush=monotonic()
                 if monotonic()-self._last_publish>=2:
                     self.latest=self.view()
-                    await asyncio.to_thread(save_json,self.folder/'flow_stream'/'latest.json',self.latest)
+                    try:
+                        await run_io('flow-stream', save_json, self.folder/'flow_stream'/'latest.json', self.latest)
+                        self._health.pop('publication_error', None)
+                    except (OSError, TimeoutError) as exc:
+                        self._health['publication_error'] = type(exc).__name__
                     minute=self.latest['as_of'][:16]
                     if self.latest['items'] and minute!=self._pressure_minute:
                         from flow_pressure_review import record_pressure
-                        self._pressure_minute=minute
                         try:
-                            await asyncio.to_thread(record_pressure,self.folder,self.latest)
+                            await run_io('flow-stream', record_pressure, self.folder, self.latest)
+                            self._pressure_minute=minute
                             self._health.pop('pressure_archive_error',None)
                         except Exception as exc:
                             self._health['pressure_archive_error']=type(exc).__name__
@@ -355,4 +360,4 @@ class StockFlowStream:
                 try:
                     message,received,generation=self.queue.get_nowait();self.process(message,received,generation)
                 except (Empty,ValueError,TypeError,KeyError):self.counters['shutdown_invalid']+=1
-            if self.pending:await asyncio.to_thread(self._archive,self.pending)
+            if self.pending:await run_io('flow-stream', self._archive, self.pending)

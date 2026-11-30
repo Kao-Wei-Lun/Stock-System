@@ -26,6 +26,7 @@ class OpportunityService:
         self.pipeline_mode = pipeline_mode
         self._breadth = None
         self._collection_lock = asyncio.Lock()
+        self._minute_collection_cursor = 0
         self._market_lock = asyncio.Lock()
         self._health = {}
         self._eligibility_cache = None
@@ -87,23 +88,39 @@ class OpportunityService:
             started = monotonic()
             plans, _ = self._select(now)
             failures = []
+            tickers = {}
+            for plan in plans:
+                ticker = plan['ticker']
+                tickers[ticker] = tickers.get(ticker, False) or plan.get('schema_version', '').startswith('stock-observation-plan')
+            pending = list(tickers)
+            # Rotate through a bounded cycle when a provider connection stalls.
+            # Several plans for one ticker share one candle request.
+            cursor = self._minute_collection_cursor % max(1, len(pending))
+            ordered = pending[cursor:] + pending[:cursor]
+            attempted = 0
             # At most 20 admitted stocks per cycle; new research plans add one
             # dated metadata read per stock/day, then reuse it. This complements the
             # provider's shared quota limiter; evaluation never awaits downloads.
-            for p in plans:
+            for ticker in ordered:
+                if monotonic() - started > 44:
+                    break
+                attempted += 1
                 try:
-                    if self.stock_plans and p.get('schema_version','').startswith('stock-observation-plan'):
-                        # Once per admitted stock/session, within the same shared
-                        # limiter. Missing metadata prevents fictitious fills.
-                        await asyncio.wait_for(self.stock_plans.ingestion.reference.session(p['ticker'],now),8)
                     with history_context(caller='intraday_observation', timeout_seconds=8):
-                        count = await asyncio.wait_for(self.fetcher.fetch_and_store(p['ticker'], period='5d', interval='1m', include_info=False), 8)
-                    if count == 0: failures.append({'ticker': p['ticker'], 'reason': 'empty_response'})
+                        count = await asyncio.wait_for(self.fetcher.fetch_and_store(ticker, period='1d', interval='1m', include_info=False), 8)
+                    if count == 0: failures.append({'ticker': ticker, 'reason': 'empty_response', 'operation': 'candles'})
                 except Exception as exc:
-                    failures.append({'ticker': p['ticker'], 'reason': type(exc).__name__})
+                    failures.append({'ticker': ticker, 'reason': type(exc).__name__, 'operation': 'candles'})
+                if self.stock_plans and tickers[ticker]:
+                    try:
+                        await asyncio.wait_for(self.stock_plans.ingestion.reference.session(ticker, now), 6)
+                    except Exception as exc:
+                        failures.append({'ticker': ticker, 'reason': type(exc).__name__, 'operation': 'reference'})
                 await asyncio.sleep(.3)
+            self._minute_collection_cursor = cursor + attempted
             self._health['minutes'] = {'as_of': now.isoformat(), 'completed_at': datetime.now(TZ).isoformat(),
-                'duration_seconds': round(monotonic()-started, 3), 'requested': len(plans), 'failures': failures}
+                'duration_seconds': round(monotonic()-started, 3), 'requested': attempted,
+                'scheduled': len(pending), 'deferred': len(pending) - attempted, 'failures': failures}
             return 0
 
     async def backfill_plan_history(self, now=None):

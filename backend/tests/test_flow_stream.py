@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
+import asyncio
 import gzip
 import json
+import pytest
 from flow_stream import StockFlowStream, unit_evidence, trade_side
 from opportunity_tracking import TZ
 
@@ -20,6 +22,27 @@ def message(seconds, channel='trades', **kwargs):
 
 def stream(tmp_path):
     result=StockFlowStream(tmp_path);result.desired=frozenset(['2330.TW']);return result
+
+
+@pytest.mark.anyio
+async def test_latest_snapshot_write_failure_keeps_stream_consumer_alive(tmp_path, monkeypatch):
+    consumer = StockFlowStream(tmp_path)
+    first = asyncio.Event()
+
+    async def failed_write(lane, function, *args):
+        assert lane == 'flow-stream'
+        first.set()
+        raise OSError('temporary Windows file lock')
+
+    monkeypatch.setattr('flow_stream.run_io', failed_write)
+    task = asyncio.create_task(consumer.run())
+    try:
+        await asyncio.wait_for(first.wait(), 2)
+        assert not task.done()
+        assert consumer._health['publication_error'] == 'OSError'
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 def test_aggregate_delta_unit_reconciliation_and_unknown_volume(tmp_path):

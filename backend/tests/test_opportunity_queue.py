@@ -41,6 +41,24 @@ async def test_production_evaluation_does_not_wait_for_fetches(tmp_path):
     assert service.snapshot('2026-10-05')['pipeline']['evaluation']['status'] == 'complete'
 
 
+@pytest.mark.anyio
+async def test_minute_collection_deduplicates_plans_and_favors_candles(tmp_path, monkeypatch):
+    fetch = AsyncMock(return_value=1)
+    reference = AsyncMock(side_effect=TimeoutError)
+    service = OpportunityService(SimpleNamespace(), SimpleNamespace(fetch_and_store=fetch), tmp_path, pipeline_mode=True)
+    service.stock_plans = SimpleNamespace(ingestion=SimpleNamespace(reference=SimpleNamespace(session=reference)))
+    monkeypatch.setattr(service, '_select', lambda now: ([
+        {'ticker': '2330.TW'},
+        {'ticker': '2330.TW', 'schema_version': 'stock-observation-plan-v1'},
+    ], []))
+    await service.collect_minutes(datetime(2026, 10, 5, 9, 4, tzinfo=TZ))
+    fetch.assert_awaited_once_with('2330.TW', period='1d', interval='1m', include_info=False)
+    reference.assert_awaited_once()
+    assert service._health['minutes']['failures'] == [
+        {'ticker': '2330.TW', 'reason': 'TimeoutError', 'operation': 'reference'},
+    ]
+
+
 def test_terminal_plan_stays_removed_after_empty_round_and_restart(tmp_path, monkeypatch):
     from opportunity_tracking import persist_snapshot
     now = datetime(2026, 10, 5, 9, 4, tzinfo=TZ)
