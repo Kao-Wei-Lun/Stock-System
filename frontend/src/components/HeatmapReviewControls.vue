@@ -14,7 +14,25 @@ let controller,timer,debounce,serial=0,disposed=false;
 const stamp=computed(()=>state.cutoff ? new Date(state.cutoff).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'尚無時間點');
 function select(i){index.value=i;clearTimeout(debounce);debounce=setTimeout(()=>{state.cutoff=points.value[i]?.cutoff || '';},250);}
 function step(d){const i=index.value+d;if(i<0 || i>=points.value.length){playing.value=false;return;}select(i);}
-async function load(){controller?.abort();controller=new AbortController();const n=++serial;playing.value=false;loading.value=true;error.value='';points.value=[];state.cutoff='';try{const v=await reviewTimeline(state.day,state.basis);if(n!==serial)return;points.value=v.items || [];index.value=Math.max(0,points.value.length-1);state.cutoff=points.value[index.value]?.cutoff || '';}catch(e){if(n===serial && e.name!=='AbortError')error.value='歷史時間軸無法載入。';}finally{if(n===serial)loading.value=false;}}
+async function load(){
+  controller?.abort(); controller=new AbortController(); const n=++serial;
+  playing.value=false; loading.value=true; error.value=''; points.value=[]; state.cutoff='';
+  try {
+    const v=await reviewTimeline(state.day,state.basis);
+    if(n!==serial)return;
+    points.value=v.items || [];
+    // Open on the last regular-session frame. The full timeline remains
+    // available for manually inspecting closing auction and post-close frames.
+    const regular=points.value.findLastIndex(point=>new Date(point.as_of || point.cutoff)
+      .toLocaleTimeString('en-GB',{timeZone:'Asia/Taipei',hour12:false})<'13:25:00');
+    index.value=regular>=0 ? regular : Math.max(0,points.value.length-1);
+    state.cutoff=points.value[index.value]?.cutoff || '';
+  } catch(e) {
+    if(n===serial && e.name!=='AbortError')error.value='歷史時間軸無法載入。';
+  } finally {
+    if(n===serial)loading.value=false;
+  }
+}
 watch([()=>state.day,()=>state.basis,()=>state.mode],()=>{if(state.mode==='review' && state.day)load();else{playing.value=false;controller?.abort();serial++;loading.value=false;}});
 onMounted(async()=>{timer=setInterval(()=>{if(playing.value)step(1);},1000);await loadResearchFeatures();if(disposed)return;if(!researchFeatures.review_ui){state.mode='live';return;}if(!state.initialized){try{const v=await reviewDefaults(today);if(disposed)return;state.initialized=true;if(v.default?.date){state.day=v.default.date;state.mode=v.default.mode;}}catch{if(!disposed)error.value='無法確認交易日，請手動選擇研究日期。';}}if(state.mode==='review' && state.day)load();});
 onUnmounted(()=>{disposed=true;releaseReview();serial++;controller?.abort();clearInterval(timer);clearTimeout(debounce);});

@@ -23,23 +23,45 @@ def read(path):
 def frames(folder,category,day,cutoff,basis):
     output=[]
     for path in archive_files(Path(folder)/category/day,'[0-9][0-9][0-9][0-9].json'):
+        if path.stem > aware(cutoff).strftime('%H%M'):
+            continue
         value=read(path)
         if review_eligible(value,cutoff,basis):output.append(value)
     return output
 
 
-def events(folder,day,cutoff,basis):
+def eligible_signals(folder,day,cutoff,basis):
     path=Path(folder)/'flow_activity'/f'signals_{day}.json'
     if not path.exists():return []
-    controls=frames(folder,'flow_activity',day,cutoff,basis)
+    cutoff=aware(cutoff)
     result=[]
     for item in read(path).get('signals',[]):
-        if aware(item['confirmed_at'])>aware(cutoff):continue
-        if basis=='as_observed' and (item.get('availability_status')!='known' or not item.get('available_at') or aware(item['available_at'])>aware(cutoff)):continue
+        if aware(item['confirmed_at'])>cutoff:continue
+        if basis=='as_observed' and (item.get('availability_status')!='known' or not item.get('available_at') or aware(item['available_at'])>cutoff):continue
+        result.append(item)
+    return result
+
+
+def events(folder,day,cutoff,basis):
+    signals=eligible_signals(folder,day,cutoff,basis)
+    if not signals:
+        return []
+    tickers={item['ticker'] for item in signals}
+    controls=[]
+    for frame in frames(folder,'flow_activity',day,cutoff,basis):
+        rows={}
+        for row in frame.get('items',[]):
+            if row['ticker'] in tickers:
+                # Preserve the first observation if a legacy frame contains duplicates.
+                rows.setdefault(row['ticker'],row)
+        controls.append((aware(frame['as_of']),rows))
+    result=[]
+    for item in signals:
+        confirmed_at=aware(item['confirmed_at'])
         last=None;seconds=longest=run=missing=0;first_price=item.get('price');last_price=None
-        for frame in controls:
-            if aware(frame['as_of'])<aware(item['confirmed_at']):continue
-            row=next((r for r in frame.get('items',[]) if r['ticker']==item['ticker']),None)
+        for observed_at,rows in controls:
+            if observed_at<confirmed_at:continue
+            row=rows.get(item['ticker'])
             if not row or not row.get('source_end'):
                 missing+=1;last=None;run=0;continue
             gap=(aware(row['source_end'])-aware(last['source_end'])).total_seconds() if last else None
@@ -97,7 +119,7 @@ def daily_review(folder,day,cutoff,*,basis='as_observed',days=5,instrument_type=
         point=comparison_clock.replace(year=int(d[:4]),month=int(d[5:7]),day=int(d[8:10]))
         frame=load_once(('snapshot',d,point,basis),lambda:service.snapshot(d,point,basis))
         items={r['ticker']:r for r in frame.get('windows',{}).get('5',{}).get('items',[]) if r.get('instrument_type')==instrument_type}
-        confirmed={r['ticker'] for r in events(folder,d,point,basis)} if instrument_type=='stock' else set()
+        confirmed={r['ticker'] for r in eligible_signals(folder,d,point,basis)} if instrument_type=='stock' else set()
         samples.append((d,items,confirmed,frame.get('review_valid',False),frame.get('classification_version','legacy-v1')))
     versions={v for _,items,_,_,v in samples if items}
     tickers=sorted({t for _,items,_,_,_ in samples for t in items});comparison=[]

@@ -92,8 +92,8 @@ async def get_daily_capital_flow(report_date: date, cutoff: datetime,
         raise HTTPException(400,'截止時間需帶時區且與報告日期一致')
     if basis is not None:
         from afterhours_review import daily_review
-        return await _flow_read('flow-history', daily_review,capital_flow_service.folder,str(report_date),cutoff,basis=basis,days=days,instrument_type=type)
-    return await _flow_read('flow-history', capital_flow_service.daily_review,str(report_date),cutoff)
+        return await _flow_read('flow-daily-review', daily_review,capital_flow_service.folder,str(report_date),cutoff,basis=basis,days=days,instrument_type=type)
+    return await _flow_read('flow-daily-review', capital_flow_service.daily_review,str(report_date),cutoff)
 
 
 @router.get('/capital-flow/stream')

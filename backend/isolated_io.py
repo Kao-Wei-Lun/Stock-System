@@ -71,7 +71,7 @@ lanes = {name: IOLane(name, workers) for name, workers in
          [('market-rest', 4), ('market-connect', 2), ('news-read', 2),
           ('news-write', 1), ('news-enrich', 1), ('official-data', 2), ('calendar', 1),
           ('minute-storage', 1), ('macro-read', 1),
-          ('flow-read', 2), ('flow-history', 2), ('flow-storage', 1), ('flow-write', 1),
+          ('flow-read', 2), ('flow-history', 2), ('flow-daily-review', 1), ('flow-storage', 1), ('flow-write', 1),
           ('flow-capture', 1), ('flow-research', 1), ('flow-pressure-review', 1), ('flow-stream', 1),
           ('report-research', 1), ('evidence-backup', 1)]}
 
