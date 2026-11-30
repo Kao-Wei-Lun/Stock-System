@@ -10,7 +10,7 @@ from time import monotonic
 from stock_bar_time import TZ
 from stock_minute_dataset import observations, digest, select_observations
 from stock_minute_history import minute_failure, MinuteDataError
-from stock_minute_coverage import assess, VERSION as QUALITY_VERSION
+from stock_minute_coverage import VERSION as QUALITY_VERSION
 from tw_trading_calendar import calendar
 from archive_inventory import archive_files
 
@@ -152,6 +152,20 @@ class MinuteIngestion:
         await self.enqueue([r['ticker'] for r in members if r['instrument_type'] in SUPPORTED],day,day,purpose='archive',universe_id=uid,dry_run=False,now=now)
         self._seeded_dates.add(day)
 
+    async def _assess_job(self, job, manifest):
+        from minute_eligibility import assess_session
+
+        ticker, day = job['ticker'], job['date']
+        cutoff = datetime.now(TZ).isoformat()
+        rows = await self.db.read_minute_observations(
+            ticker, day + 'T09:00:00+08:00', day + 'T13:25:00+08:00',
+        )
+        if len(rows) >= 10000:
+            raise MinuteDataError('revision_limit')
+        selected = select_observations(rows, cutoff=cutoff, mode='as_observed')
+        return assess_session(ticker, day, selected, cutoff=cutoff,
+                              session_status=calendar.session(day)['status'], universe=manifest)
+
     async def tick(self, now=None):
         from stock_research_settings import enabled
         if not enabled('minute_collection'):
@@ -183,11 +197,19 @@ class MinuteIngestion:
                 contract=self.contract_for(job['ticker'])
                 if job['date']>=str(now.date()) and now.time().replace(tzinfo=None)<time(16,35):raise MinuteDataError('source_not_final')
                 manifest=await self.db.get_minute_manifest('minute_universe_manifests',job['universe_id']) if job.get('universe_id') else None
-                from minute_eligibility import evidence
-                exclusions,no_trade,conflicts=evidence(manifest,job['ticker'],job['date'])
                 received=[];source_hash=None;source_ref=None
-                if not exclusions and not no_trade:
-                    if not contract.get('verified') or not contract.get('evidence_ref') or contract.get('timestamp_label') not in ('start','end') or contract.get('volume_unit') not in ('shares','lots'):
+                contract_ready = (contract.get('verified') and contract.get('evidence_ref')
+                                  and contract.get('timestamp_label') in ('start', 'end')
+                                  and contract.get('volume_unit') in ('shares', 'lots'))
+                if not contract_ready:
+                    from minute_eligibility import evidence
+                    exclusions, no_trade, _ = evidence(manifest, job['ticker'], job['date'])
+                    if not (exclusions or no_trade):
+                        raise MinuteDataError('source_contract_unverified')
+                quality = await self._assess_job(job, manifest)
+                reused = quality['status'] in ('complete', 'not_applicable')
+                if not reused:
+                    if not contract_ready:
                         raise MinuteDataError('source_contract_unverified')
                     if not (await self.storage_status())['allowed']:raise MinuteDataError('capacity_reached')
                     payload=await self.provider.fetch_stock_historical_candles(job['ticker'].split('.')[0],
@@ -204,16 +226,11 @@ class MinuteIngestion:
                     await asyncio.to_thread(save_json,self.folder/source_ref,record)
                     await asyncio.to_thread(save_json,self.folder/'minute_source_requests'/(digest([job['ticker'],job['date'],'1'])+'.json'),record)
                     await self.db.save_minute_observations(received)
-                cutoff=datetime.now(TZ).isoformat()
-                rows=await self.db.read_minute_observations(job['ticker'],job['date']+'T00:00:00+08:00',job['date']+'T23:59:59+08:00')
-                if len(rows)>=10000:raise MinuteDataError('revision_limit')
-                selected=select_observations(rows,cutoff=cutoff,mode='as_observed')
-                exclusions,no_trade,conflicts=evidence(manifest,job['ticker'],job['date'],selected)
-                quality=assess(job['ticker'],job['date'],selected,cutoff=cutoff,session_status=calendar.session(job['date'])['status'],exclusions=exclusions,no_trade=no_trade)
-                quality['eligibility_reasons']=conflicts
+                    quality = await self._assess_job(job, manifest)
                 await self.db.save_minute_manifest('minute_quality_daily',quality,day=job['date'],ticker=job['ticker'],version=QUALITY_VERSION)
                 result={'state':'succeeded' if quality['status'] in ('complete','not_applicable') else 'partial','reason_code':quality['status'] if quality['status'] in ('complete','not_applicable') else 'pending_coverage_check','quality':quality['status'],'received':len(received)}
-                result.update(source_hash=source_hash,source_evidence_ref=source_ref,counts=quality['counts'])
+                result.update(source_hash=source_hash,source_evidence_ref=source_ref,counts=quality['counts'],
+                              reused_local_evidence=reused)
                 unchanged=bool(source_hash and source_hash==job.get('last_result',{}).get('source_hash'))
                 if result['state']=='partial' and unchanged:
                     # Repeating the same response cannot repair absent source bars.

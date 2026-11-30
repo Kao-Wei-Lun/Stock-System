@@ -63,7 +63,8 @@ def audit_coverage(folder, day, now=None, window='5'):
             if len(examples)<30:examples.append({'as_of':value['as_of'],'reasons':failures})
     # Include the leading/trailing unobserved intervals, not only internal gaps.
     points=[start]+unique+[limit]
-    max_gap=max((max(0,(b-a).total_seconds()) for a,b in zip(points,points[1:])),default=0)
+    gaps = [(a, b, (b-a).total_seconds()) for a,b in zip(points,points[1:])]
+    max_gap=max((max(0, seconds) for _, _, seconds in gaps),default=0)
     sample_pct=round(len(unique)/minutes*100,2);good_pct=round(good/minutes*100,2)
     # A mixed methodology day cannot stand in for a full deployment acceptance.
     passed=sample_pct>=95 and good_pct>=95 and max_gap<=95 and corrupt==0 and len(versions)==1
@@ -73,5 +74,9 @@ def audit_coverage(folder, day, now=None, window='5'):
             'recent_quote_qualified_samples':legacy_good,'sample_versions':dict(versions),
             'mixed_versions':len(versions)>1,
             'max_gap_seconds':round(max_gap,2),'corrupt_files':corrupt,
+            'continuity_gaps':[
+                {'after': a.isoformat(), 'before': b.isoformat(), 'seconds': round(seconds, 2)}
+                for a, b, seconds in gaps if seconds > report['thresholds']['max_gap_seconds']
+            ],
             'failure_sample_counts':dict(reasons),'examples':examples,
             'reason':'交易時段尚未結束，不宣稱全天通過。' if not full_day else '依封存的來源時刻及有效樣本驗收；非策略績效驗證。'}

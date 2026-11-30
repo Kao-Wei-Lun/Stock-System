@@ -92,6 +92,19 @@ async def test_sparse_success_is_retried_and_429_is_safe(tmp_path,monkeypatch):
     repeated=db.finish_minute_job.call_args.args[2]
     assert repeated['state']=='partial' and repeated['reason_code']=='source_unchanged_unresolved'
     assert repeated['counts']['missing']==264 and 'next_retry_at' not in repeated
+    from datetime import timedelta
+    start = datetime(2026, 10, 20, 9, tzinfo=TZ)
+    db.read_minute_observations.return_value = [
+        {**r, 'bar_start': (start + timedelta(minutes=i)).isoformat(),
+         'bar_end': (start + timedelta(minutes=i + 1)).isoformat(), 'observation_id': str(i)}
+        for i in range(265)
+    ]
+    provider.fetch_stock_historical_candles.reset_mock()
+    await s.tick(Clock.now())
+    local = db.finish_minute_job.call_args.args[2]
+    assert local['state'] == 'succeeded' and local['reused_local_evidence']
+    provider.fetch_stock_historical_candles.assert_not_awaited()
+    db.read_minute_observations.return_value = [r]
     class Limited(Exception):status_code=429
     provider.fetch_stock_historical_candles.side_effect=Limited('secret credential')
     await s.tick(Clock.now())
