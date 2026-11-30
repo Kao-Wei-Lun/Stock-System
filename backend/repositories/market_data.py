@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 from database.helpers import *
 from database.core import DEFAULT_OWNER_ID
 from quote_session import quote_event_time, quote_session
-from stock_bar_time import stock_minutes, normalized, query_bounds, select_range
+from stock_bar_time import instant, stock_minutes, normalized, query_bounds, select_range
 # Import common serialization helpers here if needed
 
 class MarketDataMixin:
@@ -96,8 +96,12 @@ class MarketDataMixin:
         lower_bound = since or period_start
         if stock_minutes(ticker, interval):
             from datetime import datetime, timedelta
-            rows = await self.get_ohlcv_range(ticker, lower_bound, (datetime.now() + timedelta(days=1)).isoformat(), interval)
-            return rows[-max(1, min(int(limit), 5000)):] if limit is not None else rows
+            from stock_bar_time import TZ
+
+            end = (datetime.now(TZ) + timedelta(days=1)).isoformat()
+            if limit is not None:
+                return await self._get_recent_stock_minutes(ticker, lower_bound, end, interval, max(1, min(int(limit), 5000)))
+            return await self.get_ohlcv_range(ticker, lower_bound, end, interval)
         select_sql = """
             SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `updated_at`
             FROM `ohlcv`
@@ -118,6 +122,41 @@ class MarketDataMixin:
                 await cur.execute(sql, params)
                 rows = await cur.fetchall()
         return list(rows)
+
+    async def _get_recent_stock_minutes(self, ticker, start, end, interval, limit):
+        from datetime import date, timedelta
+
+        start_date, end_date, low, high = query_bounds(start, end)
+        batch_size = max(512, limit)
+        sql = """
+            SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `updated_at`
+            FROM `ohlcv`
+            WHERE `ticker`=%s AND `interval`=%s AND `date`>=%s AND `date` {upper_bound}
+            ORDER BY `date` DESC LIMIT %s
+        """
+        # Stored timestamps include legacy offsets. Keep scanning until no
+        # unseen key can map into the returned minutes (including duplicates).
+        groups = {}
+        comparator = "<=%s"
+        while True:
+            rows = await self._fetchall(sql.format(upper_bound=comparator),
+                                        (ticker, interval, start_date, end_date, batch_size))
+            for row in rows:
+                stamp = instant(row["date"])
+                if low <= stamp <= high:
+                    groups.setdefault(stamp, []).append(row)
+            latest = sorted(groups)[-limit:]
+            if len(rows) < batch_size:
+                break
+            end_date = rows[-1]["date"]
+            comparator = "<%s"
+            # Any ISO offset is under 24h; converting to Taipei adds at
+            # most another 8h. Once two whole intervening dates separate
+            # the frontier from our result, none of its aliases can remain.
+            last_raw_day = date.fromisoformat(str(end_date)[:10])
+            if len(latest) == limit and (latest[0].date() - last_raw_day) >= timedelta(days=3):
+                break
+        return normalized([row for stamp in latest for row in groups[stamp]])
 
     async def get_ohlcv_range(
         self,

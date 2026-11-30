@@ -6,11 +6,54 @@ import requests
 
 from market_intelligence_store import MarketIntelligenceStore
 from market_news_service import MarketNewsService
+from isolated_io import IOAdmissionTimeout
 
 
 def article(**kwargs):
     return {'source_id': 'one', 'kind': 'news', 'title': '市場新聞', 'url': 'https://example.com/news/1',
             'published_at': '2026-11-09T01:00:00+00:00', 'markets': ['TW'], 'entities': [], **kwargs}
+
+
+@pytest.mark.anyio
+async def test_status_polling_uses_one_physical_read(tmp_path, monkeypatch):
+    import market_news_service
+
+    service = MarketNewsService(tmp_path/'archive.sqlite')
+    count = 0
+    async def read(_lane, _operation):
+        nonlocal count
+        count += 1
+        await asyncio.sleep(.01)
+        return {}
+
+    monkeypatch.setattr(market_news_service, "run_io", read)
+    await asyncio.gather(*(service.status() for _ in range(7)))
+    await service.status()
+    assert count == 1
+
+
+@pytest.mark.parametrize(("path", "method"), [
+    ("/api/intelligence/overview", "overview"),
+    ("/api/intelligence/status", "status"),
+    ("/api/events/calendar", "legacy_events"),
+    ("/api/events/2330.TW", "legacy_events"),
+    ("/api/news/2330.TW", "query_items"),
+])
+def test_busy_news_admission_returns_retryable_service_error(client, monkeypatch, path, method):
+    from routers import intelligence
+
+    async def rejected(**_kwargs):
+        raise IOAdmissionTimeout("test admission pressure")
+
+    async def empty(**_kwargs):
+        return []
+
+    monkeypatch.setattr(intelligence.market_news_service, method, rejected)
+    monkeypatch.setattr(intelligence.db, "list_market_events", empty)
+    monkeypatch.setattr(intelligence.db, "list_news_articles", empty)
+    response = client.get(path)
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
 
 
 def test_revision_history_never_backdates_or_promotes_old_news(tmp_path):

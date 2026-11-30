@@ -30,6 +30,7 @@ from schemas import (
 from screener_engine import build_screener_presets, normalize_screener_filters
 from taifex_fetcher import taifex_fetcher
 from market_news_service import market_news_service
+from isolated_io import IOAdmissionTimeout
 from taiwan_chip_provider import build_taiwan_chip_summary
 
 log = logging.getLogger(__name__)
@@ -248,6 +249,14 @@ def _build_tradingview_screener_wrapper_html(locale: str) -> str:
 
 # ─── Events ──────────────────────────────────────────────────
 
+async def _read_market_news(operation, **kwargs):
+    try:
+        return await operation(**kwargs)
+    except IOAdmissionTimeout as exc:
+        raise HTTPException(503, "市場新聞與事件讀取繁忙，請稍後再試",
+                            headers={"Retry-After": "5"}) from exc
+
+
 @router.get('/intelligence/overview')
 async def market_overview(days: int = Query(7, ge=1, le=90), future_days: int = Query(30, ge=1, le=180),
         market: str | None = None, kind: str | None = None, ticker: str | None = None,
@@ -255,7 +264,7 @@ async def market_overview(days: int = Query(7, ge=1, le=90), future_days: int = 
         cursor: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=200), cutoff: str | None = None,
         upcoming_only: bool = False, assessment_status: str | None = None):
     try:
-        return await market_news_service.overview(days=days, future_days=future_days, market=market,
+        return await _read_market_news(market_news_service.overview, days=days, future_days=future_days, market=market,
             kind=kind, ticker=ticker, instrument_type=instrument_type, sector=sector,
             importance=importance, cursor=cursor, limit=limit, cutoff=cutoff, upcoming_only=upcoming_only,
             assessment_status=assessment_status)
@@ -265,7 +274,7 @@ async def market_overview(days: int = Query(7, ge=1, le=90), future_days: int = 
 
 @router.get('/intelligence/status')
 async def market_intelligence_status():
-    return await market_news_service.status()
+    return await _read_market_news(market_news_service.status)
 
 
 @router.post('/intelligence/refresh', status_code=202)
@@ -282,12 +291,12 @@ async def get_events_calendar(
     date_from = today.isoformat()
     date_to = (today + timedelta(days=days)).isoformat()
     items = await db.list_market_events(date_from=date_from, date_to=date_to, limit=limit)
-    current = await market_news_service.legacy_events(date_from=date_from,date_to=date_to,limit=limit)
+    current = await _read_market_news(market_news_service.legacy_events, date_from=date_from,date_to=date_to,limit=limit)
     items = sorted(current + items, key=lambda r:str(r.get('event_date') or ''))[:limit]
     if refresh:
         market_news_service.request_refresh(force=True)
     return {"items": items, "date_from": date_from, "date_to": date_to,
-            'source_status': await market_news_service.status()}
+            'source_status': await _read_market_news(market_news_service.status)}
 
 
 @router.get("/events/{ticker}")
@@ -297,10 +306,11 @@ async def get_ticker_events(
 ):
     normalized = normalize_ticker(ticker)
     items = await db.list_market_events(ticker=normalized, limit=20)
-    items = (await market_news_service.legacy_events(ticker=normalized,limit=20) + items)[:20]
+    current = await _read_market_news(market_news_service.legacy_events, ticker=normalized, limit=20)
+    items = (current + items)[:20]
     if refresh:
         market_news_service.request_refresh(force=True)
-    return {"ticker": normalized, "items": items, 'source_status': await market_news_service.status()}
+    return {"ticker": normalized, "items": items, 'source_status': await _read_market_news(market_news_service.status)}
 
 
 # ─── News ────────────────────────────────────────────────────
@@ -323,7 +333,7 @@ async def get_news_feed(
     if date_to:
         query_args["date_to"] = date_to
     items = await db.list_news_articles(**query_args)
-    return {"items": items, 'source_status': await market_news_service.status()}
+    return {"items": items, 'source_status': await _read_market_news(market_news_service.status)}
 
 
 @router.post("/news/articles")
@@ -354,11 +364,11 @@ async def get_ticker_news(
 ):
     normalized = normalize_ticker(ticker)
     items = await db.list_news_articles(ticker=normalized, limit=limit)
-    current = await market_news_service.overview(ticker=normalized,kind='news',limit=limit)
+    current = await _read_market_news(market_news_service.query_items, ticker=normalized,kind='news',limit=limit)
     items = (current['items'] + items)[:limit]
     if refresh:
         market_news_service.request_refresh(force=True)
-    return {"ticker": normalized, "items": items, 'source_status': await market_news_service.status()}
+    return {"ticker": normalized, "items": items, 'source_status': await _read_market_news(market_news_service.status)}
 
 
 # ─── Macro ───────────────────────────────────────────────────

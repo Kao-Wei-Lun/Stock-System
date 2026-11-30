@@ -1,6 +1,6 @@
 <template>
   <div class="intel-shell">
-    <header class="market-header"><div><span class="eyebrow">MARKET INTELLIGENCE</span><h2>全市場事件中心</h2><p>先掌握市場，再查看與標的的關聯</p></div><div class="header-actions"><button class="intel-btn secondary" @click="$emit('create-alert',buildTickerEventAlert())">標的事件提醒</button><button class="intel-btn primary" :disabled="health?.refreshing" @click="refresh(filters)">{{ health?.refreshing ? '來源更新中…' : '更新市場來源' }}</button></div></header>
+    <header class="market-header"><div><span class="eyebrow">MARKET INTELLIGENCE</span><h2>全市場事件中心</h2><p>先掌握市場，再查看與標的的關聯</p></div><div class="header-actions"><button class="intel-btn secondary" @click="$emit('create-alert',buildTickerEventAlert())">標的事件提醒</button><button class="intel-btn primary" :disabled="health?.refreshing" @click="refresh(filters, activeSection)">{{ health?.refreshing ? '來源更新中…' : '更新市場來源' }}</button></div></header>
     <div class="health-strip" role="status"><span class="health-dot" :class="health?.status"></span><strong>{{ statusLabel(health?.status || 'not_synced') }}</strong><span>{{ health?.healthy_sources ?? '—' }} / {{ health?.source_count ?? '—' }} 個來源正常</span><span class="health-time">台北時間 · {{ formatTime(health?.checked_at) }}</span></div>
     <p v-if="refreshError" class="panel-error" role="alert">{{ refreshError }}</p>
     <details class="source-panel"><summary>來源健康與涵蓋範圍 <span>更新時間、失敗原因及未涵蓋項目</span></summary><div class="source-grid"><div v-for="source in health?.sources || []" :key="source.source" class="source-card"><div><strong>{{ source.label }}</strong><span :class="{failure:['failed','stale'].includes(source.status)}">{{ statusLabel(source.status) }}</span></div><small>最近成功 {{ formatTime(source.last_success_at) }}</small><p>{{ source.coverage }}</p><small v-if="source.counts">最近一次：取得 {{ source.counts.fetched }}／新增 {{ source.counts.new }}／修訂 {{ source.counts.updated }}</small><p v-if="source.fallback_used && !source.error">目前使用官方網頁備援；原始 ICS 尚未確認恢復。</p><p v-if="source.alternative_sources?.length && source.error">其他可用發布者：{{ source.alternative_sources.map(s=>sourceLabels[s] || s).join("、") }}；不代表本來源已恢復。</p><p v-if="source.error_detail?.stage" class="failure">{{ failureStage(source.error_detail.stage) }}<span v-if="source.error_detail.attempts"> · 已嘗試 {{ source.error_detail.attempts }} 次</span></p><p v-if="source.error" class="failure">{{ source.error }} · 重試不早於 {{ formatTime(source.retry_at) }}</p></div></div><p>{{ health?.notice || '尚未取得來源狀態，不能判定沒有新聞或事件。' }}</p><ul><li v-for="gap in health?.coverage_gaps || []" :key="gap">{{ gap }}</li></ul></details>
@@ -13,9 +13,9 @@
       <label>近期資訊<select v-model="days"><option :value="1">近 24 小時</option><option :value="7">近 7 日</option><option :value="30">近 30 日</option></select></label>
       <label>未來日程<select v-model="futureDays"><option :value="7">未來 7 日</option><option :value="30">未來 30 日</option></select></label>
     </div></div>
-    <div class="section-tabs" aria-label="資訊類型"><button v-for="section in sections" :key="section.key" :class="{active:activeSection===section.key}" @click="activeSection=section.key"><span>{{ section.label }}</span><strong>{{ panels[section.key].loaded ? panels[section.key].total : '—' }}</strong></button></div>
-    <section v-for="section in sections.filter(s=>s.key===activeSection)" :key="section.key" class="content-panel" :aria-busy="panels[section.key].loading"><div class="section-heading"><div><h3>{{ section.label }}</h3><p>{{ section.hint }}</p></div><button class="intel-btn" @click="load(filters)">重讀快取</button></div>
-      <p class="assessment-summary">此範圍：已評估 {{ panels[section.key].assessment_counts.assessed || 0 }} · 初步判讀 {{ panels[section.key].assessment_counts.preliminary || 0 }} · 證據不足 {{ panels[section.key].assessment_counts.insufficient_evidence || 0 }} · 尚未評估 {{ panels[section.key].assessment_counts.not_assessed || 0 }}。重要度是注意優先程度，不代表買賣方向。</p>
+    <div class="section-tabs" aria-label="資訊類型"><button v-for="section in sections" :key="section.key" :class="{active:activeSection===section.key}" :aria-pressed="activeSection===section.key" @click="activeSection=section.key"><span>{{ section.label }}</span><strong>{{ panels[section.key].loaded ? panels[section.key].total : '—' }}</strong></button></div>
+    <section v-for="section in sections.filter(s=>s.key===activeSection)" :key="section.key" class="content-panel" :aria-busy="panels[section.key].loading"><div class="section-heading"><div><h3>{{ section.label }}</h3><p>{{ section.hint }}</p></div><button class="intel-btn" @click="load(filters, activeSection)">重讀快取</button></div>
+      <p v-if="panels[section.key].loaded" class="assessment-summary">此範圍：已評估 {{ panels[section.key].assessment_counts.assessed || 0 }} · 初步判讀 {{ panels[section.key].assessment_counts.preliminary || 0 }} · 證據不足 {{ panels[section.key].assessment_counts.insufficient_evidence || 0 }} · 尚未評估 {{ panels[section.key].assessment_counts.not_assessed || 0 }}。重要度是注意優先程度，不代表買賣方向。</p>
       <p v-if="panels[section.key].error" class="panel-error" role="alert">{{ panels[section.key].error }}{{ panels[section.key].items.length ? '；保留上次資料，尚未確認更新。' : '' }}</p>
       <div v-if="panels[section.key].loading && !panels[section.key].items.length" class="skeleton-grid" aria-label="正在讀取資料"><div v-for="n in 3" :key="n" class="skeleton" /></div>
       <div v-else-if="panels[section.key].items.length" class="news-grid"><MarketNewsCard v-for="item in panels[section.key].items" :key="item.item_id" :item="item" :source-label="sourceLabels[item.source]" @open-ticker="$emit('open-ticker',$event)" @create-alert="eventAlert" /></div>
@@ -46,8 +46,14 @@ function resetFilters(){related.value=false;market.value='';instrument.value='';
 function buildTickerEventAlert(){const item=props.tickerEvents.find(i=>i.event_date);return {ticker:props.currentTicker,type:'event',condition:'within_days',value:'7',event_type:item?.event_type||'',event_title:item?.title||'',importance:item?.importance||'',event_scope:'ticker',target_label:props.currentName||props.currentTicker,context_tags:['事件提醒',props.currentName||props.currentTicker]};}
 function eventAlert(item){const entity=item.entities?.[0];emit('create-alert',{ticker:entity?.ticker||'MARKET',type:'event',condition:'within_days',value:'7',event_type:item.event_type||'',event_title:item.title,importance:item.importance,event_scope:entity?'ticker':'market',target_label:entity?.name||'全市場'});}
 let timer;
-watch(filters,()=>load(filters.value));
-onMounted(()=>{load(filters.value);timer=setInterval(()=>{if(document.visibilityState!=='hidden')load(filters.value);},15000);});
+watch(filters, () => load(filters.value, activeSection.value));
+watch(activeSection, (kind) => load(filters.value, kind, { cached: true }));
+onMounted(() => {
+  load(filters.value, activeSection.value);
+  timer = setInterval(() => {
+    if (document.visibilityState !== 'hidden') load(filters.value, activeSection.value);
+  }, 15000);
+});
 onUnmounted(()=>{clearInterval(timer);dispose();});
 </script>
 <style scoped>

@@ -53,6 +53,19 @@ def test_ohlc_limit_and_since_are_forwarded_to_indexed_query(client, monkeypatch
     assert calls == [("2330.TW", "1d", "1m", {"limit": 250, "since": "2026-07-23T09:30:00+08:00"})]
 
 
+@pytest.mark.parametrize("path", ["/api/ohlc/2330.TW?auto_sync=false", "/api/ohlc?ticker=2330.TW&auto_sync=false"])
+def test_ohlc_aliases_honor_store_only_reads(client, monkeypatch, path):
+    async def rows(*_args, **_kwargs):
+        return []
+
+    async def sync(*_args, **_kwargs):
+        raise AssertionError("store-only chart read must not fetch vendor history")
+
+    monkeypatch.setattr(main.db, "get_ohlcv", rows)
+    monkeypatch.setattr(main.market_data.fetcher, "fetch_and_store", sync)
+    assert client.get(path).json()["data"] == []
+
+
 def test_futopt_ohlc_response_is_bounded_without_breaking_legacy_loader(client, monkeypatch):
     start = datetime(2026, 7, 23, 9, 0)
     calls = []

@@ -4,6 +4,7 @@ from isolated_io import run_io
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from email.utils import parsedate_to_datetime
+from time import monotonic
 
 from market_intelligence_store import MarketIntelligenceStore, utc
 
@@ -17,6 +18,8 @@ class MarketNewsService:
         self._task = None
         self._lock = asyncio.Lock()
         self.enricher = None
+        self._status_cache = None
+        self._status_task = None
 
     def register(self, source, collector, *, label, markets, interval=600, coverage='latest_feed',
                  request_profile=None):
@@ -96,8 +99,33 @@ class MarketNewsService:
         self._task.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
         return 'queued'
 
+    async def _source_states_for_status(self, *, refresh_complete):
+        key = self.store.path
+        if not refresh_complete and self._status_cache:
+            cached_key, expires, states = self._status_cache
+            if cached_key == key and monotonic() < expires:
+                return states
+        # Polling different panels shares the same small status read.
+        if refresh_complete:
+            self._status_task = None
+            self._status_cache = None
+            states = await run_io('news-read', self.store.source_states)
+        else:
+            pending = self._status_task
+            if not pending or pending[0] != key or pending[1].done():
+                task = asyncio.create_task(run_io('news-read', self.store.source_states))
+                task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
+                self._status_task = (key, task)
+            else:
+                task = pending[1]
+            states = await asyncio.shield(task)
+            if self._status_task != (key, task):
+                return states
+        self._status_cache = (key, monotonic() + 5, states)
+        return states
+
     async def status(self, *, refresh_complete=False):
-        states = await run_io('news-read', self.store.source_states)
+        states = await self._source_states_for_status(refresh_complete=refresh_complete)
         now = datetime.now(timezone.utc)
         sources = []
         for key, config in self.collectors.items():
@@ -130,8 +158,11 @@ class MarketNewsService:
                     'ETF／ETN／基金／REIT專屬公告源尚未完整涵蓋，分類僅依已收錄資料'],
                 'notice': '涵蓋已列出的來源；未接入的市場及個股資訊不視為完整。'}
 
+    async def query_items(self, **filters):
+        return await run_io('news-read', self.store.query, **filters)
+
     async def overview(self, **filters):
-        result = await run_io('news-read', self.store.query, **filters)
+        result = await self.query_items(**filters)
         status = await self.status()
         if status['status'] == 'available' and not result['total']:
             status['status'] = 'no_results'

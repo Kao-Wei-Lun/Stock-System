@@ -7,15 +7,19 @@ describe('market-wide independent panels',()=>{
     const request=vi.fn(url=>new Promise(resolve=>pending.push(()=>resolve(response(url)))));
     const service=createMarketNews(request);
     const first=service.load({});const second=service.load({});
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(1);
     pending.forEach(resolve=>resolve());await Promise.all([first,second]);
     expect(service.panels.news.items).toHaveLength(1);
   });
-  it('loads all-market by default, isolates failure and retains same-filter cache',async()=>{
+  it('loads the active tab only, isolates failure and retains same-filter cache',async()=>{
     let fail=false;
     const request=vi.fn(async url=>{if(fail&&url.includes('kind=news'))throw new Error('HTTP 503');return response(url);});
     const service=createMarketNews(request);
     await service.load({});
+    expect(service.panels.event.loaded).toBe(false);
+    await service.load({}, 'event', { cached: true });
+    await service.load({}, 'event', { cached: true });
+    expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls.every(([url])=>!url.includes('ticker='))).toBe(true);
     const old=service.panels.news.items[0]; fail=true;
     await service.load({});
@@ -26,11 +30,11 @@ describe('market-wide independent panels',()=>{
     const pending=[];
     const service=createMarketNews(url=>new Promise(resolve=>pending.push({url,resolve})));
     const old=service.load({ticker:'TMFK6'});const fresh=service.load({ticker:'2330.TW'});
-    pending.slice(4).forEach(p=>p.resolve(response('new')));await fresh;
-    pending.slice(0,4).forEach(p=>p.resolve(response('old')));await old;
+    pending[1].resolve(response('new'));await fresh;
+    pending[0].resolve(response('old'));await old;
     expect(service.panels.news.items[0].title).toBe('new');
     const changed=service.load({market:'US'});expect(service.panels.news.items).toHaveLength(0);
-    pending.slice(8).forEach(p=>p.resolve(response('us')));await changed;
+    pending[2].resolve(response('us'));await changed;
   });
   it('uses POST only for explicit refresh and paginates without duplicate articles',async()=>{
     const request=vi.fn(async (url)=>url==='refresh'?{job_status:'queued'}:{...response('one'),next_cursor:url.includes('cursor=18')?null:18});

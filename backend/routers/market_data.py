@@ -221,8 +221,9 @@ async def get_ohlc(
     limit: int | None = Query(None, ge=1, le=5000),
     since: str | None = Query(None),
     warmup: int = Query(0, ge=0, le=2000),
+    auto_sync: bool = Query(True, description="Allow missing history to be fetched; false reads stored data only"),
 ):
-    return await _get_ohlc_payload(ticker, period, interval, limit=limit, since=since, warmup=warmup)
+    return await _get_ohlc_payload(ticker, period, interval, limit=limit, since=since, warmup=warmup, auto_sync=auto_sync)
 
 
 @router.get("/ohlc")
@@ -233,8 +234,9 @@ async def get_ohlc_query(
     limit: int | None = Query(None, ge=1, le=5000),
     since: str | None = Query(None),
     warmup: int = Query(0, ge=0, le=2000),
+    auto_sync: bool = Query(True, description="Allow missing history to be fetched; false reads stored data only"),
 ):
-    return await _get_ohlc_payload(ticker, period, interval, limit=limit, since=since, warmup=warmup)
+    return await _get_ohlc_payload(ticker, period, interval, limit=limit, since=since, warmup=warmup, auto_sync=auto_sync)
 
 
 @router.get("/quote/{ticker}", response_model=QuoteResponse)
