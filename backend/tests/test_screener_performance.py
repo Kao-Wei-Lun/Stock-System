@@ -86,7 +86,7 @@ async def test_different_live_filters_share_market_inputs(monkeypatch):
     results = await asyncio.gather(engine.run({'market': 'TW', 'search': '2330'}),
                                    engine.run({'market': 'TW', 'search': '8069'}))
     database.list_screenable_tickers.assert_awaited_once_with(limit=5000)
-    database.get_tw_universe_coverage.assert_awaited_once_with('1d')
+    database.get_tw_universe_coverage.assert_awaited_once_with('1d', include_row_count=False)
     assert [result['filters']['search'] for result in results] == ['2330', '8069']
     assert results[0]['data_coverage'] == results[1]['data_coverage']
     module._screen_cache.clear()

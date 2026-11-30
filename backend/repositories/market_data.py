@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any, Dict, List, Optional
 from database.helpers import *
 from database.core import DEFAULT_OWNER_ID
@@ -190,6 +191,18 @@ class MarketDataMixin:
         return grouped
 
     async def get_latest_ohlcv_many(self, tickers, interval: str = "1d") -> Dict[str, Dict]:
+        tickers = self._normalized_tickers(tickers)
+        if interval == '1d' and len(tickers) >= 512:
+            # MySQL can skip to the end of each ticker/interval index group.
+            # Only join full bar payloads for the selected latest rows.
+            placeholders = ','.join(['%s']*len(tickers))
+            rows = await self._fetchall(f"""SELECT o.* FROM (
+                SELECT ticker, MAX(date) AS latest_date FROM ohlcv
+                WHERE `interval`=%s GROUP BY ticker, `interval`
+            ) AS latest JOIN ohlcv o
+              ON o.ticker=latest.ticker AND o.date=latest.latest_date AND o.`interval`=%s
+            WHERE latest.ticker IN ({placeholders})""", (interval, interval, *tickers))
+            return {row['ticker']: dict(row) for row in rows}
         grouped = await self.get_recent_ohlcv_many(tickers, interval=interval, per_ticker_limit=1)
         return {ticker: rows[0] for ticker, rows in grouped.items() if rows}
 
@@ -459,29 +472,40 @@ class MarketDataMixin:
             tuple(params),
         )
 
-    async def get_tw_universe_coverage(self, interval: str = "1d") -> Dict[str, Any]:
-        # Aggregate only active instruments via ticker/interval lookups;
-        # grouping the entire OHLCV table also scans minute bars
-        # and unrelated markets as well. Keep the original coverage denominator.
-        row = await self._fetchone(
-            """
-            SELECT
-                COUNT(*) AS `universe_count`,
-                SUM(CASE WHEN latest.`row_count` > 0 THEN 1 ELSE 0 END) AS `covered_count`,
-                MIN(latest.`latest_date`) AS `oldest_latest_date`,
-                MAX(latest.`latest_date`) AS `newest_latest_date`,
-                SUM(COALESCE(latest.`row_count`, 0)) AS `ohlcv_rows`
-            FROM (
-                SELECT u.`ticker`, MAX(o.`date`) AS `latest_date`, COUNT(o.`ticker`) AS `row_count`
-                FROM `tw_equity_universe` AS u
-                LEFT JOIN `ohlcv` AS o
-                    ON o.`ticker` = u.`ticker` AND o.`interval`=%s
-                WHERE u.`is_active`=1
-                GROUP BY u.`ticker`
-            ) AS latest
-            """,
-            (interval,),
-        )
+    async def get_tw_universe_coverage(self, interval: str = "1d", *, include_row_count: bool = True) -> Dict[str, Any]:
+        # Screener only needs the active roster and its latest-date coverage.
+        # Callers of the full endpoint retain the exact historical row count.
+        if not include_row_count:
+            row = await self._fetchone("""
+                SELECT COUNT(*) AS universe_count, COUNT(latest.latest_date) AS covered_count,
+                       MIN(latest.latest_date) AS oldest_latest_date, MAX(latest.latest_date) AS newest_latest_date,
+                       NULL AS ohlcv_rows
+                FROM tw_equity_universe u LEFT JOIN (
+                    SELECT ticker, MAX(date) AS latest_date FROM ohlcv WHERE `interval`=%s
+                    GROUP BY ticker, `interval`
+                ) latest ON latest.ticker=u.ticker
+                WHERE u.is_active=1
+                """, (interval,))
+        else:
+            row = await self._fetchone(
+                """
+                SELECT
+                    COUNT(*) AS `universe_count`,
+                    SUM(CASE WHEN latest.`row_count` > 0 THEN 1 ELSE 0 END) AS `covered_count`,
+                    MIN(latest.`latest_date`) AS `oldest_latest_date`,
+                    MAX(latest.`latest_date`) AS `newest_latest_date`,
+                    SUM(COALESCE(latest.`row_count`, 0)) AS `ohlcv_rows`
+                FROM (
+                    SELECT u.`ticker`, MAX(o.`date`) AS `latest_date`, COUNT(o.`ticker`) AS `row_count`
+                    FROM `tw_equity_universe` AS u
+                    LEFT JOIN `ohlcv` AS o
+                        ON o.`ticker` = u.`ticker` AND o.`interval`=%s
+                    WHERE u.`is_active`=1
+                    GROUP BY u.`ticker`
+                ) AS latest
+                """,
+                (interval,),
+            )
         payload = dict(row or {})
         universe_count = int(payload.get("universe_count") or 0)
         covered_count = int(payload.get("covered_count") or 0)
@@ -550,7 +574,16 @@ class MarketDataMixin:
             and str(row.get("symbol") or "").strip().isdigit()
             and str(row.get("ticker") or "").strip()
         ]
-        latest_by_ticker = await self.get_latest_ohlcv_many(analysis_tickers, interval)
+        day_rows = None
+        if target_date:
+            from datetime import date
+            target_date = date.fromisoformat(target_date).isoformat()
+            latest_by_ticker, day_rows = await asyncio.gather(
+                self.get_latest_ohlcv_many(analysis_tickers, interval),
+                self.get_ohlcv_on_date_many(analysis_tickers, target_date, interval),
+            )
+        else:
+            latest_by_ticker = await self.get_latest_ohlcv_many(analysis_tickers, interval)
         latest_dates = {
             ticker: str(row.get("date") or "")[:10]
             for ticker, row in latest_by_ticker.items()
@@ -566,10 +599,7 @@ class MarketDataMixin:
         )
         extras = {}
         if target_date:
-            from datetime import date
             from daily_data_quality import valid_daily_tickers
-            target_date = date.fromisoformat(target_date).isoformat()
-            day_rows = await self.get_ohlcv_on_date_many(analysis_tickers, target_date, interval)
             valid = valid_daily_tickers(day_rows, target_date)
             expected_latest_date = target_date
             latest_covered_count = len(valid)

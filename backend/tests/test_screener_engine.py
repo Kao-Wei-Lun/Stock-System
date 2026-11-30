@@ -351,7 +351,7 @@ async def test_screener_detects_accumulation_setup(monkeypatch):
     async def list_taiwan_chip_snapshots(ticker, limit=20):
         return _build_chip_snapshots(ticker, positive=ticker == "1234.TW")
 
-    async def get_tw_universe_coverage(interval="1d"):
+    async def get_tw_universe_coverage(interval="1d", *, include_row_count=True):
         return {
             "interval": interval,
             "universe_count": 2,

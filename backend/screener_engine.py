@@ -991,7 +991,7 @@ class ScreenerEngine:
     async def _read_tw_coverage(self):
         try:
             value = await self._live_market_inputs.get_or_load(
-                'coverage', lambda: asyncio.wait_for(db.get_tw_universe_coverage('1d'), 5),
+                'coverage', lambda: asyncio.wait_for(db.get_tw_universe_coverage('1d', include_row_count=False), 5),
             )
             return {'tw': value}
         except Exception:
