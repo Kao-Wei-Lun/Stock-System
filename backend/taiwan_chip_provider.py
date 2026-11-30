@@ -9,6 +9,7 @@ import urllib3
 
 from data_fetcher import normalize_ticker
 from database import db
+from isolated_io import run_io
 from market_intelligence import infer_market
 from tw_symbol_lookup import resolve_taiwan_ticker
 
@@ -16,11 +17,13 @@ from tw_symbol_lookup import resolve_taiwan_ticker
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 TWSE_T86_URL = "https://www.twse.com.tw/rwd/zh/fund/T86"
+TWSE_T86_BACKUP_URL = "https://wwwc.twse.com.tw/rwd/zh/fund/T86"
 TPEX_3ITRADE_URL = "https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php"
 TWSE_T86_EARLIEST_DATE = date(2012, 5, 2)
 OFFICIAL_TWSE_SOURCE = "twse_t86"
 OFFICIAL_TPEX_SOURCE = "tpex_3itrade_hedge"
 SUPPORTED_SYNC_SOURCES = ("twse", "tpex")
+CHIP_SOURCE_NAMES = {'twse': OFFICIAL_TWSE_SOURCE, 'tpex': OFFICIAL_TPEX_SOURCE}
 TWSE_REQUEST_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Accept": "application/json, text/plain, */*",
@@ -338,51 +341,45 @@ class TaiwanChipProvider:
                 }
 
         async with self._sync_lock:
-            if not force_refresh:
-                source_counts = await db.get_taiwan_chip_snapshot_source_counts(requested_iso)
-                if self._has_required_sources(source_counts, normalized_sources):
-                    return {
-                        "requested_date": requested_iso,
-                        "resolved_date": requested_iso,
-                        "row_count": sum(source_counts.values()),
-                        "source": "local_db",
-                    }
+            source_counts = {} if force_refresh else await db.get_taiwan_chip_snapshot_source_counts(requested_iso)
+            needed = tuple(source for source in normalized_sources
+                           if not source_counts.get(CHIP_SOURCE_NAMES[source]))
+            fetched_results = await run_io('official-data', self._fetch_sources_sync, requested_date, needed) if needed else {}
+            sources = {source: 'stored' for source in normalized_sources if source not in needed}
+            for source in needed:
+                result = fetched_results.get(source, {})
+                snapshots = result.get('snapshots') or []
+                if not snapshots:
+                    sources[source] = result.get('status', 'empty')
+                    continue
+                try:
+                    await db.upsert_taiwan_chip_snapshots(snapshots)
+                except Exception as exc:
+                    sources[source] = 'storage_' + type(exc).__name__
+                    continue
+                source_counts[CHIP_SOURCE_NAMES[source]] = len(snapshots)
+                sources[source] = 'synced'
 
-            fetched_results = await asyncio.to_thread(self._fetch_sources_sync, requested_date, normalized_sources)
-            merged_snapshots = [
-                snapshot
-                for result in fetched_results.values()
-                for snapshot in result.get("snapshots", [])
-            ]
-            if merged_snapshots:
-                await db.upsert_taiwan_chip_snapshots(merged_snapshots)
-                # Persist useful partial data, but a strict daily job needs both markets.
-                missing_sources = [source for source in normalized_sources
-                                   if not fetched_results.get(source, {}).get('snapshots')]
-                if missing_sources and not allow_fallback:
-                    raise RuntimeError('Official chip sources incomplete: ' + ','.join(missing_sources))
+            missing = [source for source in normalized_sources if sources[source] not in ('stored', 'synced')]
+            failure_message = 'Official chip sources incomplete: ' + ', '.join(f'{source}={sources[source]}' for source in missing)
+            if not allow_fallback and missing:
+                raise RuntimeError(failure_message)
+            if len(missing) < len(normalized_sources):
                 return {
                     "requested_date": requested_iso,
                     "resolved_date": requested_iso,
-                    "row_count": len(merged_snapshots),
-                    "source": "+".join(
-                        result.get("source_name")
-                        for result in fetched_results.values()
-                        if result.get("snapshots")
-                    ),
+                    "row_count": sum(source_counts.values()),
+                    "source": "+".join(CHIP_SOURCE_NAMES[source] for source in normalized_sources
+                                       if sources[source] == 'synced') or 'local_db',
+                    "source_status": sources,
+                    "source_counts": source_counts,
+                    "warning": failure_message if missing else None,
                     "formats": {
                         source_name: result.get("format_version")
                         for source_name, result in fetched_results.items()
-                        if result.get("snapshots")
+                        if sources[source_name] == 'synced'
                     },
                 }
-
-            failure_messages = [
-                result.get("message")
-                for result in fetched_results.values()
-                if result.get("message")
-            ]
-            failure_message = "；".join(dict.fromkeys(failure_messages))
             if allow_fallback:
                 fallback = await self._resolve_fallback_snapshot(
                     requested_date,
@@ -394,7 +391,7 @@ class TaiwanChipProvider:
                     fallback["warning"] = failure_message
                     return fallback
 
-            raise RuntimeError(failure_message or f"No Taiwan chip data available for {requested_iso}")
+            raise RuntimeError(failure_message)
 
     async def _resolve_fallback_snapshot(
         self,
@@ -426,7 +423,7 @@ class TaiwanChipProvider:
                         "row_count": sum(source_counts.values()),
                         "source": "local_db",
                     }
-            fetched_results = await asyncio.to_thread(self._fetch_sources_sync, candidate, normalized_sources)
+            fetched_results = await run_io('official-data',self._fetch_sources_sync, candidate, normalized_sources)
             merged_snapshots = [
                 snapshot
                 for result in fetched_results.values()
@@ -453,24 +450,34 @@ class TaiwanChipProvider:
 
     def _fetch_sources_sync(self, target_date: date, sources: tuple[str, ...]) -> Dict[str, Dict[str, Any]]:
         results: Dict[str, Dict[str, Any]] = {}
-        if "twse" in sources:
-            results["twse"] = self._fetch_daily_snapshot_sync(target_date)
-        if "tpex" in sources:
-            results["tpex"] = self._fetch_tpex_daily_snapshot_sync(target_date)
+        fetchers = {'twse': self._fetch_daily_snapshot_sync, 'tpex': self._fetch_tpex_daily_snapshot_sync}
+        for source in sources:
+            try:
+                results[source] = fetchers[source](target_date)
+            except Exception as exc:
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                results[source] = {
+                    'status': f'http_{status}' if status is not None else type(exc).__name__,
+                    'source_name': CHIP_SOURCE_NAMES[source],
+                    'snapshots': [],
+                }
         return results
 
     def _fetch_daily_snapshot_sync(self, target_date: date) -> Dict[str, Any]:
-        response = self._session.get(
-            TWSE_T86_URL,
-            params={
-                "date": target_date.strftime("%Y%m%d"),
-                "selectType": "ALL",
-                "response": "json",
-            },
-            timeout=30,
-            verify=self._verify_ssl,
-        )
-        response.raise_for_status()
+        params = {"date": target_date.strftime("%Y%m%d"), "selectType": "ALL", "response": "json"}
+        def get(url):
+            response = self._session.get(url, params=params, timeout=(6, 12), verify=self._verify_ssl)
+            response.raise_for_status()
+            return response
+
+        try:
+            response = get(TWSE_T86_URL)
+        except (requests.Timeout, requests.ConnectionError):
+            response = get(TWSE_T86_BACKUP_URL)
+        except requests.HTTPError as exc:
+            if exc.response is None or exc.response.status_code < 500:
+                raise  # Respect explicit refusals and rate limits.
+            response = get(TWSE_T86_BACKUP_URL)
         payload = response.json()
 
         stat = str(payload.get("stat") or "").strip()
@@ -485,6 +492,8 @@ class TaiwanChipProvider:
                 "source_name": OFFICIAL_TWSE_SOURCE,
             }
 
+        if payload.get('date') != target_date.strftime('%Y%m%d'):
+            return {'snapshots': [], 'status': 'date_mismatch', 'source_name': OFFICIAL_TWSE_SOURCE}
         normalized_fields = [TWSE_FIELD_ALIASES.get(_canonicalize_twse_field(field), "") for field in fields]
         format_version = "current" if "foreign_ex_dealer_net" in normalized_fields else "legacy"
         snapshots = []
@@ -529,6 +538,10 @@ class TaiwanChipProvider:
                 "source_name": OFFICIAL_TPEX_SOURCE,
             }
 
+        source_dates = [value for value in (payload.get('date'), table.get('date')) if value]
+        expected_dates = {target_date.strftime('%Y%m%d'), self._to_roc_date_string(target_date)}
+        if not source_dates or any(str(value) not in expected_dates for value in source_dates):
+            return {'snapshots': [], 'status': 'date_mismatch', 'source_name': OFFICIAL_TPEX_SOURCE}
         snapshot_date = target_date.isoformat()
         snapshots = []
         for row in rows:

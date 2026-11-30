@@ -427,7 +427,8 @@ async def sync_taiwan_chips_for_day(sync_snapshot, target_date, *, attempts=6, r
                 raise RuntimeError('Official chip snapshot did not reach the requested trading date')
             return payload
         except Exception as exc:
-            log.warning('Taiwan chip attempt %s/%s for %s failed: %s', attempt, attempts, target_date, exc)
+            log.warning('Taiwan chip attempt %s/%s for %s failed (%s): %s',
+                        attempt, attempts, target_date, type(exc).__name__, str(exc) or 'no error details')
             if attempt == attempts: raise
             await asyncio.sleep(retry_seconds)
 

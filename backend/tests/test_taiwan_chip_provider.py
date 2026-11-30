@@ -60,6 +60,7 @@ def test_taiwan_chip_provider_parses_current_t86_format(monkeypatch):
     monkeypatch.setattr(provider_module, "resolve_taiwan_ticker", lambda code: f"{code}.TW")
     payload = {
         "stat": "OK",
+        "date": "20260410",
         "fields": [
             "\u8b49\u5238\u4ee3\u865f",
             "\u8b49\u5238\u540d\u7a31",
@@ -120,11 +121,22 @@ def test_taiwan_chip_provider_parses_current_t86_format(monkeypatch):
     assert snapshot["summary"]["bias"] == "bullish"
     assert snapshot["summary"]["signals"][0]["label"] == "\u4e09\u5927\u6cd5\u4eba\u5408\u8a08"
 
+    from unittest.mock import Mock
+    import requests
+
+    provider._session.get = Mock(side_effect=[requests.Timeout(), StubResponse(payload)])
+    recovered = provider._fetch_daily_snapshot_sync(date(2026, 4, 10))
+    assert recovered['snapshots'] == result['snapshots']
+    assert [call.args[0] for call in provider._session.get.call_args_list] == [
+        provider_module.TWSE_T86_URL, provider_module.TWSE_T86_BACKUP_URL,
+    ]
+
 
 def test_taiwan_chip_provider_parses_legacy_t86_format(monkeypatch):
     monkeypatch.setattr(provider_module, "resolve_taiwan_ticker", lambda code: f"{code}.TW")
     payload = {
         "stat": "OK",
+        "date": "20120502",
         "fields": [
             "\u8b49\u5238\u4ee3\u865f",
             "\u8b49\u5238\u540d\u7a31",
@@ -223,6 +235,62 @@ def test_taiwan_chip_provider_parses_tpex_json_format(monkeypatch):
     assert snapshot["dealer_net_buy_sell"] == 80
     assert snapshot["institutional_net_buy_sell"] == 445
     assert snapshot["summary"]["bias"] == "bullish"
+    wrong_day = provider._fetch_tpex_daily_snapshot_sync(date(2026, 4, 13))
+    assert wrong_day['snapshots'] == [] and wrong_day['status'] == 'date_mismatch'
+
+
+@pytest.mark.anyio
+async def test_retry_fetches_only_missing_market_and_reports_its_failure(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    import requests
+
+    provider = TaiwanChipProvider(session=StubSession({}))
+    saved = AsyncMock()
+    monkeypatch.setattr(provider_module.db, 'get_taiwan_chip_snapshot_source_counts',
+                        AsyncMock(return_value={'twse_t86': 1000}))
+    monkeypatch.setattr(provider_module.db, 'upsert_taiwan_chip_snapshots', saved)
+    twse = Mock()
+    tpex = Mock(side_effect=[
+        requests.Timeout('sensitive upstream request detail'),
+        {'snapshots': [{'ticker': '6488.TWO'}], 'format_version': 'current'},
+    ])
+    monkeypatch.setattr(provider, '_fetch_daily_snapshot_sync', twse)
+    monkeypatch.setattr(provider, '_fetch_tpex_daily_snapshot_sync', tpex)
+    with pytest.raises(RuntimeError, match='tpex=Timeout'):
+        await provider.ensure_daily_snapshot('2026-11-25', allow_fallback=False)
+    result = await provider.ensure_daily_snapshot('2026-11-25', allow_fallback=False)
+    assert result['source_status'] == {'twse': 'stored', 'tpex': 'synced'}
+    assert result['source_counts'] == {'twse_t86': 1000, 'tpex_3itrade_hedge': 1}
+    twse.assert_not_called()
+    saved.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_chip_writes_use_bounded_statements_in_one_transaction():
+    from contextlib import asynccontextmanager
+    from repositories.taiwan_chip import TaiwanChipMixin
+
+    class Db(TaiwanChipMixin):
+        entered = False
+        statements = []
+
+        @asynccontextmanager
+        async def transaction(self):
+            assert not self.entered
+            self.entered = True
+            try:
+                yield
+            finally:
+                self.entered = False
+
+        async def _execute(self, sql, params):
+            assert self.entered
+            self.statements.append((sql.count('%s'), len(params)))
+
+    db = Db()
+    rows = [{'ticker': '2330.TW', 'market': 'TSE', 'snapshot_date': '2026-11-25', 'source': 'twse_t86'}] * 101
+    assert await db.upsert_taiwan_chip_snapshots(rows) == 101
+    assert db.statements == [(1300, 1300), (13, 13)]
 
 
 @pytest.mark.anyio
@@ -350,5 +418,5 @@ async def test_taiwan_chip_provider_raises_when_official_sources_are_unavailable
     monkeypatch.setattr(provider_module.db, "get_taiwan_chip_snapshot_count", get_taiwan_chip_snapshot_count)
 
     provider = TaiwanChipProvider(session=StubSession({"stat": "OK", "fields": [], "data": []}))
-    with pytest.raises(RuntimeError, match="TWSE T86 returned no rows"):
+    with pytest.raises(RuntimeError, match="twse=empty"):
         await provider.sync_ticker_snapshot("2330.TW", target_date="2026-04-10", force_refresh=True)

@@ -311,18 +311,29 @@ class TaiwanChipMixin:
     async def upsert_taiwan_chip_snapshots(self, snapshots: List[Dict[str, Any]]) -> int:
         if not snapshots:
             return 0
-        normalized_snapshots = [_normalize_taiwan_chip_snapshot_payload(item) for item in snapshots]
-        async with self._lock:
-            async with self._pool.acquire() as conn:
-                async with conn.cursor() as cur:
-                    await cur.executemany(
-                        """
+        parameters = []
+        for snapshot in snapshots:
+            item = _normalize_taiwan_chip_snapshot_payload(snapshot)
+            parameters.append((
+                item["ticker"], item["market"], item["snapshot_date"], item["margin_balance"],
+                item["short_balance"], item["securities_lending_balance"], item["foreign_net_buy_sell"],
+                item["investment_trust_net_buy_sell"], item["dealer_net_buy_sell"], item["institutional_net_buy_sell"],
+                item["source"], _json_dumps(item.get("branch_payload") or {}), _json_dumps(item.get("summary") or {}),
+            ))
+        # The driver cannot batch executemany with MySQL's INSERT row alias.
+        # Explicit multi-row statements keep one market's publication atomic.
+        async with self.transaction():
+            for offset in range(0, len(parameters), 100):
+                batch = parameters[offset:offset + 100]
+                placeholders = ','.join(['(' + ','.join(['%s'] * 13) + ')'] * len(batch))
+                await self._execute(
+                        f"""
                         INSERT INTO `taiwan_chip_snapshots`
                             (`ticker`, `market`, `snapshot_date`, `margin_balance`, `short_balance`,
                              `securities_lending_balance`, `foreign_net_buy_sell`,
                              `investment_trust_net_buy_sell`, `dealer_net_buy_sell`,
                              `institutional_net_buy_sell`, `source`, `branch_payload_json`, `summary_json`)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        VALUES {placeholders}
                         AS `incoming`
                         ON DUPLICATE KEY UPDATE
                             `market`=`incoming`.`market`,
@@ -337,26 +348,9 @@ class TaiwanChipMixin:
                             `branch_payload_json`=`incoming`.`branch_payload_json`,
                             `summary_json`=`incoming`.`summary_json`
                         """,
-                        [
-                            (
-                                item["ticker"],
-                                item["market"],
-                                item["snapshot_date"],
-                                item["margin_balance"],
-                                item["short_balance"],
-                                item["securities_lending_balance"],
-                                item["foreign_net_buy_sell"],
-                                item["investment_trust_net_buy_sell"],
-                                item["dealer_net_buy_sell"],
-                                item["institutional_net_buy_sell"],
-                                item["source"],
-                                _json_dumps(item.get("branch_payload") or {}),
-                                _json_dumps(item.get("summary") or {}),
-                            )
-                            for item in normalized_snapshots
-                        ],
-                    )
-        return len(normalized_snapshots)
+                        tuple(value for row in batch for value in row),
+                )
+        return len(parameters)
 
     async def get_taiwan_chip_snapshot(
         self,
