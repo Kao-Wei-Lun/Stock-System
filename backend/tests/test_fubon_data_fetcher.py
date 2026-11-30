@@ -150,6 +150,32 @@ async def test_hybrid_fetcher_uses_fubon_for_taiwan_daily_history(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_daily_gap_sync_requests_exact_date_and_does_not_publish_older_bars(monkeypatch):
+    from history_diagnostics import history_context
+
+    manager = StubFubonManager()
+    fetcher = HybridDataFetcher(StubYahooFetcher(), manager)
+    saved = []
+
+    async def save(ticker, rows, interval):
+        saved.extend(rows)
+        return len(rows)
+
+    async def log(*args):
+        pass
+
+    monkeypatch.setattr(fubon_data_fetcher.db, 'upsert_ohlcv_batch', save)
+    monkeypatch.setattr(fubon_data_fetcher.db, 'log_sync', log)
+    with history_context(daily_target='2026-04-10'):
+        assert await fetcher.fetch_and_store('2330.TW', period='5d') == 1
+    with history_context(daily_target='2026-04-12'):
+        assert await fetcher.fetch_and_store('2330.TW', period='5d') == 0
+    assert [(q['from_date'], q['to_date']) for q in manager.history_calls] == [
+        ('2026-04-10', '2026-04-10'), ('2026-04-12', '2026-04-12')]
+    assert [row['date'] for row in saved] == ['2026-04-10']
+
+
+@pytest.mark.anyio
 async def test_hybrid_fetcher_uses_fubon_for_taiwan_intraday_history(monkeypatch):
     yahoo = StubYahooFetcher()
     manager = StubFubonManager()

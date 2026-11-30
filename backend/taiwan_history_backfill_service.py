@@ -14,6 +14,8 @@ from history_diagnostics import history_context
 SUPPORTED_HISTORY_INTERVALS = {"1d", "1wk", "1mo"}
 DEFAULT_HISTORY_START_DATE = date(2010, 1, 1)
 TAIWAN_MARKETS = ("TSE", "OTC")
+SCHEDULED_GAP_CHECKS = {'startup-tw-daily-gap-check', 'scheduled-tw-daily-gap-check', 'scheduled-tw-daily-gap-retry'}
+PUBLICATION_CHECK_TICKERS = {'2330.TW', '2317.TW', '8069.TWO'}
 
 
 def _normalize_intervals(intervals: Iterable[str] | str | None) -> tuple[str, ...]:
@@ -176,11 +178,21 @@ class TaiwanHistoryBackfillService:
         candidate_count = len(tickers)
         if max_tickers is not None:
             tickers = tickers[: max(0, int(max_tickers))]
+        check_publication = (
+            only_missing and not force_full and reason in SCHEDULED_GAP_CHECKS and '1d' in self.intervals
+            and target_date == datetime.now(self.app_tz).date().isoformat()
+            and PUBLICATION_CHECK_TICKERS <= {row.get('ticker') for row in tickers}
+        )
+        if check_publication:
+            # Probe with existing missing work in both venues. If none has a
+            # current bar yet, keep the rest for the scheduler's next retry.
+            tickers.sort(key=lambda row: row.get('ticker') not in PUBLICATION_CHECK_TICKERS)
 
         started_at = datetime.now(self.app_tz)
         results: List[Dict[str, Any]] = []
         failures: List[Dict[str, Any]] = []
         skipped = 0
+        publication_pending = False
 
         for ticker_index, ticker_row in enumerate(tickers):
             if stop_at is not None and datetime.now(self.app_tz) >= stop_at:
@@ -212,8 +224,12 @@ class TaiwanHistoryBackfillService:
                     await asyncio.sleep(self.request_delay_seconds)
             if not only_missing and ticker_index < len(tickers) - 1 and self.ticker_delay_seconds > 0:
                 await asyncio.sleep(self.ticker_delay_seconds)
+            if check_publication and ticker_index + 1 == len(PUBLICATION_CHECK_TICKERS):
+                publication_pending = not any(r.get('status') == 'success' and r.get('interval') == '1d' for r in results)
+                if publication_pending:
+                    break
 
-        coverage = await self.db.get_tw_universe_coverage("1d")
+        coverage = None if publication_pending else await self.db.get_tw_universe_coverage("1d")
         return {
             "reason": reason,
             "source": "fubon_neo",
@@ -221,6 +237,7 @@ class TaiwanHistoryBackfillService:
             "finished_at": datetime.now(self.app_tz).isoformat(),
             "universe": universe,
             "target_date": target_date,
+            "publication_pending": publication_pending,
             "intervals": list(self.intervals),
             "only_missing": bool(only_missing),
             "universe_ticker_count": total_universe_tickers,
@@ -329,7 +346,9 @@ class TaiwanHistoryBackfillService:
         try:
             # A stalled provider must not block every later stock in the report universe.
             with history_context(caller='daily_gap_sync' if recent_only else 'history_backfill',
-                                 force=force_full, timeout_seconds=90 if recent_only else None):
+                                 force=force_full, timeout_seconds=90 if recent_only else None,
+                                 daily_target=target_date if recent_only and normalized_interval == '1d'
+                                 and reason in SCHEDULED_GAP_CHECKS else None):
                 fetch = self._fetch_and_store_history(normalized_ticker, period=period, interval=normalized_interval)
                 rows_synced = await asyncio.wait_for(fetch, timeout=90) if recent_only else await fetch
             latest_row = await self.db.get_latest_ohlcv(normalized_ticker, normalized_interval)

@@ -4,7 +4,7 @@ import logging
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, time as time_of_day, timedelta, tzinfo
+from datetime import date, datetime, time as time_of_day, timedelta, tzinfo
 from typing import Any, Callable, Optional
 
 from fubon_quote_provider import build_fubon_quote_payload, fubon_timestamp_to_iso
@@ -664,6 +664,16 @@ async def taiwan_full_history_sync_loop(
             allow_active_startup_window = True
             await asyncio.sleep(max(60, min(retry_interval_seconds or 300, 300)))
             continue
+        # Fubon's historical candle publication is after the regular close.
+        # Keep an already due or overnight window, but wait for its actual date.
+        publish_at = datetime.combine(date.fromisoformat(target_date), time_of_day(16, 35), tzinfo=app_tz)
+        if publish_at >= stop_at:
+            log.warning("Taiwan daily K sync window ends before source publication for %s", target_date)
+            continue
+        remaining = (publish_at - datetime.now(app_tz)).total_seconds()
+        if remaining > 0:
+            log.info("Taiwan daily K sync waiting for historical source publication until %s", publish_at.isoformat())
+            await asyncio.sleep(remaining)
         attempt = 1
 
         while datetime.now(app_tz) < stop_at:

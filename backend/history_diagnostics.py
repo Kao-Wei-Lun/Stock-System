@@ -14,10 +14,11 @@ CATEGORIES = frozenset({'none', 'not_found', 'authentication', 'rate_limited', '
 OPERATIONS = frozenset({'stock candles', 'stock historical candles', 'stock intraday candles'})
 CONTEXT = ContextVar('history_diagnostic_context', default={})
 BYPASS_EMPTY_CACHE = ContextVar('history_bypass_empty_cache', default=False)
+DAILY_TARGET = ContextVar('history_daily_target', default=None)
 
 
 @contextmanager
-def history_context(*, caller=None, symbol=None, parameters=None, force=False, timeout_seconds=None):
+def history_context(*, caller=None, symbol=None, parameters=None, force=False, timeout_seconds=None, daily_target=None):
     value = dict(CONTEXT.get())
     if caller is not None:
         value['caller'] = caller if caller in CALLERS else 'unspecified'
@@ -29,11 +30,14 @@ def history_context(*, caller=None, symbol=None, parameters=None, force=False, t
         value['deadline'] = time.monotonic() + max(0, timeout_seconds)
     token = CONTEXT.set(value)
     bypass = BYPASS_EMPTY_CACHE.set(force or BYPASS_EMPTY_CACHE.get())
+    daily = DAILY_TARGET.set(daily_target) if daily_target is not None else None
     try:
         yield
     finally:
         CONTEXT.reset(token)
         BYPASS_EMPTY_CACHE.reset(bypass)
+        if daily is not None:
+            DAILY_TARGET.reset(daily)
 
 
 def failure_details(error):

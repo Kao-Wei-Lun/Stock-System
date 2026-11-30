@@ -11,7 +11,7 @@ from database import db
 from data_fetcher import DataFetcher, normalize_ticker
 from env_validation import read_float_env, read_int_env, read_text_env
 from fubon_quote_provider import build_fubon_quote_payload
-from history_diagnostics import BYPASS_EMPTY_CACHE, failure_details
+from history_diagnostics import BYPASS_EMPTY_CACHE, DAILY_TARGET, failure_details
 from fubon_symbols import (
     fubon_index_ticker_to_symbol,
     is_taiwan_market_index_ticker,
@@ -265,16 +265,27 @@ class HybridDataFetcher:
                 sort="asc",
             )
         else:
+            daily_target = DAILY_TARGET.get() if normalized_interval == '1d' else None
             response = await self._fetch_fubon_historical_candles_chunked(
                 symbol,
-                from_date=_history_start_from_period(period),
-                to_date=date.today().isoformat(),
+                from_date=daily_target or _history_start_from_period(period),
+                to_date=daily_target or date.today().isoformat(),
                 timeframe=FUBON_HISTORY_INTERVALS[normalized_interval],
                 adjusted=True,
                 sort="asc",
             )
 
-        rows = _merge_unique_rows(_rows_from_fubon_candles(response))
+        if normalized_interval == '1d' and (daily_target := DAILY_TARGET.get()):
+            # Exact-day readiness must use real OHLCV from the requested
+            # session. The generic candle normalizer has display fallbacks.
+            raw = [row for row in (response or {}).get('data', [])
+                   if isinstance(row, dict) and row.get('date') == daily_target]
+            from daily_data_quality import valid_daily_tickers
+            rows = (_rows_from_fubon_candles({'data': raw})
+                    if len(raw) == 1 and valid_daily_tickers({ticker: {**raw[0], 'source': 'fubon_neo'}}, daily_target)
+                    else [])
+        else:
+            rows = _merge_unique_rows(_rows_from_fubon_candles(response))
         if normalized_interval == '1m' and self.minute_recorder is not None:
             count = await self.minute_recorder(response, ticker)
             if count is not None:
@@ -355,7 +366,7 @@ class HybridDataFetcher:
                 return result
             except Exception as exc:
                 if _is_fubon_not_found_error(exc):
-                    self._empty_history_chunks[key] = time.monotonic() + 3600
+                    self._empty_history_chunks[key] = time.monotonic() + (300 if DAILY_TARGET.get() else 3600)
                     self._empty_history_chunks.move_to_end(key)
                     while len(self._empty_history_chunks) > 512:
                         self._empty_history_chunks.popitem(last=False)
