@@ -276,8 +276,11 @@ class DataQualityService:
                 stamp = source.get('checked_at')
                 stamp = datetime.fromtimestamp(float(source['checked_at_epoch']),timezone.utc) if source.get('checked_at_epoch') else (
                     datetime.fromisoformat(str(stamp)).replace(tzinfo=timezone.utc) if stamp else None)
-                # Completed historical-year delisting archives need not be fetched daily.
-                archived = source['source'].startswith('tpex_delisted_') and int(source['source'].rsplit('_',1)[1]) < local.year-1
+                # Dated venue reconciliations and closed-year archives are historical evidence.
+                name = source['source']
+                archived = name == 'tpex_emerging_daily' or (
+                    name.startswith('tpex_delisted_') and int(name.rsplit('_', 1)[1]) < local.year - 1
+                )
                 if source.get('status') != 'ok' or (not archived and (not stamp or (reference-stamp).total_seconds() > 36*3600)):
                     source_issues.append(source['source'])
             ready = coverage.get('report_ready_coverage_pct',0) >= 99

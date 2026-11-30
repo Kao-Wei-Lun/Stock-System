@@ -38,6 +38,21 @@ async def test_quality_failure_is_visible():
 
 
 @pytest.mark.anyio
+async def test_verified_historical_venue_evidence_is_not_a_stale_live_source():
+    class Db:
+        async def get_tw_analysis_kline_coverage(self, **kwargs):
+            return {'report_ready_coverage_pct': 100, 'status_sources': [
+                {'source': 'tpex_emerging_daily', 'status': 'ok', 'checked_at': '2026-11-30T05:00:00'},
+                {'source': 'tpex_listed', 'status': 'ok', 'checked_at': '2026-11-30T05:00:00'},
+            ]}
+
+    result = await DataQualityService(Db(), None, None, None)._stock_report_quality(
+        datetime(2026, 12, 8, 10, tzinfo=timezone.utc),
+    )
+    assert result['source_issues'] == ['tpex_listed']
+
+
+@pytest.mark.anyio
 async def test_report_shows_denominator_reasons_unknowns_and_conflicting_gate(monkeypatch):
     coverage = await Repository().get_tw_analysis_kline_coverage(target_date='2026-10-15')
     text = '\n'.join(_dated_coverage_markdown(coverage,details=True))
