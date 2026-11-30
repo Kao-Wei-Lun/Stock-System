@@ -134,6 +134,11 @@ def _deserialize_market_quote(row: Optional[Dict[str, Any]]) -> Optional[Dict[st
     verified_session = payload.pop("_quote_session", None)
     payload.pop("_quote_event_us", None)
     event_time = payload.get("quote_timestamp") if verified_session else None
+    if not event_time:
+        # Quote DATETIME is stored in UTC. Return an offset so the browser
+        # cannot interpret a legacy close as Taipei wall-clock time.
+        stamp = _parse_datetime_value(row.get("quote_timestamp"))
+        event_time = stamp.replace(tzinfo=timezone.utc).isoformat() if stamp is not None else None
     payload.update(
         {
             "ticker": row.get("ticker"),
@@ -151,7 +156,7 @@ def _deserialize_market_quote(row: Optional[Dict[str, Any]]) -> Optional[Dict[st
             "change_pct": row.get("change_pct"),
             "volume": row.get("volume"),
             "market_cap": row.get("market_cap"),
-            "quote_timestamp": event_time or _datetime_to_iso(row.get("quote_timestamp")),
+            "quote_timestamp": event_time,
             "synced_at": _datetime_to_iso(row.get("synced_at")),
         }
     )

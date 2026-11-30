@@ -224,12 +224,18 @@ async def test_screener_cutoff_excludes_late_candles_and_separates_live_quote(mo
     try:
         engine=ScreenerEngine()
         filters={'market':'TW','report_date':str(session)}
-        for cutoff in ('2026-10-20T10:00:00+08:00','2026-10-20T15:00:00+08:00'):
-            result=await engine.run({**filters,'analysis_cutoff':cutoff})
-            assert result['items']==[] and result['point_in_time']['cutoff']==cutoff
-            epoch=datetime.fromisoformat(cutoff).timestamp()
-            for method in (database.get_recent_ohlcv_rows_many,database.list_taiwan_chip_snapshots_many,database.list_macro_snapshots):
-                assert method.call_args.kwargs['known_before']==epoch
+        preclose='2026-10-20T10:00:00+08:00'
+        result=await engine.run({**filters,'analysis_cutoff':preclose,'search':ticker})
+        assert result['items']==[] and result['point_in_time']['cutoff']==preclose
+        for method in (database.list_screenable_tickers,database.get_tw_universe_coverage,
+                       database.get_recent_ohlcv_rows_many,database.list_taiwan_chip_snapshots_many):
+            method.assert_not_awaited()
+        cutoff='2026-10-20T15:00:00+08:00'
+        result=await engine.run({**filters,'analysis_cutoff':cutoff})
+        assert result['items']==[] and result['point_in_time']['cutoff']==cutoff
+        epoch=datetime.fromisoformat(cutoff).timestamp()
+        for method in (database.get_recent_ohlcv_rows_many,database.list_taiwan_chip_snapshots_many,database.list_macro_snapshots):
+            assert method.call_args.kwargs['known_before']==epoch
         late=await engine.run({**filters,'analysis_cutoff':'2026-10-20T17:00:00+08:00'})
         assert late['items'][0]['close']==125 and late['items'][0]['price_date']==str(session)
         assert late['items'][0]['quote_snapshot'] is None
@@ -237,6 +243,40 @@ async def test_screener_cutoff_excludes_late_candles_and_separates_live_quote(mo
         live=(await engine.run({'market':'TW'}))['items'][0]
         assert live['close']==124 and live['price_date']=='2026-10-19' and live['updated_at']=='2026-10-19'
         assert live['change_pct']==0.81 and live['quote_snapshot']['change_pct']==3.2
+    finally:
+        module._screen_cache.clear()
+
+
+@pytest.mark.anyio
+async def test_dated_search_fans_out_only_to_matching_closed_markets_and_uses_as_of_prices(monkeypatch):
+    from datetime import date, timedelta
+
+    session=date(2026,10,20)
+    rows=[{'date':str(session-timedelta(days=24-index)), 'open':100+index, 'high':102+index,
+           'low':99+index, 'close':101+index, 'volume':100000,
+           'updated_at':'2026-10-20T16:00:00+08:00'} for index in range(25)]
+    universe=[{'ticker':f'{2400+index}.TW','name':'Other','sector':'Technology','close':999}
+              for index in range(140)]
+    universe+=[{'ticker':'2330.TW','name':'Foundry','sector':'Technology','close':999},
+               {'ticker':'2317.TW','name':'Foundry','sector':'Electronics','close':999},
+               {'ticker':'AAPL','name':'Foundry','sector':'Technology','close':999}]
+    database=SimpleNamespace(list_macro_snapshots=AsyncMock(return_value=[]),
+                             list_screenable_tickers=AsyncMock(return_value=universe),
+                             get_tw_universe_coverage=AsyncMock(return_value={}),
+                             get_recent_ohlcv_rows_many=AsyncMock(return_value={'2330.TW':rows}),
+                             list_taiwan_chip_snapshots_many=AsyncMock(return_value={}))
+    monkeypatch.setattr(module,'db',database)
+    module._screen_cache.clear()
+    try:
+        result=await ScreenerEngine().run({
+            'market':'ALL','report_date':str(session),'analysis_cutoff':'2026-10-20T17:00:00+08:00',
+            'search':'Foundry','sector':'technology','max_price':150,
+        })
+        assert [(r['ticker'], r['close']) for r in result['items']]==[('2330.TW',125)]
+        database.get_recent_ohlcv_rows_many.assert_awaited_once()
+        database.list_taiwan_chip_snapshots_many.assert_awaited_once()
+        assert database.get_recent_ohlcv_rows_many.call_args.args[0]==['2330.TW']
+        assert database.list_taiwan_chip_snapshots_many.call_args.args[0]==['2330.TW']
     finally:
         module._screen_cache.clear()
 
@@ -255,6 +295,23 @@ async def test_dated_queries_apply_local_version_cutoff_before_limiting_results(
     await chip.list_taiwan_chip_snapshots_many(['2330.TW'],known_before=epoch,end_date='2026-10-20')
     assert 'UNIX_TIMESTAMP(`updated_at`)<=%s' in chip._fetchall.call_args.args[0]
     assert chip._fetchall.call_args.args[1]==('2330.TW','2026-10-20',epoch,'twse_t86','tpex_3itrade_hedge',20)
+
+
+@pytest.mark.anyio
+async def test_dated_index_batch_applies_its_exchange_close(monkeypatch):
+    from datetime import date
+
+    database = SimpleNamespace(get_recent_ohlcv_rows_many=AsyncMock(return_value={}),
+                               list_taiwan_chip_snapshots_many=AsyncMock(return_value={}))
+    monkeypatch.setattr(module, "db", database)
+    filters = normalize_screener_filters({"market": "INDEX", "report_date": "2026-11-30",
+                                          "analysis_cutoff": "2026-11-30T15:00:00+08:00"})
+    universe = [{"ticker": "^TWII"}, {"ticker": "^GSPC"}, {"ticker": "^HSI"}]
+    results = [row async for row in ScreenerEngine()._batches(
+        universe, filters, date(2026, 11, 30), "2026-11-30", False
+    )]
+    assert [item[0]["ticker"] for item in results] == ["^TWII"]
+    assert database.get_recent_ohlcv_rows_many.call_args.args[0] == ["^TWII"]
 
 
 @pytest.mark.anyio

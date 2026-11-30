@@ -57,6 +57,7 @@ def test_legacy_quote_range_and_book_are_not_reused():
         "payload_json": json.dumps({"high": 2295, "low": 2205, "bids": [{"price": 2245}]}),
     })
     assert quote["is_delayed"] is True
+    assert quote["quote_timestamp"] == "2026-11-30T01:10:00+00:00"
     assert quote["price"] == 2250
     assert quote["high"] is quote["low"] is quote["volume"] is quote["bids"] is None
 

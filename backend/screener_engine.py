@@ -13,6 +13,7 @@ from data_fetcher import normalize_ticker
 from database import db
 from macro_regime import build_macro_summary
 from market_intelligence import infer_market
+from market_freshness import market_session_profile
 
 
 SCREEN_CACHE_TTL_SECONDS = 30
@@ -122,8 +123,11 @@ def _analysis_cutoff(filters):
     return datetime.fromisoformat(filters.get("analysis_cutoff") or f"{report_date}T19:30:00+08:00")
 
 
-def _market_close(market, session_day):
+def _market_close(market, session_day, ticker=None):
     # A day label alone cannot prove that the session was already closed.
+    if market == "INDEX" and ticker:
+        profile = market_session_profile(ticker)
+        return datetime.combine(date.fromisoformat(session_day), profile.close_time, ZoneInfo(profile.timezone))
     zone, close = {
         "TW": (TAIPEI, clock_time(13, 30)),
         "US": (ZoneInfo("America/New_York"), clock_time(16)),
@@ -992,13 +996,8 @@ def _build_decision_card(
     }
 
 
-def _matches_row_filters(row, filters):
-    """Apply inexpensive filters before fetching history; dated rows use as-of values."""
-    latest_close = _safe_float(row.get("close"))
-    if filters["min_price"] is not None and latest_close < filters["min_price"]:
-        return False
-    if filters["max_price"] is not None and latest_close > filters["max_price"]:
-        return False
+def _matches_identity_filters(row, filters):
+    """Match the current catalog labels used by both live and dated results."""
     ticker = normalize_ticker(row.get("ticker"))
     name = row.get("name") or ticker
     sector = row.get("sector") or ""
@@ -1007,6 +1006,18 @@ def _matches_row_filters(row, filters):
         if filters["search"].lower() not in haystack:
             return False
     if filters["sector"] and filters["sector"].lower() not in sector.lower():
+        return False
+    return True
+
+
+def _matches_row_filters(row, filters):
+    """Apply value filters to the row chosen for the requested analysis time."""
+    if not _matches_identity_filters(row, filters):
+        return False
+    latest_close = _safe_float(row.get("close"))
+    if filters["min_price"] is not None and latest_close < filters["min_price"]:
+        return False
+    if filters["max_price"] is not None and latest_close > filters["max_price"]:
         return False
     pe_ratio = row.get("pe_ratio")
     if filters["max_pe_ratio"] is not None and pe_ratio is not None and pe_ratio > filters["max_pe_ratio"]:
@@ -1055,14 +1066,28 @@ class ScreenerEngine:
         return await asyncio.shield(task)
 
     async def _batches(self, universe, filters, today, date_to, needs_accumulation):
-        universe = [row for row in universe if filters["market"] == "ALL"
-                    or infer_market(normalize_ticker(row.get("ticker"))) == filters["market"]]
-        if not filters.get("report_date"):
-            universe = [row for row in universe if _matches_row_filters(row, filters)]
         cutoff = _analysis_cutoff(filters)
         known = {"known_before": cutoff.timestamp()} if cutoff else {}
-        for offset in range(0, len(universe), 64):
-            batch = universe[offset:offset+64]
+        report_date = filters.get("report_date")
+        requested_market = filters["market"]
+        market_ready = {}
+        selected = []
+        for row in universe:
+            ticker = normalize_ticker(row.get("ticker"))
+            market = infer_market(ticker) or "UNKNOWN"
+            if requested_market != "ALL" and market != requested_market:
+                continue
+            if cutoff:
+                session_key = ticker if market == "INDEX" else market
+                if session_key not in market_ready:
+                    market_ready[session_key] = cutoff >= _market_close(market, report_date, ticker)
+                if not market_ready[session_key] or not _matches_identity_filters(row, filters):
+                    continue
+            elif not _matches_row_filters(row, filters):
+                continue
+            selected.append(row)
+        for offset in range(0, len(selected), 64):
+            batch = selected[offset:offset+64]
             tickers = [normalize_ticker(row.get("ticker")) for row in batch if row.get("ticker")]
             # Live scores use MA50 or a 60-session return (61 closes). Only
             # dated reports rebuild the 52-week range and require 260 bars.
@@ -1112,9 +1137,13 @@ class ScreenerEngine:
         if cached and now - cached[0] < SCREEN_CACHE_TTL_SECONDS:
             return cached[1]
 
-        includes_tw = normalized_filters["market"] in {"TW", "ALL"}
+        requested_market = normalized_filters["market"]
+        includes_tw = requested_market in {"TW", "ALL"}
         universe_limit = 5000 if includes_tw else 500
-        if includes_tw and not report_date:
+        if cutoff and requested_market not in {"ALL", "INDEX"} and cutoff < _market_close(requested_market, report_date):
+            # A dated close cannot exist yet. Skip the universe and all per-ticker reads.
+            universe, data_coverage = [], {}
+        elif includes_tw and not report_date:
             universe, data_coverage = await asyncio.gather(
                 self._live_market_inputs.get_or_load('universe', lambda: db.list_screenable_tickers(limit=universe_limit)),
                 self._read_tw_coverage(),
@@ -1143,8 +1172,6 @@ class ScreenerEngine:
                 continue
 
             if report_date:
-                if _market_close(market, report_date) > cutoff:
-                    continue
                 dated_rows = [r for r in batch_history if
                               (version := _known_candle_epoch(r)) is not None and version <= cutoff.timestamp()]
                 if len(dated_rows) < 20 or str(dated_rows[-1]['date'])[:10] != report_date: continue
