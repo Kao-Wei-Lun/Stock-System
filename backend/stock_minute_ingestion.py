@@ -12,6 +12,7 @@ from stock_minute_dataset import observations, digest, select_observations
 from stock_minute_history import minute_failure, MinuteDataError
 from stock_minute_coverage import assess, VERSION as QUALITY_VERSION
 from tw_trading_calendar import calendar
+from archive_inventory import archive_files
 
 VERSION='stock-minute-ingestion-v1'
 SUPPORTED={'stock','etf','etn','fund','reit'}
@@ -68,7 +69,7 @@ class MinuteIngestion:
         config=settings()
         archive=self.folder/'minute_evidence'
         evidence_folders=[archive]+[self.folder/name for name in ('minute_source_requests','minute_ingestion_sources','minute_repairs','minute_source_contracts','minute_source_batches')]
-        used=sum(p.stat().st_size for folder in evidence_folders if folder.exists() for p in folder.rglob('*') if p.is_file())
+        used=sum(size for folder in evidence_folders for _, size in archive_files(folder))
         free=shutil.disk_usage(self.folder).free
         budget=config['minute_budget_bytes'];minimum=max(2*1024**3,config['minimum_free_bytes'])
         return {'used_bytes':used,'free_bytes':free,'budget_bytes':budget,'minimum_free_bytes':minimum,

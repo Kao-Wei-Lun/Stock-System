@@ -13,7 +13,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from flow_archive_io import COMPRESSIBLE
-from flow_storage import storage_status, _cache
+from flow_storage import storage_status, invalidate_inventory
 from opportunity_queue import save_json
 
 
@@ -138,7 +138,8 @@ def maintain(folder, *, apply=False, max_files=200, max_seconds=15, today=None):
         except Exception as exc:
             result.update(status='error',error=str(exc)[:250])
         finally:
-            _cache.clear()
+            if result['attempted']:
+                invalidate_inventory(folder)
             result.update(finished_at=datetime.now(ZoneInfo('Asia/Taipei')).isoformat(),elapsed_seconds=round(time.monotonic()-started,2))
             save_json(folder/'flow_storage'/'maintenance.json',result)
     return result

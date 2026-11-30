@@ -11,6 +11,10 @@ from time import monotonic
 from weakref import WeakKeyDictionary
 
 
+class IOAdmissionTimeout(TimeoutError):
+    """The work was never admitted to its worker pool."""
+
+
 class IOLane:
     def __init__(self, name, workers=2, queue_limit=4, admission_timeout=5):
         self.name, self.workers = name, workers
@@ -27,14 +31,14 @@ class IOLane:
         # Count worker slots as well, so idle capacity isn't rejected as queued.
         if self.active + self.waiting >= self.workers + self.queue_limit:
             self.rejected += 1
-            raise TimeoutError(self.name + ' queue is full')
+            raise IOAdmissionTimeout(self.name + ' queue is full')
         queued = monotonic()
         self.waiting += 1
         try:
             await asyncio.wait_for(semaphore.acquire(), self.admission_timeout)
-        except TimeoutError:
+        except TimeoutError as exc:
             self.rejected += 1
-            raise
+            raise IOAdmissionTimeout(self.name + ' admission timed out') from exc
         finally:
             self.waiting -= 1
         self.last_wait_seconds = monotonic() - queued
@@ -67,7 +71,8 @@ lanes = {name: IOLane(name, workers) for name, workers in
          [('market-rest', 4), ('market-connect', 2), ('news-read', 2),
           ('news-write', 1), ('news-enrich', 1), ('official-data', 2), ('calendar', 1),
           ('minute-storage', 1), ('macro-read', 1),
-          ('flow-read', 2), ('flow-write', 1), ('flow-capture', 1), ('flow-research', 1), ('flow-pressure-review', 1),
+          ('flow-read', 2), ('flow-history', 2), ('flow-storage', 1), ('flow-write', 1),
+          ('flow-capture', 1), ('flow-research', 1), ('flow-pressure-review', 1),
           ('report-research', 1), ('evidence-backup', 1)]}
 
 

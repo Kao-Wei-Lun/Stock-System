@@ -6,9 +6,14 @@ from zoneinfo import ZoneInfo
 import os
 import shutil
 import time
+from threading import Lock
+
+from archive_inventory import archive_files
 
 ARCHIVES=('flow_snapshots','capital_flow','flow_daily','flow_stream_events','flow_stream','flow_research','flow_activity','market_coverage','flow_review_index','flow_storage')
 _cache={}
+_inventory_locks={}
+_inventory_lock=Lock()
 GiB=1024**3
 
 
@@ -22,6 +27,46 @@ def _positive_env(name, default):
     return value
 
 
+def _lock_for(key):
+    with _inventory_lock:
+        return _inventory_locks.setdefault(key, Lock())
+
+
+def _scan_inventory(folder, scope):
+    sizes, daily = {}, Counter()
+    for name in ARCHIVES if scope == 'flow' else ('history_quota',):
+        total = 0
+        for first, size in archive_files(folder / name):
+            total += size
+            day = first[:10]
+            daily[day] += size
+        sizes[name] = total
+    days = {}
+    for day, size in sorted(daily.items()):
+        try:
+            datetime.strptime(day, '%Y-%m-%d')
+        except ValueError:
+            continue
+        days[day] = size
+    return sizes, days
+
+
+def invalidate_inventory(folder):
+    key = (str(Path(folder).resolve()), 'flow')
+    with _lock_for(key):
+        _cache.pop(key, None)
+
+
+def _inventory(folder, scope, refresh):
+    key = (str(folder), scope)
+    with _lock_for(key):
+        cached = _cache.get(key)
+        if refresh or cached is None or time.monotonic() - cached[0] >= 60:
+            sizes, days = _scan_inventory(folder, scope)
+            cached = _cache[key] = (time.monotonic(), sizes, days)
+        return cached[1:]
+
+
 def storage_status(folder, *, budget_bytes=None, minimum_free_bytes=None, scope='flow', refresh=False):
     if scope not in ('flow','telemetry'): raise ValueError('invalid_storage_scope')
     folder=Path(folder).resolve()
@@ -29,24 +74,7 @@ def storage_status(folder, *, budget_bytes=None, minimum_free_bytes=None, scope=
         'FLOW_ARCHIVE_BUDGET_BYTES' if scope=='flow' else 'HISTORY_TELEMETRY_BUDGET_BYTES',64*GiB if scope=='flow' else GiB)
     minimum_free_bytes=minimum_free_bytes if minimum_free_bytes is not None else _positive_env('FLOW_ARCHIVE_MIN_FREE_BYTES',2*GiB)
     if budget_bytes<=0 or minimum_free_bytes<0: raise ValueError('invalid_storage_budget')
-    key=(str(folder),scope);now=time.monotonic();cached=_cache.get(key)
-    if not refresh and cached and now-cached[0]<60:
-        sizes,days=cached[1:]
-    else:
-        sizes={};daily=Counter()
-        for name in ARCHIVES if scope=='flow' else ('history_quota',):
-            total=0
-            for path in (folder/name).rglob('*'):
-                if not path.is_file(): continue
-                try: size=path.stat().st_size
-                except FileNotFoundError: continue  # Concurrent verified compression.
-                total+=size
-                day=path.relative_to(folder/name).parts[0][:10]
-                try: datetime.strptime(day,'%Y-%m-%d')
-                except ValueError: continue
-                daily[day]+=size
-            sizes[name]=total
-        days=dict(sorted(daily.items()));_cache[key]=(now,sizes,days)
+    sizes,days=_inventory(folder,scope,refresh)
     # Disk headroom and configured limits are NEVER cached with inventory.
     probe=folder
     while not probe.exists(): probe=probe.parent

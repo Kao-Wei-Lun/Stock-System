@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from datetime import date
 from datetime import datetime
 import asyncio
-from isolated_io import run_io
+from isolated_io import IOAdmissionTimeout, run_io
 from typing import Literal
 from portfolio_budget import StockRiskProfile, TZ, read_profile, save_profile, allocate_stock_budget
 from providers import opportunity_service, capital_flow_service, stock_flow_stream
@@ -20,16 +20,25 @@ from schemas import (
 router = APIRouter(prefix="/api", tags=["alerts"])
 
 
+async def _flow_read(lane, function, *args, **kwargs):
+    try:
+        return await asyncio.wait_for(run_io(lane, function, *args, **kwargs), timeout=8)
+    except IOAdmissionTimeout as exc:
+        raise HTTPException(503, '行情查詢忙碌，請稍後重試', headers={'Retry-After': '2'}) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, '行情查詢未在時限內完成，請稍後重試') from exc
+
+
 @router.get('/capital-flow/storage')
 async def get_flow_storage():
     from flow_storage import health
-    return await run_io('flow-read', health, capital_flow_service.folder)
+    return await _flow_read('flow-storage', health, capital_flow_service.folder)
 
 
 @router.get('/market-coverage')
 async def get_market_coverage():
     from market_coverage import read_coverage
-    return await run_io('flow-read', read_coverage,opportunity_service.log_dir)
+    return await _flow_read('flow-read', read_coverage,opportunity_service.log_dir)
 
 
 @router.get('/capital-flow')
@@ -45,29 +54,29 @@ async def get_capital_flow(report_date: date | None = None, cutoff: datetime | N
         if basis=='research_reconstructed':
             from flow_reconstruction_jobs import request
             result=await request(capital_flow_service.folder,str(report_date),cutoff)
-            return await run_io('flow-read',JSONResponse,result,status_code=202 if result.get('status')=='preparing' else 200)
+            return await _flow_read('flow-history',JSONResponse,result,status_code=202 if result.get('status')=='preparing' else 200)
         from flow_review import FlowReview
         # Frames are already JSON-native. Encode off the event loop and avoid
         # FastAPI recursively re-encoding several MB of unchanged market data.
         def render():return JSONResponse(FlowReview(capital_flow_service.folder).snapshot(str(report_date),cutoff,basis))
-        try:return await run_io('flow-read', render)
+        try:return await _flow_read('flow-history', render)
         except ValueError as exc:raise HTTPException(422,str(exc)) from exc
     def render_live():
         return JSONResponse(capital_flow_service.snapshot(str(report_date) if report_date else None,cutoff))
-    return await run_io('flow-read', render_live)
+    return await _flow_read('flow-read', render_live)
 
 
 @router.get('/capital-flow/calendar')
 async def flow_calendar(start:date,end:date):
     from flow_review import FlowReview
-    try:return await run_io('flow-read', FlowReview(capital_flow_service.folder).calendar,start,end)
+    try:return await _flow_read('flow-history', FlowReview(capital_flow_service.folder).calendar,start,end)
     except ValueError as exc:raise HTTPException(422,str(exc)) from exc
 
 
 @router.get('/capital-flow/timeline')
 async def flow_timeline(report_date:date,basis:Literal['as_observed','research_reconstructed']='as_observed'):
     from flow_review import FlowReview
-    return await run_io('flow-read', FlowReview(capital_flow_service.folder).timeline,str(report_date),basis)
+    return await _flow_read('flow-history', FlowReview(capital_flow_service.folder).timeline,str(report_date),basis)
 
 
 @router.get('/capital-flow/daily')
@@ -79,8 +88,8 @@ async def get_daily_capital_flow(report_date: date, cutoff: datetime,
         raise HTTPException(400,'截止時間需帶時區且與報告日期一致')
     if basis is not None:
         from afterhours_review import daily_review
-        return await run_io('flow-read', daily_review,capital_flow_service.folder,str(report_date),cutoff,basis=basis,days=days,instrument_type=type)
-    return await run_io('flow-read', capital_flow_service.daily_review,str(report_date),cutoff)
+        return await _flow_read('flow-history', daily_review,capital_flow_service.folder,str(report_date),cutoff,basis=basis,days=days,instrument_type=type)
+    return await _flow_read('flow-history', capital_flow_service.daily_review,str(report_date),cutoff)
 
 
 @router.get('/capital-flow/stream')
@@ -94,7 +103,7 @@ async def get_pressure_review(report_date:date, cutoff:datetime,
     if cutoff.tzinfo is None or cutoff.astimezone(TZ).date()!=report_date or cutoff>datetime.now(TZ):
         raise HTTPException(400,'截止時間必須帶時區、與交易日期一致，並早於目前時間。')
     from flow_pressure_review import review_pressure
-    return await run_io('flow-pressure-review',review_pressure,stock_flow_stream.folder,cutoff,basis)
+    return await _flow_read('flow-pressure-review',review_pressure,stock_flow_stream.folder,cutoff,basis)
 
 
 @router.get('/capital-flow/pressure-research')
@@ -103,7 +112,7 @@ async def get_pressure_research():
     path=stock_flow_stream.folder/'flow_research'/'pressure_latest.json'
     def summary():
         return read_json(path) if exists(path) else {'status':'waiting','reason':'等待首份盤後比較。'}
-    return await run_io('flow-read',summary)
+    return await _flow_read('flow-history',summary)
 
 
 @router.get('/opportunities/risk-profile')

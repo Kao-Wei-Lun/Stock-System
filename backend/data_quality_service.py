@@ -48,7 +48,11 @@ class DataQualityService:
         if self.flow_storage_provider is not None:
             try:
                 from isolated_io import run_io
-                components['flow_storage'] = await run_io('flow-read',self.flow_storage_provider)
+                components['flow_storage'] = await asyncio.wait_for(
+                    run_io('flow-storage', self.flow_storage_provider), timeout=3,
+                )
+            except TimeoutError:
+                components['flow_storage'] = _component('warning', '封存容量暫未取得，請稍後重新整理')
             except Exception:
                 components['flow_storage'] = _component('error','封存容量檢查失敗，請檢查容量設定與檔案存取權限')
 

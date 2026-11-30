@@ -1,5 +1,6 @@
 """Bounded local research reads; GET never repairs missing data."""
 from collections import Counter
+import asyncio
 from datetime import date, datetime, timedelta
 from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
@@ -33,7 +34,11 @@ async def verify_source(payload:VerifySource):
 @router.get('/health')
 async def health():
     from stock_research_settings import settings
-    return {'schema_version':VERSION,'runtime':minute_ingestion.last_status,'storage':await minute_ingestion.storage_status(),
+    try:
+        storage = await asyncio.wait_for(minute_ingestion.storage_status(), timeout=4)
+    except TimeoutError:
+        storage = {'status': 'unavailable', 'allowed': None, 'reason': 'storage_check_pending'}
+    return {'schema_version':VERSION,'runtime':minute_ingestion.last_status,'storage':storage,
             'jobs':await db.minute_job_summary(),'settings':settings(),
             'source_contracts':{k:{f:v.get(f) for f in ('verified','instrument_type','volume_unit','timestamp_label','evidence_ref','verification_method','qualified_dates')} for k,v in minute_ingestion.contracts().items()},
             'quota':{'factor':getattr(minute_ingestion.budget,'factor',1),'minimum_spacing_seconds':1.1}}
