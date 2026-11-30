@@ -43,7 +43,8 @@ async def get_market_coverage():
 
 @router.get('/capital-flow')
 async def get_capital_flow(report_date: date | None = None, cutoff: datetime | None = None,
-                           mode:Literal['live','review']='live', basis:Literal['as_observed','research_reconstructed']='as_observed'):
+                           mode:Literal['live','review']='live', basis:Literal['as_observed','research_reconstructed']='as_observed',
+                           heatmap_window:Literal['1','5','15']|None=None, heatmap_group:Literal['stocks','indices']|None=None):
     if cutoff and cutoff.tzinfo is None:
         raise HTTPException(400,'截止時間必須帶時區')
     if cutoff and report_date and cutoff.astimezone(TZ).date()!=report_date:
@@ -62,6 +63,9 @@ async def get_capital_flow(report_date: date | None = None, cutoff: datetime | N
         try:return await _flow_read('flow-history', render)
         except ValueError as exc:raise HTTPException(422,str(exc)) from exc
     def render_live():
+        if heatmap_window and heatmap_group:
+            return JSONResponse(capital_flow_service.snapshot(
+                str(report_date) if report_date else None,cutoff,heatmap_window=heatmap_window,heatmap_group=heatmap_group))
         return JSONResponse(capital_flow_service.snapshot(str(report_date) if report_date else None,cutoff))
     return await _flow_read('flow-read', render_live)
 

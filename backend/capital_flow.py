@@ -12,6 +12,8 @@ from opportunity_queue import save_json
 VERSION = 'stock-capital-activity-v1'
 CLASSIFICATION_VERSION = 'tw-security-type-v2'
 WINDOWS = (1, 5, 15)
+HEATMAP_TYPES = {'stocks': {'stock'}, 'indices': {'etf', 'etn', 'fund', 'reit'}}
+CLOSING_AUCTION = time(13, 25)
 NOTICE = '成交額代表交易活躍度，不是淨流入；買賣力道為來源統計或推估，無法識別法人身份。僅供觀察，不保證獲利。'
 
 
@@ -269,18 +271,43 @@ class CapitalFlowService:
     def _baselines(self, result):
         self._baseline_service.enrich(result)
 
-    def snapshot(self, day=None, cutoff=None):
+    def _heatmap_before_auction(self, latest, files, window, group):
+        def usable(frame):
+            return any(row.get('instrument_type') in HEATMAP_TYPES[group] and row.get('amount', 0) > 0
+                       for row in frame.get('windows', {}).get(window, {}).get('items', ()))
+
+        part = latest.get('windows', {}).get(window, {})
+        if (instant(latest['as_of']).time() < CLOSING_AUCTION or usable(latest)
+                or not any(m.get('reason_counts', {}).get('trial') for m in part.get('market_windows', {}).values())):
+            return latest
+
+        # Keep both exchanges on the same archived frame. Limit the search to
+        # the final half hour before the auction, including compressed frames.
+        for path in files:
+            if not '1255' <= path.stem < '1325':
+                continue
+            frame = archive_read(path)
+            clocks = frame.get('source_cutoffs', {})
+            if (set(clocks) == {'TSE', 'OTC'} and instant(frame['as_of']).time() < CLOSING_AUCTION
+                    and all(instant(stamp).time() < CLOSING_AUCTION for stamp in clocks.values()) and usable(frame)):
+                return {**frame, 'heatmap_fallback': {'reason': 'closing_auction', 'latest_as_of': latest['as_of']}}
+        return latest
+
+    def snapshot(self, day=None, cutoff=None, *, heatmap_window=None, heatmap_group=None):
         now=instant(datetime.now().astimezone());day=day or str(now.date())
         limit=instant(cutoff) if cutoff else now
         files=list(reversed(archive_files(self.folder/'capital_flow'/day)))
         for path in files:
             value=archive_read(path)
             if instant(value['as_of'])<=limit:
-                value['stale']=(now-instant(value['as_of'])).total_seconds()>180
+                if cutoff is None and heatmap_window and heatmap_group in HEATMAP_TYPES:
+                    value=self._heatmap_before_auction(value,files,heatmap_window,heatmap_group)
+                stamp=instant(value['as_of'])
+                value['stale']=bool(value.get('heatmap_fallback')) or (now-stamp).total_seconds()>180
                 events=self.folder/'flow_activity'/f'signals_{day}.json'
                 value['abnormal_activity']=[]
                 if events.exists():
                     value['abnormal_activity']=[r for r in json.loads(events.read_text(encoding='utf-8')).get('signals',[])
-                        if instant(r['confirmed_at'])<=limit][-30:]
+                        if instant(r['confirmed_at'])<=(stamp if value.get('heatmap_fallback') else limit)][-30:]
                 return value
         return {'status':'unavailable','date':day,'windows':{},'notice':NOTICE,'reason':'尚無截止前封存資料'}

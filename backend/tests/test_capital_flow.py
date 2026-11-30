@@ -4,6 +4,28 @@ from capital_flow import CapitalFlowService, window_delta, sector_summary, instr
 from opportunity_tracking import TZ
 
 
+def test_heatmap_uses_same_day_preauction_archive_only_for_affected_group(tmp_path):
+    from flow_review import archive_frame
+
+    day = '2026-10-16'
+    start = day + 'T13:24:12+08:00'
+    close = day + 'T13:34:12+08:00'
+    early = {'as_of': start, 'source_cutoffs': {'TSE': start, 'OTC': start},
+             'windows': {'5': {'items': [{'instrument_type': 'stock', 'amount': 10}]}}}
+    late = {'as_of': close, 'windows': {'5': {'items': [{'instrument_type': 'etf', 'amount': 10}],
+            'market_windows': {'OTC': {'reason_counts': {'trial': 40}}}}}}
+    archive_frame(tmp_path, day, '1324.json', early)
+    archive_frame(tmp_path, day, '1334.json', late)
+    service = CapitalFlowService(tmp_path)
+
+    assert service.snapshot(day)['as_of'] == close
+    assert service.snapshot(day, close, heatmap_window='5', heatmap_group='stocks')['as_of'] == close
+    assert service.snapshot(day, heatmap_window='5', heatmap_group='indices')['as_of'] == close
+    result = service.snapshot(day, heatmap_window='5', heatmap_group='stocks')
+    assert result['as_of'] == start and result['stale']
+    assert result['heatmap_fallback'] == {'reason': 'closing_auction', 'latest_as_of': close}
+
+
 def snapshots(stamp, amount=100):
     return {market:{'market':market,'date':str(stamp.date()),'time':stamp.strftime('%H%M%S'),'data':[
         {'ticker':ticker,'symbol':ticker.split('.')[0],'name':'一般股票','type':'EQUITY','sector':'電子',

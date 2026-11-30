@@ -56,6 +56,16 @@ describe("TaiwanHeatmap", () => {
   }
   const selectMode=(wrapper,label)=>wrapper.get('[aria-label="顯示模式"]').findAll('button').find(b=>b.text().includes(label)).trigger('click');
   const selectPeriod=(wrapper,label)=>wrapper.get('[aria-label="成交額區間"]').findAll('button').find(b=>b.text()===label).trigger('click');
+  it('shows archived fund turnover after auction even while the activity baseline is insufficient',async()=>{
+    mockMarket({as_of:'2026-10-16T13:24:12+08:00',stale:true,heatmap_fallback:{reason:'closing_auction'}});
+    const wrapper=mount(TaiwanHeatmap,{props:{mode:'indices'}});
+    await flushPromises();
+    expect(globalThis.fetch.mock.calls.some(([url])=>url.includes('heatmap_group=indices&heatmap_window=5'))).toBe(true);
+    expect(wrapper.get('.update-warning').text()).toContain('收盤試撮');
+    expect(wrapper.text()).toContain('歷史快照');
+    expect(wrapper.findComponent({name:'VChart'}).exists()).toBe(true);
+    wrapper.unmount();
+  });
   it('explains sampling gaps separately from trial exclusions and baseline maturity',async()=>{
     mockMarket({windows:{'5':{status:'unavailable',reason_code:'snapshot_gap',items:[],market_windows:{TSE:{reason_counts:{snapshot_gap:10}}}}}});
     const wrapper=mount(TaiwanHeatmap);await flushPromises();
