@@ -520,7 +520,8 @@ async def _start_paper_trading_bot_by_id(
         # before committing the reset. A ready journal can restore an already
         # published new checkpoint after an interruption.
         if not reset_pending:
-            await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup)
+            await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup,
+                allow_margin_update=account.get('margin_source') in ('taifex_index_margin', 'fubon_query_estimate_margin'))
     except Exception as exc:
         log.warning('Paper bot %s checkpoint restore rejected: %s', bot_id, exc)
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'

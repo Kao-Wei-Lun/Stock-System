@@ -42,6 +42,48 @@ def test_corrupt_and_config_changed_fail_closed(tmp_path):
     with pytest.raises((KeyError,ValueError)):enable(PaperTradingBot(bot_id=2),tmp_path)
 
 
+@pytest.mark.parametrize('pending_order',[False, True])
+def test_verified_margin_change_preserves_bot_and_checkpoint(tmp_path,pending_order):
+    from paper_trading.risk_engine import RiskConfig
+
+    old=PaperTradingBot(bot_id=2,tmf_symbol='TMFJ6',tx_symbol='TXFJ6')
+    enable(old,tmp_path)
+    old.account.cash=142000
+    old._bar_count=81
+    if pending_order:
+        old.broker.create_market_order('TMFJ6',OrderSide.BUY,1)
+    save(old)
+
+    config=RiskConfig(initial_margin_per_contract=35050)
+    resumed=PaperTradingBot(bot_id=2,risk_config=config,tmf_symbol='TMFJ6',tx_symbol='TXFJ6')
+    assert enable(resumed,tmp_path,allow_margin_update=True)
+    assert resumed.account.cash==142000 and resumed._bar_count==81
+    assert resumed.account.margin_per_contract==(28900 if pending_order else 35050)
+    assert resumed._pending_initial_margin==(35050 if pending_order else None)
+    assert len(resumed.broker.pending_orders)==int(pending_order)
+    if pending_order:
+        resumed.broker.cancel_pending_orders()
+        resumed._apply_pending_initial_margin()
+    save(resumed)
+    matched=PaperTradingBot(bot_id=2,risk_config=RiskConfig(initial_margin_per_contract=35050),
+                            tmf_symbol='TMFJ6',tx_symbol='TXFJ6')
+    assert enable(matched,tmp_path)
+    assert matched.account.margin_per_contract==matched.risk.config.initial_margin_per_contract==35050
+    assert matched.account.cash==142000
+
+
+def test_margin_sync_does_not_authorize_other_risk_config_changes(tmp_path):
+    from paper_trading.risk_engine import RiskConfig
+
+    old=PaperTradingBot(bot_id=2,tmf_symbol='TMFJ6',tx_symbol='TXFJ6')
+    enable(old,tmp_path)
+    save(old)
+    changed=PaperTradingBot(bot_id=2,risk_config=RiskConfig(initial_margin_per_contract=35050,starting_equity=180000),
+                            tmf_symbol='TMFJ6',tx_symbol='TXFJ6')
+    with pytest.raises(ValueError,match='設定不符'):
+        enable(changed,tmp_path,allow_margin_update=True)
+
+
 def test_untrusted_class_cannot_be_constructed():
     with pytest.raises(KeyError):decode({'id':0,'type':'os.system','items':{}})
 

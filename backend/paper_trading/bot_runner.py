@@ -188,6 +188,7 @@ class PaperTradingBot:
         self.experiment = None
         self._checkpoint_rollover_pending = False
         self._checkpoint_rollover = None
+        self._pending_initial_margin = None
         self._resume_needs_check = False
         self._resume_first_tick_minutes = {}
         self._persistence_offsets = {'fills':0,'equity':0,'risk':0}
@@ -606,6 +607,17 @@ class PaperTradingBot:
         self._last_processed_tx_minute[symbol_key] = tx_bar_minute
         self.strategy.update_tx_bar(bar)
 
+    def _apply_pending_initial_margin(self):
+        if self._pending_initial_margin is None or self.account.position or self.broker.pending_orders:
+            return
+        from paper_trading.checkpoint import fingerprint
+        # Existing simulated exposure keeps the previous policy through close.
+        self.risk_config.initial_margin_per_contract = self._pending_initial_margin
+        self.risk.config.initial_margin_per_contract = self._pending_initial_margin
+        self.account.margin_per_contract = self._pending_initial_margin
+        self._pending_initial_margin = None
+        self._checkpoint_fingerprint = fingerprint(self)
+
     def _process_tmf_candle(self, bar: Bar, *, is_partial: bool = False) -> None:
         """處理 TMF candle → 完整交易閉環"""
         bar_minute = bar.time.strftime("%Y-%m-%d %H:%M")
@@ -675,6 +687,7 @@ class PaperTradingBot:
                         pass
 
         # 2. 更新帳戶
+        self._apply_pending_initial_margin()
         self.account.on_bar(bar.close, bar.time)
 
         # 3. 收盤前強制平倉
@@ -723,7 +736,7 @@ class PaperTradingBot:
                     )
 
             # 進場
-            elif signal.action in (SignalAction.BUY, SignalAction.SELL):
+            elif signal.action in (SignalAction.BUY, SignalAction.SELL) and self._pending_initial_margin is None:
                 acct_state = self.account.get_account_state()
                 risk_check = self.risk.check_can_open(acct_state, bar.time)
                 if risk_check.allowed:

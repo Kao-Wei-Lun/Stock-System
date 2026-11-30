@@ -1,5 +1,6 @@
 """Versioned JSON checkpoints. No pickle, dynamic imports, or code from files."""
 from collections import Counter, deque
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from enum import Enum
 import hashlib
@@ -92,12 +93,14 @@ def _previous_contracts(data, state):
     return result
 
 
-def _validate_rollover(bot, previous, stored_fingerprint):
+def _prior_fingerprint(bot, previous, risk_config):
+    return fingerprint(SimpleNamespace(risk_config=risk_config, strategy_config=bot.strategy_config,
+        cost_model=bot.cost_model, product=bot.product, tx_symbol=previous['tx'], tmf_symbol=previous['tmf']))
+
+
+def _validate_rollover(bot, previous, stored_fingerprint, risk_config):
     from fubon_symbols import normalize_futopt_symbol_query
-    old = SimpleNamespace(risk_config=bot.risk_config, strategy_config=bot.strategy_config,
-        cost_model=bot.cost_model, product=bot.product,
-        tx_symbol=previous['tx'], tmf_symbol=previous['tmf'])
-    if fingerprint(old) != stored_fingerprint:
+    if _prior_fingerprint(bot, previous, risk_config) != stored_fingerprint:
         raise ValueError('模擬續接設定不符，不能僅以換月處理；原紀錄已保留')
     for role, requested in [('tx', bot.tx_requested_symbol), ('tmf', bot.tmf_requested_symbol)]:
         before = re.fullmatch(r'([A-Z]+)([A-L])(\d)', previous[role])
@@ -171,7 +174,7 @@ def _save_locked(bot):
             temp.unlink(missing_ok=True)
 
 
-def enable(bot, folder=None, *, settlement_lookup=None):
+def enable(bot, folder=None, *, settlement_lookup=None, allow_margin_update=False):
     path=Path(folder or DEFAULT_DIR)/f'{int(bot.bot_id)}.json'
     expected=fingerprint(bot)
     if path.exists():
@@ -181,10 +184,26 @@ def enable(bot, folder=None, *, settlement_lookup=None):
             raise ValueError('模擬續接檔損毀或版本不支援；保留原檔，停止啟動')
         state=decode(data['state'])
         if set(state)!=set(FIELDS):raise ValueError('模擬續接欄位不完整')
-        rollover = data['fingerprint'] != expected
+        stored = data['fingerprint']
+        rollover = stored != expected
+        margin_changed = False
         if rollover:
             previous = _previous_contracts(data, state)
-            _validate_rollover(bot, previous, data['fingerprint'])
+            prior_risk = bot.risk_config
+            if allow_margin_update:
+                old_margin = state['risk'].config.initial_margin_per_contract
+                new_margin = bot.risk_config.initial_margin_per_contract
+                if (old_margin == state['account'].margin_per_contract and old_margin != new_margin
+                        and all(math.isfinite(value) and value > 0 for value in (old_margin, new_margin))):
+                    candidate = replace(bot.risk_config, initial_margin_per_contract=old_margin)
+                    if _prior_fingerprint(bot, previous, candidate) == stored:
+                        # Only the synced initial margin may differ. Preserve
+                        # the protection against strategy, cost or risk edits.
+                        margin_changed = True
+                        prior_risk = candidate
+                        rollover = previous != _contracts(bot)
+        if rollover:
+            _validate_rollover(bot, previous, stored, prior_risk)
             settlement = None
             if state['account'].position or state['broker'].pending_orders:
                 if settlement_lookup is None or previous['tmf'] == bot.tmf_symbol:
@@ -209,6 +228,11 @@ def enable(bot, folder=None, *, settlement_lookup=None):
         else:
             bot._checkpoint_rollover = data.get('rollover')
         for k,v in state.items():setattr(bot,k,v)
+        if margin_changed:
+            bot._pending_initial_margin = bot.risk_config.initial_margin_per_contract
+            bot.risk_config = state['risk'].config
+            bot._apply_pending_initial_margin()
+            expected = fingerprint(bot)
         bot._checkpoint_restored=True
         bot._resume_needs_check=bool(bot.account.position or bot.broker.pending_orders)
     bot._checkpoint_path=path
