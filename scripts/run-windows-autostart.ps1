@@ -68,6 +68,19 @@ try {
     }
 
     $mysqlService = Get-Service -Name "QuantVisionMySQL" -ErrorAction Stop
+    if ($CheckOnly) {
+        if ($mysqlService.Status -eq 'Running' -and (Test-LocalTcpPort -HostName "127.0.0.1" -Port 3306)) {
+            Write-AutostartLog "Autostart preflight passed (check-only mode)."
+            exit 0
+        }
+        throw "QuantVisionMySQL is not ready (check-only mode)."
+    }
+    foreach ($guard in @('backend-service-paused.json', 'backend-service.stop', 'backend-service-breaker.json', 'backend-service.restart')) {
+        if (Test-Path -LiteralPath (Join-Path $runtimeDir $guard)) {
+            Write-AutostartLog "Automatic start suspended by a service control marker."
+            exit 0
+        }
+    }
     if ($mysqlService.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
         Write-AutostartLog "Starting QuantVisionMySQL Windows service."
         Start-Service -Name "QuantVisionMySQL"
@@ -90,15 +103,11 @@ try {
         throw "QuantVisionMySQL did not become ready within $MySqlWaitSeconds seconds."
     }
 
-    if ($CheckOnly) {
-        Write-AutostartLog "Autostart preflight passed (check-only mode)."
-        exit 0
-    }
-
     Write-AutostartLog "MySQL is ready; starting the supervised QuantVision backend."
-    & $startScript backend
+    & $startScript backend --automatic-start
     $backendExitCode = $LASTEXITCODE
     Write-AutostartLog "QuantVision supervisor exited with code $backendExitCode."
+    if ($backendExitCode -eq 70) { exit 0 }
     exit $backendExitCode
 }
 catch {

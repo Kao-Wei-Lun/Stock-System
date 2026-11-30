@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from runtime_lock import runtime_lock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNTIME_DIR = PROJECT_ROOT / ".runtime"
@@ -26,6 +27,9 @@ PREFLIGHT_FREE = "free"
 PREFLIGHT_EXPECTED = "expected"
 PREFLIGHT_COLLISION = "collision"
 RESTART_REASON_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PAUSE_FILE = "backend-service-paused.json"
+SUPERVISOR_LOCK = "backend-supervisor.lock"
+DEPENDENCY_PROBLEMS = frozenset(("database_unavailable", "frontend_unavailable", "readiness_slow"))
 
 
 class SupervisorError(RuntimeError):
@@ -49,6 +53,19 @@ class SupervisorSettings:
     health_timeout_seconds: float = 3
     health_failure_threshold: int = 3
     restart_clean_exit: bool = False
+    automatic_start: bool = False
+
+
+def _probe_json(url, timeout_seconds):
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        response = urllib.request.urlopen(request, timeout=max(0.1, float(timeout_seconds)))
+    except urllib.error.HTTPError as exc:
+        response = exc
+    with response:
+        status = int(getattr(response, "status", 0) or 0)
+        data = json.loads(response.read(65_536))
+    return status, data if isinstance(data, dict) else {}
 
 
 def probe_ready_endpoint(host: str, port: int, timeout_seconds: float) -> tuple[bool, str]:
@@ -64,20 +81,31 @@ def probe_ready_endpoint(host: str, port: int, timeout_seconds: float) -> tuple[
         if ":" in probe_host and not probe_host.startswith("[")
         else probe_host
     )
-    url = f"http://{url_host}:{int(port)}/api/ready"
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    base = f"http://{url_host}:{int(port)}"
     try:
-        with urllib.request.urlopen(request, timeout=max(0.1, float(timeout_seconds))) as response:
-            if int(getattr(response, "status", 0) or 0) != 200:
-                return False, "http_status"
-            payload = json.loads(response.read(65_536).decode("utf-8"))
-    except urllib.error.HTTPError:
-        return False, "http_status"
+        status, payload = _probe_json(base + "/api/ready", timeout_seconds)
     except (TimeoutError, urllib.error.URLError, OSError):
+        try:
+            live_status, live = _probe_json(base + "/api/health", min(timeout_seconds, 1))
+            if live_status == 200 and live.get("status") == "ok":
+                return False, "readiness_slow"
+        except (OSError, ValueError):
+            pass
         return False, "connection_error"
-    except (UnicodeError, json.JSONDecodeError, ValueError):
+    except (UnicodeError, ValueError):
         return False, "invalid_response"
-    if not isinstance(payload, dict) or payload.get("ready") is not True:
+    if status == 503:
+        components = payload.get("components") or {}
+        if isinstance(components, dict):
+            database = components.get("database")
+            frontend = components.get("frontend")
+            if isinstance(database, dict) and database.get("connected") is False:
+                return False, "database_unavailable"
+            if isinstance(frontend, dict) and frontend.get("available") is False:
+                return False, "frontend_unavailable"
+    if status != 200:
+        return False, "http_status"
+    if payload.get("ready") is not True:
         return False, "not_ready"
     return True, "ready"
 
@@ -278,6 +306,7 @@ class LocalServiceSupervisor:
         self.runtime_dir = Path(runtime_dir)
         self.state_path = self.runtime_dir / "backend-service.json"
         self.stop_marker = self.runtime_dir / "backend-service.stop"
+        self.pause_path = self.runtime_dir / PAUSE_FILE
         self.restart_marker = self.runtime_dir / "backend-service.restart"
         self.last_restart_path = self.runtime_dir / "backend-service-last-restart.json"
         self.last_health_recycle_path = (
@@ -446,7 +475,13 @@ class LocalServiceSupervisor:
             pass
 
     def _planned_stop_requested(self) -> bool:
-        return self.stop_marker.is_file()
+        return self.stop_marker.is_file() or self.pause_path.is_file()
+
+    def _record_operator_pause(self) -> None:
+        _atomic_json_write(self.pause_path, {
+            "status": "paused",
+            "paused_at": datetime.now(timezone.utc).isoformat(),
+        })
 
     def _read_restart_request(self) -> dict[str, Any] | None:
         if not self.restart_marker.is_file():
@@ -483,6 +518,7 @@ class LocalServiceSupervisor:
             self._clock() + max(0.0, self.settings.health_startup_grace_seconds)
         )
         consecutive_health_failures = 0
+        consecutive_process_failures = 0
         while True:
             exit_code = process.poll()
             if exit_code is not None:
@@ -506,6 +542,11 @@ class LocalServiceSupervisor:
                 consecutive_health_failures = (
                     0 if healthy else consecutive_health_failures + 1
                 )
+                # A responsive API waiting on MySQL or a missing frontend
+                # cannot be repaired by recycling its Python process.
+                consecutive_process_failures = (
+                    0 if healthy or reason_code in DEPENDENCY_PROBLEMS else consecutive_process_failures + 1
+                )
                 self._write_health_state(
                     process.pid,
                     healthy=healthy,
@@ -517,7 +558,7 @@ class LocalServiceSupervisor:
                 )
                 if (
                     not healthy
-                    and consecutive_health_failures
+                    and consecutive_process_failures
                     >= max(1, self.settings.health_failure_threshold)
                 ):
                     event = {
@@ -546,6 +587,19 @@ class LocalServiceSupervisor:
         return not self._planned_stop_requested()
 
     def run(self) -> int:
+        with runtime_lock(self.runtime_dir / SUPERVISOR_LOCK) as acquired:
+            if not acquired:
+                print("[INFO] QuantVision supervisor is already active.")
+                return 0
+            return self._run_exclusively()
+
+    def _run_exclusively(self) -> int:
+        if self.settings.automatic_start and (
+            self._planned_stop_requested() or self.breaker_path.is_file()
+            or self.restart_marker.is_file()
+        ):
+            print("[WARNING] Automatic start is suspended by existing service controls.")
+            return 0
         preflight = self.preflight()
         if preflight["status"] == PREFLIGHT_EXPECTED:
             print(f"[INFO] QuantVision backend is already running on port {self.settings.port}.")
@@ -559,11 +613,9 @@ class LocalServiceSupervisor:
         if previous.get('status') == 'running':
             self._record_event('previous_session_unclosed', started_at=previous.get('started_at'),
                                last_health=previous.get('health'), reason='unknown_process_or_host_exit')
-        for marker in (self.stop_marker, self.restart_marker, self.breaker_path):
-            try:
-                marker.unlink()
-            except FileNotFoundError:
-                pass
+        if not self.settings.automatic_start:
+            for marker in (self.stop_marker, self.pause_path, self.restart_marker, self.breaker_path):
+                marker.unlink(missing_ok=True)
 
         crash_times: deque[float] = deque()
         restart_count = 0
@@ -608,6 +660,7 @@ class LocalServiceSupervisor:
             try:
                 exit_code, exit_reason, restart_request = self._wait_for_child(process)
             except KeyboardInterrupt:
+                self._record_operator_pause()
                 self.stop_marker.write_text("planned\n", encoding="utf-8")
                 self._terminate_started_process(process)
                 exit_code = 0
@@ -710,13 +763,10 @@ class LocalServiceSupervisor:
 
     def request_stop(self) -> dict[str, Any]:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
-        self._clear_restart_marker()
         pid = self._port_probe(self.settings.port)
         if pid is None:
-            try:
-                self.stop_marker.unlink()
-            except FileNotFoundError:
-                pass
+            self._record_operator_pause()
+            self._clear_restart_marker()
             return {"status": "already_stopped", "port": self.settings.port}
         if pid <= 0 or not self._is_expected_process(pid):
             raise SupervisorError(
@@ -725,7 +775,11 @@ class LocalServiceSupervisor:
         # Confirm ownership before publishing the marker. The supervisor may
         # consume it immediately, so checking identity afterward can race with
         # a successful shutdown and incorrectly report an unconfirmed process.
+        # Publish the legacy marker first, so already-running older supervisors
+        # also stop. The persistent pause survives cleanup and Windows retries.
         self.stop_marker.write_text("planned\n", encoding="utf-8")
+        self._record_operator_pause()
+        self._clear_restart_marker()
         if sys.platform == "win32":
             # Give the running supervisor first chance to perform its graceful
             # tree shutdown. This avoids racing its marker polling loop.
@@ -756,7 +810,8 @@ class LocalServiceSupervisor:
             **preflight,
             "state": _read_json(self.state_path),
             "restart_breaker": _read_json(self.breaker_path),
-            "planned_stop_pending": self._planned_stop_requested(),
+            "planned_stop_pending": self.stop_marker.is_file(),
+            "operator_paused": self.pause_path.is_file(),
             "planned_restart_pending": self._read_restart_request() is not None,
             "last_planned_restart": _read_json(self.last_restart_path),
             "last_health_recycle": _read_json(self.last_health_recycle_path),
@@ -774,6 +829,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--max-crashes", type=int, default=5)
     parser.add_argument('--restart-clean-exit', action='store_true')
+    parser.add_argument('--automatic-start', action='store_true')
     parser.add_argument(
         "--health-check",
         action=argparse.BooleanOptionalAction,
@@ -798,6 +854,7 @@ def main(argv: list[str] | None = None) -> int:
             port=max(1, min(65535, args.port)),
             max_crashes=max(1, args.max_crashes),
             restart_clean_exit=args.restart_clean_exit,
+            automatic_start=args.automatic_start,
             health_check_enabled=bool(args.health_check),
             health_startup_grace_seconds=max(0.0, args.health_startup_grace),
             health_check_interval_seconds=max(0.5, args.health_check_interval),

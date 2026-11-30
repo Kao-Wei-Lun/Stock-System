@@ -219,6 +219,68 @@ def test_stop_does_not_publish_marker_for_unconfirmed_port_owner(tmp_path):
         supervisor.request_stop()
 
     assert not supervisor.stop_marker.exists()
+    assert not supervisor.pause_path.exists()
+
+
+def test_operator_pause_survives_auto_start_and_explicit_start_clears_it(tmp_path):
+    runtime = tmp_path / ".runtime"
+    service = LocalServiceSupervisor(settings(tmp_path), runtime_dir=runtime,
+                                     port_probe=lambda _: None, popen_factory=ProcessFactory([0]))
+    assert service.request_stop()["status"] == "already_stopped"
+    assert service.pause_path.exists()
+    auto = LocalServiceSupervisor(settings(tmp_path, automatic_start=True), runtime_dir=runtime,
+                                  port_probe=lambda _: None, popen_factory=ProcessFactory([]))
+    assert auto.run() == 0
+    assert service.pause_path.exists()
+    assert service.run() == 0
+    assert not service.pause_path.exists()
+
+
+def test_automatic_start_preserves_restart_breaker_and_exclusive_supervisor(tmp_path):
+    from runtime_lock import runtime_lock
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir()
+    auto = LocalServiceSupervisor(settings(tmp_path, automatic_start=True), runtime_dir=runtime,
+                                  port_probe=lambda _: None, popen_factory=ProcessFactory([]))
+    auto.breaker_path.write_text("{}")
+    assert auto.run() == 0 and auto.breaker_path.exists()
+    auto.breaker_path.unlink()
+    with runtime_lock(runtime / supervisor_module.SUPERVISOR_LOCK) as acquired:
+        assert acquired and auto.run() == 0
+
+
+def test_dependency_failures_do_not_recycle_an_otherwise_responsive_child(tmp_path):
+    class Child(FakeProcess):
+        def poll(self):
+            return 0 if clock.value >= 3 else None
+
+    clock = FakeClock()
+    auto = LocalServiceSupervisor(
+        settings(tmp_path, health_startup_grace_seconds=0, health_check_interval_seconds=0.5,
+                 health_failure_threshold=2),
+        runtime_dir=tmp_path / ".runtime", port_probe=lambda _: None,
+        health_probe=lambda *_: (False, "database_unavailable"), clock=clock, sleep=clock.sleep,
+    )
+    child = Child(42, 0)
+    auto._write_running_state(child.pid, 0)
+    assert auto._wait_for_child(child) == (0, "exited", None)
+    assert not auto.last_health_recycle_path.exists()
+
+
+@pytest.mark.parametrize("components,reason", [
+    ({"database": {"connected": False}}, "database_unavailable"),
+    ({"frontend": {"available": False}}, "frontend_unavailable"),
+])
+def test_provider_dependency_reason_is_read_from_health_503(monkeypatch, components, reason):
+    import io
+    from urllib.error import HTTPError
+
+    def unavailable(url, **_kwargs):
+        raise HTTPError(url.full_url, 503, "unready", {},
+                        io.BytesIO(json.dumps({"ready": False, "components": components}).encode()))
+
+    monkeypatch.setattr(supervisor_module.urllib.request, "urlopen", unavailable)
+    assert probe_ready_endpoint("127.0.0.1", 8001, 1) == (False, reason)
 
 
 def test_crash_restarts_with_backoff_then_planned_exit_does_not_restart(tmp_path):
