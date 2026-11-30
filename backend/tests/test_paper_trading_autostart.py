@@ -17,6 +17,23 @@ class WarmupPool:
         return self.result
 
 
+def test_autostart_status_includes_current_runtime_failures(client, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from paper_trading.bot_runner import BotStatus
+    from paper_trading import gap_recovery
+
+    records = [{'id': i, 'mode': 'realtime', 'status': 'running'} for i in range(1, 5)]
+    monkeypatch.setattr(paper_trading, 'db', SimpleNamespace(list_paper_trading_bots=AsyncMock(return_value=records)))
+    monkeypatch.setattr(paper_trading, '_active_bots', {
+        1: SimpleNamespace(status=BotStatus.RUNNING), 2: SimpleNamespace(status=BotStatus.ERROR),
+    })
+    monkeypatch.setattr(gap_recovery, 'status', lambda i: {'phase': 'pending'} if i == 3 else {})
+    response = client.get('/api/paper-trading/runtime/autostart')
+    assert response.status_code == 200
+    assert response.json()['current_counts'] == {'running': 1, 'error': 1, 'waiting': 1, 'inactive': 1}
+
+
 @pytest.mark.anyio
 async def test_autostart_waits_for_provider_and_completes(monkeypatch):
     pool = WarmupPool()

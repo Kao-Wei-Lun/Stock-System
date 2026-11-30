@@ -92,7 +92,8 @@ async def test_warmup_failure_is_retryable_but_does_not_attach_handler(runtime,m
     db,pool=runtime;api._active_bots[42]=failed_bot()
     monkeypatch.setattr(api,'_load_realtime_warmup_bars',AsyncMock(return_value=[]))
     with pytest.raises(api.HTTPException):await api._start_paper_trading_bot_by_id(42,realtime_pool=pool)
-    assert recovery.read(42)['phase']=='ready' and not pool.handlers
+    assert recovery.read(42)['phase']=='pending' and not pool.handlers
+    assert not db.deleted and (checkpoint.DEFAULT_DIR/'42.json').exists()
     assert recovery.read(42)['attempts']==[]
     assert recovery.read(42)['waiting_reason']=='warmup_pending'
     assert recovery.read(42)['warmup_complete_bars']==0
@@ -153,7 +154,7 @@ async def test_duplicate_warmup_cannot_pretend_to_be_thirty_minutes(runtime,monk
     row={'date':'2026-11-09T09:00:00+08:00','open':20000,'high':20010,'low':19990,'close':20000,'volume':1}
     monkeypatch.setattr(api,'_load_realtime_warmup_bars',AsyncMock(return_value=[row]*50))
     with pytest.raises(api.HTTPException):await api._start_paper_trading_bot_by_id(42,realtime_pool=pool)
-    assert not pool.handlers and recovery.read(42)['phase']=='ready'
+    assert not pool.handlers and recovery.read(42)['phase']=='pending'
 
 
 @pytest.mark.anyio

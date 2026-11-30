@@ -456,7 +456,7 @@ async def _start_paper_trading_bot_by_id(
         if not pending:
             meta=gap_recovery.begin(bot_id,bot_record,previous_state['checkpoint'].get('gap'))
         meta=gap_recovery.attempted(bot_id,meta)
-        meta=await gap_recovery.prepare(db,bot_record,meta,DEFAULT_OWNER_ID)
+    reset_pending = recovering and meta['phase'] == 'pending'
 
     # 取得帳戶設定
     account = await db.get_paper_trading_account(
@@ -516,7 +516,11 @@ async def _start_paper_trading_bot_by_id(
             if _expiry is not None and _expiry['symbol']==symbol:
                 return _expiry
             return fetch_final_settlement(symbol)
-        await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup)
+        # A pending reset still has the old journal. Warm a separate instance
+        # before committing the reset. A ready journal can restore an already
+        # published new checkpoint after an interruption.
+        if not reset_pending:
+            await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup)
     except Exception as exc:
         log.warning('Paper bot %s checkpoint restore rejected: %s', bot_id, exc)
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
@@ -569,6 +573,10 @@ async def _start_paper_trading_bot_by_id(
             log.warning('Paper bot %s rollover warmup failed: %s', bot_id, exc)
             raise HTTPException(409, '新契約預熱失敗，原模擬帳戶與續接檔已保留，請待新契約資料就緒後重試。') from exc
         log.warning("Paper trading bot %s warmup skipped: %s", bot_id, exc)
+
+    if reset_pending:
+        meta = await gap_recovery.prepare(db, bot_record, meta, DEFAULT_OWNER_ID)
+        await asyncio.to_thread(enable_checkpoint, bot_instance)
 
     # API 呼叫維持既有行為；lifespan 自動啟動則明確注入同一個 pool，
     # 避免啟動階段循環 import 或綁到錯誤的 runtime instance。
@@ -961,7 +969,25 @@ async def get_available_research_strategies():
 
 @router.get("/runtime/autostart")
 async def get_paper_trading_autostart_status():
-    return get_paper_trading_bot_autostart_state()
+    from paper_trading import gap_recovery
+
+    summary = get_paper_trading_bot_autostart_state()
+    records = await db.list_paper_trading_bots(owner_id=DEFAULT_OWNER_ID)
+    counts = {'running': 0, 'error': 0, 'waiting': 0, 'inactive': 0}
+    for record in records:
+        if str(record.get('mode') or 'realtime').lower() != 'realtime':
+            continue
+        instance = _active_bots.get(record['id'])
+        recovery = gap_recovery.status(record['id']).get('phase')
+        if instance is not None and instance.status.value == 'running':
+            counts['running'] += 1
+        elif recovery in ('pending', 'ready'):
+            counts['waiting'] += 1
+        elif recovery == 'invalid' or (instance.status.value if instance else record.get('status')) == 'error':
+            counts['error'] += 1
+        else:
+            counts['inactive'] += 1
+    return {**summary, 'current_counts': counts}
 
 
 @router.post("/bots/{bot_id}/start")
