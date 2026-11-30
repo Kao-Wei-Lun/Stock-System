@@ -268,6 +268,33 @@ async def test_recorder_auto_backfill_uses_database_watermark():
 
 
 @pytest.mark.anyio
+async def test_recorder_reconciles_last_bars_once_after_session_close(monkeypatch):
+    from unittest.mock import AsyncMock, call
+    import futopt_history_service as module
+
+    recorder = FutoptCandleRecorder(provider=FakeProvider(), db=FakeDb(),
+                                    realtime_pool=FakeRealtimePool(), symbols=("TMF",))
+    stamps = iter((datetime(2026, 11, 30, 13, 44, 30),
+                   datetime(2026, 11, 30, 13, 45, 1),
+                   datetime(2026, 11, 30, 13, 45, 31)))
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return next(stamps).replace(tzinfo=tz)
+
+    monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(module, "is_futopt_trading_time", lambda stamp: stamp.minute < 45)
+    monkeypatch.setattr(recorder, "start_ws", AsyncMock())
+    monkeypatch.setattr(recorder, "stop_ws", AsyncMock())
+    monkeypatch.setattr(recorder, "backfill", AsyncMock())
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock(side_effect=[None, None, asyncio.CancelledError()]))
+    with pytest.raises(asyncio.CancelledError):
+        await recorder.run(app_tz=timezone.utc)
+    assert recorder.backfill.await_args_list == [call(period=None), call(period="1d")]
+
+
+@pytest.mark.anyio
 async def test_background_loader_returns_persisted_rows_without_waiting_for_slow_provider():
     db = FakeDb()
     provider = SlowProvider(delay=0.2)

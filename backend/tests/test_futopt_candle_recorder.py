@@ -180,7 +180,7 @@ async def test_recorder_retries_start_and_cleanup_and_backfills_at_next_session(
     with pytest.raises(asyncio.CancelledError):
         await recorder.run(app_tz=ZoneInfo("Asia/Taipei"))
     assert pauses == [(False, False, False), (True, True, True), (False, False, False), (True, True, True)]
-    assert reports == [None, None]
+    assert reports == [None, "1d", None]
     assert pool.starts == 3 and pool.releases == 2
     assert pool.handler is None and not recorder.active and recorder._consumer_task is None
 

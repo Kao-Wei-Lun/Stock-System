@@ -684,13 +684,21 @@ class FutoptCandleRecorder:
                     self._subscription_error = f"futures realtime subscription retry pending ({type(exc).__name__})"
                     self.log.warning("%s", self._subscription_error)
 
-                if not in_session:
-                    last_backfill_at = None
-                elif last_backfill_at is None or time.monotonic() - last_backfill_at >= backfill_interval_seconds:
+                closed_session = not in_session and last_backfill_at is not None
+                backfill_due = in_session and (
+                    last_backfill_at is None or time.monotonic() - last_backfill_at >= backfill_interval_seconds
+                )
+                if closed_session or backfill_due:
+                    # The last periodic sync can predate the closing candles.
+                    # Reconcile once after the session ends, even if the stream
+                    # disconnected before its final candles were delivered.
                     period = None if last_backfill_at is None else "1d"
-                    last_backfill_at = time.monotonic()
+                    last_backfill_at = None if closed_session else time.monotonic()
                     try:
-                        await self.backfill(period=period)
+                        if closed_session:
+                            await asyncio.wait_for(self.backfill(period=period), timeout=30)
+                        else:
+                            await self.backfill(period=period)
                     except Exception as exc:
                         self._last_error = f"futures backfill retry pending ({type(exc).__name__})"
                         self.log.warning("%s", self._last_error)
