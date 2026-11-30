@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 
 test('relative heatmap, pressure and rotation remain readable in production SPA',async({page})=>{
-  await page.route('**/api/capital-flow',route=>route.fulfill({json:{as_of:new Date().toISOString(),windows:{'5':{
+  await page.route(/\/api\/capital-flow(?:\?|$)/,route=>route.fulfill({json:{as_of:new Date().toISOString(),windows:{'5':{
     status:'partial',items:[
       {ticker:'2330.TW',name:'大型股',sector:'半導體',instrument_type:'stock',price:100,amount:1000000000,price_change_pct:1,
        same_time_history:{status:'available',sample_count:5,median_amount:1250000000,ratio:.8,excess_amount:-250000000}},
@@ -60,7 +60,7 @@ test('relative heatmap, pressure and rotation remain readable in production SPA'
 
 test('missing evidence and stale snapshots have actionable, readable empty states',async({page})=>{
   let stale=false;
-  await page.route('**/api/capital-flow',route=>route.fulfill({json:{as_of:new Date().toISOString(),stale,windows:{'5':{status:'partial',items:[
+  await page.route(/\/api\/capital-flow(?:\?|$)/,route=>route.fulfill({json:{as_of:new Date().toISOString(),stale,windows:{'5':{status:'partial',items:[
     {ticker:'2330.TW',name:'基準累積範例',sector:'半導體',instrument_type:'stock',amount:2000000,price:100,price_change_pct:1,same_time_history:{status:'insufficient_evidence',sample_count:2}},
   ]}}}}));
   await page.goto('/app/overview/2330.TW');
