@@ -6,7 +6,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 from scripts import send_daily_tw_report_email as sender
 from scripts.daily_report.decision import decision_lines, snapshot_id
-from report_delivery_state import claim_delivery, mark_sent
+from report_delivery_state import claim_delivery, content_hash, mark_sent
 import email_delivery
 
 
@@ -156,6 +156,17 @@ def test_full_degraded_report_snapshot_to_dry_run_without_network_or_email(tmp_p
     from email import policy
     from email.parser import BytesParser
     message = BytesParser(policy=policy.default).parsebytes((tmp_path / 'log/ai_daily_tw_report_2026-10-02.eml').read_bytes())
+    archive = tmp_path / 'log/ai_daily_tw_report_2026-10-02.html'
+    html = archive.read_text(encoding='utf-8')
+    attachment, = message.iter_attachments()
+    assert attachment.get_filename() == archive.name
+    assert attachment.get_content().rstrip() == html.rstrip()
+    assert 'quantvision-report-presentation' in html
+    manifest = json.loads(archive.with_suffix('.presentation.json').read_text(encoding='utf-8'))
+    assert manifest['html_sha256'] == content_hash(html)
+    assert manifest['markdown_sha256'] == content_hash(archive.with_suffix('.md').read_text(encoding='utf-8'))
+    compact_html = message.get_body(preferencelist=('html',)).get_content()
+    assert '附件' in compact_html and len(compact_html) < len(html)
     for part in message.walk():
         if part.get_content_type() in ('text/plain', 'text/html'):
             body = part.get_content()

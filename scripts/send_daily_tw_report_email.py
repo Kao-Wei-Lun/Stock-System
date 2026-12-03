@@ -13,6 +13,7 @@ import sys
 import time
 from email.message import EmailMessage
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -32,9 +33,11 @@ from ai_daily_report_tw import (
 try:
     from daily_report.delivery import build_delivery_bodies
     from daily_report.afterhours import report_memo, uses_evidence_memo
+    from daily_report.decision import snapshot_id
 except ImportError:  # pragma: no cover - supports importing as scripts.send_daily_tw_report_email
     from scripts.daily_report.delivery import build_delivery_bodies
     from scripts.daily_report.afterhours import report_memo, uses_evidence_memo
+    from scripts.daily_report.decision import snapshot_id
 from email_delivery import (
     build_message as _shared_build_message,
     load_smtp_config as _shared_smtp_config,
@@ -52,9 +55,12 @@ def _snapshot_manifest(report_date):
     return PROJECT_ROOT / 'log' / f'report_snapshot_{report_date}.json'
 
 
+def _context_path(report_date: str) -> Path:
+    return PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
+
+
 def _freeze_snapshot(report_date, preview):
-    context_path = PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
-    context_text = context_path.read_text(encoding='utf-8')
+    context_text = _context_path(report_date).read_text(encoding='utf-8')
     context = json.loads(context_text)
     if not context.get('snapshot_id'):
         raise RuntimeError('資料快照未建立，不能交給AI產製正式報告。')
@@ -69,8 +75,7 @@ def _freeze_snapshot(report_date, preview):
 
 def _verify_snapshot(report_date, analysis, *, preview=None):
     manifest = json.loads(_snapshot_manifest(report_date).read_text(encoding='utf-8'))
-    context_path = PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
-    context_text = context_path.read_text(encoding='utf-8')
+    context_text = _context_path(report_date).read_text(encoding='utf-8')
     if content_hash(context_text) != manifest['context_sha256']:
         raise RuntimeError('AI資料快照已變更，請重新產製分析。')
     if preview is None:
@@ -79,7 +84,11 @@ def _verify_snapshot(report_date, analysis, *, preview=None):
         raise RuntimeError('預覽報告與資料快照不一致。')
     if analysis.partition('\n')[0] != f"<!-- snapshot_id: {manifest['snapshot_id']} -->":
         raise RuntimeError('AI分析缺少正確snapshot_id，拒絕混用不同資料版本。')
-    return json.loads(context_text)
+    context = json.loads(context_text)
+    if (manifest.get('report_date') != report_date or context.get('report_date') != report_date
+            or context.get('snapshot_id') != manifest['snapshot_id']):
+        raise RuntimeError('快照日期或識別碼不符，拒絕混用不同資料版本。')
+    return context
 
 
 def _prior_frozen_cutoff(report_date):
@@ -91,7 +100,7 @@ def _prior_frozen_cutoff(report_date):
         raise RuntimeError('已凍結報告的日期不符，請先核對快照紀錄。')
     if manifest.get('analysis_cutoff'):
         return manifest['analysis_cutoff']
-    context_path = PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
+    context_path = _context_path(report_date)
     if context_path.exists():
         frozen = context_path.read_text(encoding='utf-8')
         if content_hash(frozen) == manifest.get('context_sha256'):
@@ -394,13 +403,29 @@ def _smtp_failure_message(errors: list[tuple[dict[str, object], BaseException]])
     return _shared_smtp_failure_message(errors)
 
 
-def _build_message(*, sender: str, to: str, subject: str, plain_text: str, html_text: str) -> EmailMessage:
-    return _shared_build_message(sender=sender, to=to, subject=subject, plain_text=plain_text, html_text=html_text)
+def _build_message(*, sender: str, to: str, subject: str, plain_text: str, html_text: str,
+                   html_attachment: tuple[str, str] | None = None) -> EmailMessage:
+    return _shared_build_message(sender=sender, to=to, subject=subject, plain_text=plain_text,
+                                 html_text=html_text, html_attachment=html_attachment)
 
 
 def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def _publish_presentation(path: Path, payload: dict) -> None:
+    """Publish both compact bodies as one unit, with the canonical archive hashes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _context_preview_path(report_date: str) -> Path:
@@ -411,7 +436,9 @@ def _codex_analysis_path(report_date: str) -> Path:
     return PROJECT_ROOT / "log" / f"codex_ai_analysis_{report_date}.md"
 
 
-def _report_from_context_preview(report_date: str, *, require_snapshot=False) -> tuple[str | None, str | None]:
+def _report_from_context_preview(
+    report_date: str, *, require_snapshot=False
+) -> tuple[str | None, str | None, dict | None]:
     """Reuse context-only output for the final automation send step."""
 
     preview_path = _context_preview_path(report_date)
@@ -419,7 +446,7 @@ def _report_from_context_preview(report_date: str, *, require_snapshot=False) ->
     if not preview_path.exists() or not analysis_path.exists():
         if require_snapshot:
             raise RuntimeError('正式排程報告缺少預覽或AI分析，不可重新抓資料替代。')
-        return None, None
+        return None, None, None
 
     preview = preview_path.read_text(encoding="utf-8")
     raw_analysis = analysis_path.read_text(encoding="utf-8").strip()
@@ -427,7 +454,7 @@ def _report_from_context_preview(report_date: str, *, require_snapshot=False) ->
     if has_snapshot:
         report_context = _verify_snapshot(report_date, raw_analysis, preview=preview)
     else:
-        context_path = PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'
+        context_path = _context_path(report_date)
         report_context = json.loads(context_path.read_text(encoding='utf-8')) if context_path.exists() else {}
     analysis_status = ''
     if uses_evidence_memo(report_context):
@@ -439,20 +466,20 @@ def _report_from_context_preview(report_date: str, *, require_snapshot=False) ->
     if not analysis:
         if has_snapshot:
             raise RuntimeError('AI分析內容為空，拒絕重新生成不同版本的報告。')
-        return None, None
+        return None, None, None
 
     start = preview.find("## 1A)")
     if start < 0:
         if require_snapshot:
             raise RuntimeError('固定預覽缺少AI章節。')
-        return None, f"Context preview exists but section 1A was not found: {preview_path}"
+        return None, f"Context preview exists but section 1A was not found: {preview_path}", None
     next_heading = preview.find("\n## 1B)", start)
     if next_heading < 0:
         next_heading = preview.find("\n## 2)", start)
     if next_heading < 0:
         if require_snapshot:
             raise RuntimeError('固定預覽缺少AI後續章節。')
-        return None, f"Context preview exists but section 1B/2 was not found after 1A: {preview_path}"
+        return None, f"Context preview exists but section 1B/2 was not found after 1A: {preview_path}", None
 
     section = (
         "## 1A) Codex/AI 綜合分析\n"
@@ -460,7 +487,20 @@ def _report_from_context_preview(report_date: str, *, require_snapshot=False) ->
         + analysis
         + "\n\n"
     )
-    return preview[:start] + section + preview[next_heading + 1 :], f"Reused context preview: {preview_path}{analysis_status}"
+    report = preview[:start] + section + preview[next_heading + 1 :]
+    return report, f"Reused context preview: {preview_path}{analysis_status}", report_context if has_snapshot else None
+
+
+def _context_for_generated_report(report_date: str, markdown: str) -> dict | None:
+    """Use a generated context only when this report carries its exact identity."""
+    match = re.search(r'^- 資料日期：[^\n]+；快照：`([0-9a-f]{64})`。$', markdown, re.MULTILINE)
+    if not match:
+        return None
+    context = json.loads(_context_path(report_date).read_text(encoding="utf-8"))
+    if (context.get("report_date") != report_date or context.get("snapshot_id") != match[1]
+            or snapshot_id(context) != match[1]):
+        raise RuntimeError("報告與新產製的資料快照不一致。")
+    return context
 
 
 def _recipient_list(to: str) -> list[str]:
@@ -610,8 +650,11 @@ def main() -> int:
 
     report = None
     reuse_note = None
+    presentation_context = None
     if not args.context_only:
-        report, reuse_note = _report_from_context_preview(report_date, require_snapshot=args.require_snapshot)
+        report, reuse_note, presentation_context = _report_from_context_preview(
+            report_date, require_snapshot=args.require_snapshot
+        )
 
     api = None if report is not None else check_api(args.base)
     if report is not None:
@@ -631,15 +674,32 @@ def main() -> int:
         if prior_cutoff:
             options['frozen_cutoff'] = prior_cutoff
         report = build_report(base_url=args.base, report_date=report_date, **options)
+        if not args.context_only:
+            presentation_context = _context_for_generated_report(report_date, report)
 
+    if not args.context_only:
+        validate_daily_tw_report_sections(report)
     delivery_bodies = build_delivery_bodies(
         report,
         title=f"每日盤後 AI 交易策略報告｜{report_date}",
+        context=presentation_context,
     )
     html_text = delivery_bodies.html_text
     plain_text = delivery_bodies.plain_text
+    archive_html = delivery_bodies.full_html_text or html_text
+    html_attachment = None
+    if delivery_bodies.full_html_text is not None:
+        html_attachment = (html_path.name, archive_html)
+        _publish_presentation(html_path.with_suffix(".presentation.json"), {
+            "version": 1,
+            "report_date": report_date,
+            "markdown_sha256": content_hash(report),
+            "html_sha256": content_hash(archive_html),
+            "plain_text": plain_text,
+            "html_text": html_text,
+        })
     _write_text(md_path, report)
-    _write_text(html_path, html_text)
+    _write_text(html_path, archive_html)
 
     if args.context_only:
         _freeze_snapshot(report_date, report)
@@ -648,8 +708,6 @@ def main() -> int:
         print(f"Codex context should be available at: {PROJECT_ROOT / 'log' / f'codex_report_context_{report_date}.json'}")
         print(f"Codex analysis target path: {PROJECT_ROOT / 'log' / f'codex_ai_analysis_{report_date}.md'}")
         return 0
-
-    validate_daily_tw_report_sections(report)
 
     subject = args.subject or f"台股每日盤後 AI 交易策略報告｜{report_date}"
     if reuse_note:
@@ -661,7 +719,8 @@ def main() -> int:
 
     if args.dry_run:
         sender = os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USERNAME") or "dry-run@quantvision.local"
-        message = _build_message(sender=sender, to=to, subject=subject, plain_text=plain_text, html_text=html_text)
+        message = _build_message(sender=sender, to=to, subject=subject, plain_text=plain_text,
+                                 html_text=html_text, html_attachment=html_attachment)
         eml_path.parent.mkdir(parents=True, exist_ok=True)
         eml_path.write_bytes(bytes(message))
         print(f"Dry-run EML written to: {eml_path}")
@@ -681,7 +740,7 @@ def main() -> int:
                 to=to,
                 subject=subject,
                 markdown=report,
-                html=html_text,
+                html=archive_html,
             )
             smtp = result.get("smtp") if isinstance(result, dict) else {}
             print(f"Email sent via backend API to: {to}")
@@ -707,6 +766,7 @@ def main() -> int:
         subject=subject,
         plain_text=plain_text,
         html_text=html_text,
+        html_attachment=html_attachment,
     )
     if args.eml_out:
         eml_path.parent.mkdir(parents=True, exist_ok=True)
@@ -714,7 +774,7 @@ def main() -> int:
 
     attempts = _smtp_attempts(config)
     delivery_claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries',
-        report_date=report_date, recipients=_recipient_list(to), markdown=report, html=html_text)
+        report_date=report_date, recipients=_recipient_list(to), markdown=report, html=archive_html)
     errors: list[tuple[dict[str, object], BaseException]] = []
     sent_config: dict[str, object] | None = None
     for attempt in attempts:

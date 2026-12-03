@@ -20,7 +20,9 @@
 
 `auto` 與 `backend` 寄送失敗均停止，避免 API 已成功寄出但回應逾時後再次 SMTP 寄送。SMTP DATA 開始後的錯誤及部分收件人拒收視為結果未明，不自動重試。context-only 及 dry-run 不寄信；測試不接觸真實收件人。
 
-報告腳本於每次執行載入新版程式，本次報告範圍調整無須重啟後端。排程不應自行停止既有 Bot。
+新版日報以同一快照產生精簡郵件正文（純文字與 HTML）及可獨立開啟的完整 HTML 附件。完整附檔與 `log/ai_daily_tw_report_DATE.html` 內容一致，原始章節與表格保留於報告明細，也可用 Markdown 查核。前段摘要應讓合格計畫、尚待資料的草稿、以及 1／3／5／10 日驗證樣本各自可核對。沒有有效數值時標示資料狀態。
+
+同名 `.presentation.json` 保存兩種精簡正文及 Markdown／完整 HTML 的雜湊，後端寄送前核對這三份檔案。新版 HTML 缺少配對或檔案不一致時停止寄送。舊封存可沿用原有格式。部署新版正文與附件功能時需更新後端寄送 API。排程不應自行停止既有 Bot。
 
 排程機制參考：[OpenAI 官方排程文件](https://learn.chatgpt.com/docs/automations?surface=app)。本文件記錄本專案的流程規則，實際排程設定透過 Codex automation 工具更新。
 

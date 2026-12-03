@@ -80,7 +80,7 @@ def test_final_sender_reuses_frozen_names_without_lookup(tmp_path, monkeypatch):
     (folder / f'codex_report_context_{day}.json').write_text(json.dumps(context), encoding='utf-8')
     (folder / f'ai_daily_tw_report_{day}.context-preview.md').write_text('## 1A) AI\nold\n## 1B) 固定\n保留', encoding='utf-8')
     (folder / f'codex_ai_analysis_{day}.md').write_text('{"evidence_ids":["fixed-id"]}', encoding='utf-8')
-    report, _ = sender._report_from_context_preview(day)
+    report, _, _ = sender._report_from_context_preview(day)
     assert '台積電（2330.TW）' in report and '保留' in report
     assert '固定事實摘要' not in report
 

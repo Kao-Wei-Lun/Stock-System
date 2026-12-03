@@ -68,7 +68,8 @@ def test_final_sender_uses_same_validation_as_preview(tmp_path,monkeypatch):
     (log/f'codex_report_context_{day}.json').write_text(json.dumps({'afterhours_research_context':c}),encoding='utf-8')
     (log/f'ai_daily_tw_report_{day}.context-preview.md').write_text('## 1A) AI\nold\n## 1B) fixed\nkeep',encoding='utf-8')
     (log/f'codex_ai_analysis_{day}.md').write_text('2330.TW 必漲99%',encoding='utf-8')
-    report,_=sender._report_from_context_preview(day)
+    report, _, verified_context = sender._report_from_context_preview(day)
+    assert verified_context is None
     assert '必漲' not in report and '固定事實摘要' in report and 'keep' in report
 
 
@@ -93,7 +94,8 @@ def test_versioned_codex_memo_from_frozen_context_to_final_report(tmp_path, monk
                 'evidence_ids': [selected['evidence_id']]}
     analysis = f"<!-- snapshot_id: {saved['snapshot_id']} -->\n{json.dumps(response)}"
     sender._codex_analysis_path(day).write_text(analysis, encoding='utf-8')
-    report, note = sender._report_from_context_preview(day, require_snapshot=True)
+    report, note, verified_context = sender._report_from_context_preview(day, require_snapshot=True)
+    assert verified_context == saved
     assert 'AI status=validated, facts=1' in note
     assert 'AI 證據選讀已驗證' in report and '## 1B) 保留' in report
     assert selected['text'] in report and research['facts'][0]['text'] not in report

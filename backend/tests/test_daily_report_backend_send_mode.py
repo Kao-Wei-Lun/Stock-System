@@ -65,7 +65,8 @@ def test_report_from_context_preview_preserves_priority_table_after_ai_section(t
     )
     (log_dir / "codex_ai_analysis_2026-05-18.md").write_text("### 一句話結論\n新 AI 內容", encoding="utf-8")
 
-    report, note = report_email._report_from_context_preview("2026-05-18")
+    report, note, verified_context = report_email._report_from_context_preview("2026-05-18")
+    assert verified_context is None
 
     assert note
     assert "新 AI 內容" in report
