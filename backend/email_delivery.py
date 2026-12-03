@@ -116,7 +116,10 @@ def _reject_header_injection(value: str, *, field: str) -> None:
         raise ValueError(f"{field} must not contain newline characters")
 
 
-def build_message(*, sender: str, to: str, subject: str, plain_text: str, html_text: str) -> EmailMessage:
+def build_message(
+    *, sender: str, to: str, subject: str, plain_text: str, html_text: str,
+    html_attachment: tuple[str, str] | None = None,
+) -> EmailMessage:
     _reject_header_injection(sender, field="sender")
     _reject_header_injection(to, field="to")
     _reject_header_injection(subject, field="subject")
@@ -129,6 +132,14 @@ def build_message(*, sender: str, to: str, subject: str, plain_text: str, html_t
     msg["Message-ID"] = make_msgid(domain="quantvision.local")
     msg.set_content(plain_text, subtype="plain", charset="utf-8")
     msg.add_alternative(html_text, subtype="html", charset="utf-8")
+    if html_attachment is not None:
+        filename, content = html_attachment
+        _reject_header_injection(filename, field="attachment filename")
+        # Use bytes so MIME serialization preserves the standalone document.
+        msg.add_attachment(
+            content.encode("utf-8"), maintype="text", subtype="html",
+            filename=filename, params={"charset": "utf-8"},
+        )
     return msg
 
 
@@ -180,7 +191,10 @@ def send_prebuilt_message(message: EmailMessage, config: dict[str, object] | Non
     raise RuntimeError(smtp_failure_message(errors))
 
 
-def send_email(*, to: str, subject: str, plain_text: str, html_text: str) -> tuple[EmailMessage, SmtpSendResult]:
+def send_email(
+    *, to: str, subject: str, plain_text: str, html_text: str,
+    html_attachment: tuple[str, str] | None = None,
+) -> tuple[EmailMessage, SmtpSendResult]:
     config = load_smtp_config()
     message = build_message(
         sender=str(config["sender"]),
@@ -188,5 +202,6 @@ def send_email(*, to: str, subject: str, plain_text: str, html_text: str) -> tup
         subject=subject,
         plain_text=plain_text,
         html_text=html_text,
+        html_attachment=html_attachment,
     )
     return message, send_prebuilt_message(message, config)

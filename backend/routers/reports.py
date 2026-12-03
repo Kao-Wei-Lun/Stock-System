@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,7 @@ REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost"}
 TAIPEI = ZoneInfo('Asia/Taipei')
 REPORT_TICKER = re.compile(r'^[0-9]{4,6}[A-Z]?\.TW(?:O)?$')
+REPORT_PRESENTATION_MARKER = '<meta name="quantvision-report-presentation" content="1">'
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -179,6 +181,26 @@ def _report_paths(report_date: str) -> tuple[Path, Path, Path]:
     )
 
 
+def _compact_report_bodies(
+    html_path: Path, report_date: str, markdown_sha256: str, html_sha256: str,
+) -> tuple[str, str]:
+    sidecar = html_path.with_suffix(".presentation.json")
+    detail = "摘要與完整報告版本不符，或摘要檔案無法讀取。"
+    try:
+        presentation = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=detail) from exc
+    if (not isinstance(presentation, dict) or type(presentation.get("version")) is not int
+            or presentation["version"] != 1 or presentation.get("report_date") != report_date
+            or presentation.get("markdown_sha256") != markdown_sha256
+            or presentation.get("html_sha256") != html_sha256):
+        raise HTTPException(status_code=409, detail=detail)
+    plain_text, html_text = presentation.get("plain_text"), presentation.get("html_text")
+    if not all(isinstance(body, str) and body.strip() for body in (plain_text, html_text)):
+        raise HTTPException(status_code=409, detail=detail)
+    return plain_text, html_text
+
+
 @router.post("/daily-tw/email")
 async def send_daily_tw_report_email(
     payload: DailyTwReportEmailPayload,
@@ -200,9 +222,15 @@ async def send_daily_tw_report_email(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     html_text = html_path.read_text(encoding="utf-8")
-    if ((payload.markdown_sha256 and payload.markdown_sha256 != content_hash(markdown_text)) or
-            (payload.html_sha256 and payload.html_sha256 != content_hash(html_text))):
+    markdown_sha256, html_sha256 = content_hash(markdown_text), content_hash(html_text)
+    if ((payload.markdown_sha256 and payload.markdown_sha256 != markdown_sha256) or
+            (payload.html_sha256 and payload.html_sha256 != html_sha256)):
         raise HTTPException(status_code=409, detail="報告檔案已變更，拒絕寄送不同版本。")
+    body_plain, body_html = markdown_text, html_text
+    attachment = {}
+    if REPORT_PRESENTATION_MARKER in html_text:
+        body_plain, body_html = _compact_report_bodies(html_path, payload.report_date, markdown_sha256, html_sha256)
+        attachment = {"html_attachment": (html_path.name, html_text)}
     subject = payload.subject or f"台股每日盤後 AI 交易策略報告｜{payload.report_date}"
     try:
         claim = claim_delivery(PROJECT_ROOT / 'log' / 'report_deliveries',
@@ -213,8 +241,9 @@ async def send_daily_tw_report_email(
         message, smtp_result = email_delivery.send_email(
             to=",".join(recipients),
             subject=subject,
-            plain_text=markdown_text,
-            html_text=html_text,
+            plain_text=body_plain,
+            html_text=body_html,
+            **attachment,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)) from exc
