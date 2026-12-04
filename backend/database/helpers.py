@@ -697,7 +697,7 @@ def _normalize_quote_payload(quote: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "trade_volume_at_ask": _optional_float(source.get("trade_volume_at_ask")),
         "average_price": _optional_float(source.get("average_price")),
         "trade_serial": (source.get("trade_serial") if isinstance(source.get("trade_serial"), (int, str)) else None),
-        "is_trial": _coerce_bool(source["is_trial"]) if source.get("is_trial") is not None else None,
+        "is_trial": _coerce_bool(source["is_trial"], False) if source.get("is_trial") is not None else None,
         "bid": _optional_float(source.get("bid")),
         "ask": _optional_float(source.get("ask")),
         "bid_size": _optional_int(source.get("bid_size")),

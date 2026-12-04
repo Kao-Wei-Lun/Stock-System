@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from database.helpers import _deserialize_market_quote
+from database.helpers import _deserialize_market_quote, _normalize_quote_payload
 from repositories.market_data import MarketDataMixin
 
 
@@ -47,7 +47,43 @@ async def test_market_quote_upsert_is_single_query_and_preserves_partial_fields(
     assert result["price"] == 1000
     payload = json.loads(params[-1])
     assert "open" not in payload
+    assert result["is_trial"] is None and "is_trial" not in payload
     assert payload["_quote_session"] == "2026-07-23"
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({}, None),
+    ({"is_trial": None}, None),
+    ({"is_trial": True}, True),
+    ({"is_trial": False}, False),
+    ({"is_trial": 1}, True),
+    ({"is_trial": 0}, False),
+    ({"is_trial": "1"}, True),
+    ({"is_trial": "0"}, False),
+    ({"is_trial": " TRUE "}, True),
+    ({"is_trial": "false"}, False),
+    ({"is_trial": "yes"}, True),
+    ({"is_trial": "off"}, False),
+])
+def test_quote_trial_flag_normalizes_provider_values(fields, expected):
+    assert _normalize_quote_payload({"ticker": "2330.TW", **fields})["is_trial"] is expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("flag", "expected"), [("false", False), (1, True), (None, None)])
+async def test_market_quote_upsert_persists_only_known_trial_flags(flag, expected):
+    repository = QuoteRepositoryProbe()
+    result = await repository.upsert_market_quote({
+        "ticker": "2330.TW", "source": "fubon_neo", "is_trial": flag,
+        "quote_timestamp": "2026-07-23T01:00:00+00:00",
+    })
+    _, params = repository.executions[0]
+    payload = json.loads(params[-1])
+    assert result["is_trial"] is expected
+    if expected is None:
+        assert "is_trial" not in payload
+    else:
+        assert payload["is_trial"] is expected
 
 
 def test_legacy_quote_range_and_book_are_not_reused():
