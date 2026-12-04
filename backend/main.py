@@ -635,6 +635,7 @@ operational_metrics_service = OperationalMetricsService(
     incident_service=OperationalIncidentService(
         DEFAULT_RUNTIME_DIR / "operational-incidents.json", db.create_operational_notification,
         delivery_path=Path(__file__).resolve().parents[1] / "log" / "report_deliveries",
+        quote_persistence_status=quote_persistence_buffer.status,
         max_gap_seconds=max(240, 3 * OPERATIONAL_METRICS_INTERVAL_SECONDS), logger=log,
     ),
     interval_seconds=OPERATIONAL_METRICS_INTERVAL_SECONDS,

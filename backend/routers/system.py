@@ -99,7 +99,10 @@ async def readiness():
     )
     ready = bool(database_health.get("connected")) and bool(frontend_health["available"])
     provider_state = str(provider_warmup.get("state") or "unconfigured")
-    degraded = ready and provider_state in {"scheduled", "running", "failed", "cancelled"}
+    persistence = _QUOTE_PERSISTENCE_BUFFER.status() if _QUOTE_PERSISTENCE_BUFFER is not None else {}
+    persistence_degraded = persistence.get("degraded") is True
+    persistence_state = "degraded" if persistence_degraded else "writing" if persistence.get("last_success_at") else "waiting"
+    degraded = ready and (provider_state in {"scheduled", "running", "failed", "cancelled"} or persistence_degraded)
     payload = {
         "status": "ready_degraded" if degraded else ("ready" if ready else "not_ready"),
         "ready": ready,
@@ -109,6 +112,13 @@ async def readiness():
             "database": database_health,
             "frontend": frontend_health,
             "provider_warmup": provider_warmup,
+            "quote_persistence": {
+                "state": persistence_state if persistence else "unconfigured",
+                "consecutive_failures": persistence.get("consecutive_failures", 0),
+                "pending_retries": persistence.get("pending_retries", 0),
+                "last_success_at": persistence.get("last_success_at"),
+                "last_failure_at": persistence.get("last_failure_at"),
+            },
         },
         "time": datetime.now(timezone.utc).isoformat(),
     }

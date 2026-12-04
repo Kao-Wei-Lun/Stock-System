@@ -19,6 +19,7 @@ _SOURCE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _DELIVERY_KEY = re.compile(r"^[0-9a-f]{64}$")
 _MAX_HISTORY = 40
 _MAX_PENDING = 80
+_QUOTE_PERSISTENCE_SOURCE = "data:quote-persistence"
 _EPISODE_FIELDS = ("id", "title", "message", "first_seen_at", "last_seen_at", "action", "action_detail", "level", "recovered_at")
 _JOB_LABELS = {
     "opportunity-market": "市場快照收集",
@@ -181,6 +182,33 @@ def _quality_observations(quality: dict, now: datetime):
                           action="automatic")
 
 
+def _quote_persistence_observation(status, now: datetime) -> Observation | None:
+    if not isinstance(status, dict):
+        return None
+    failures = status.get("consecutive_failures")
+    retry_count = status.get("pending_retries")
+    failed_at = _stamp(status.get("last_failure_at"))
+    written_at = _stamp(status.get("last_success_at"))
+    if type(failures) is not int or type(retry_count) is not int or retry_count < 0:
+        return None
+    # The worker already debounces failed flush batches. A successful write
+    # with outstanding retries does not prove that persistence has recovered.
+    if failures >= 3:
+        observed_at, unhealthy = failed_at, True
+    elif failures == 0 and retry_count == 0 and written_at and (not failed_at or written_at > failed_at):
+        observed_at, unhealthy = written_at, False
+    else:
+        return None
+    if observed_at is None or observed_at > now:
+        return None
+    return Observation(
+        _QUOTE_PERSISTENCE_SOURCE, observed_at, unhealthy, "即時報價存檔失敗",
+        "即時報價連續寫入失敗，資料庫內的報價可能落後。",
+        "既有存檔工作會退避重試，收到成功寫入並清除待重試項目後更新狀態。",
+        action="automatic", confirm_after=1, recover_after=1,
+    )
+
+
 def _delivery_observations(directory: Path, tracked: dict, now: datetime):
     """Use explicit ledger outcomes. Missing files and recent sends are inconclusive."""
     local = now.astimezone(ZoneInfo("Asia/Taipei"))
@@ -300,9 +328,16 @@ def _update(path: Path, now: datetime, observations, max_gap_seconds: int, deliv
                 recovered = {**episode, "recovered_at": observed}
                 state["recent"].insert(0, recovered)
                 state["pending"].append({**recovered, "phase": "recovered"})
-                state["tracked"].pop(observation.source)
-            elif not episode:
-                state["tracked"].pop(observation.source)
+                tracked["episode"] = None
+            if not tracked["episode"]:
+                if observation.source == _QUOTE_PERSISTENCE_SOURCE:
+                    # One durable cursor prevents replayed flush outcomes from
+                    # reopening a resolved incident after restart.
+                    state["tracked"][observation.source] = {
+                        "bad": 0, "good": 0, "episode": None, "observed_at": observed,
+                    }
+                else:
+                    state["tracked"].pop(observation.source)
     state["recent"] = state["recent"][:_MAX_HISTORY]
     state["pending"] = state["pending"][-_MAX_PENDING:]
     _save(path, state)
@@ -311,11 +346,12 @@ def _update(path: Path, now: datetime, observations, max_gap_seconds: int, deliv
 
 class OperationalIncidentService:
     def __init__(self, path: Path, notify, *, max_gap_seconds: int = 240, delivery_path: Path | None = None,
-                 logger=None) -> None:
+                 quote_persistence_status=None, logger=None) -> None:
         self.path = path
         self.notify = notify
         self.max_gap_seconds = max_gap_seconds
         self.delivery_path = delivery_path
+        self.quote_persistence_status = quote_persistence_status
         self.log = logger or logging.getLogger(__name__)
         self._lock = asyncio.Lock()
 
@@ -323,6 +359,14 @@ class OperationalIncidentService:
         async with self._lock:
             observations = list(_job_observations(summary, now))
             observations.extend(_quality_observations(quality or {}, now))
+            if self.quote_persistence_status is not None:
+                try:
+                    quote_observation = _quote_persistence_observation(self.quote_persistence_status(), now)
+                except Exception as exc:
+                    self.log.warning("Quote persistence status unavailable: %s", type(exc).__name__)
+                else:
+                    if quote_observation is not None:
+                        observations.append(quote_observation)
             state = await asyncio.to_thread(_update, self.path, now, observations, self.max_gap_seconds,
                                             self.delivery_path)
             sent = 0

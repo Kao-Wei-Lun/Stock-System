@@ -114,6 +114,69 @@ async def test_real_jobs_wait_for_distinct_results_and_skip_no_work(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_quote_persistence_needs_sustained_failures_and_new_completed_write_to_recover(tmp_path):
+    path = tmp_path / "incidents.json"
+    notify = AsyncMock()
+    status = {"consecutive_failures": 2, "pending_retries": 1, "last_failure_at": now(1).isoformat()}
+    monitor = OperationalIncidentService(path, notify, quote_persistence_status=lambda: status)
+    await monitor.observe(scheduler(), None, now=now(1))
+    assert not read_incidents(path, now=now(1))["active"]
+
+    status.update(consecutive_failures=3, last_failure_at=now(2).isoformat(), last_error="private-host")
+    await monitor.observe(scheduler(), None, now=now(2))
+    episode = read_incidents(path, now=now(2))["active"][0]
+    assert episode["title"] == "即時報價存檔失敗"
+    assert episode["first_seen_at"] == now(2).isoformat()
+    assert episode["action"] == "automatic"
+    await monitor.observe(scheduler(), None, now=now(3))
+    assert read_incidents(path, now=now(3))["active"] == [episode]
+
+    status = {"consecutive_failures": 0, "pending_retries": 0}
+    monitor = OperationalIncidentService(path, notify, quote_persistence_status=lambda: status)
+    await monitor.observe(scheduler(), None, now=now(4))  # Reset counters without a write.
+    status.update(last_success_at=now(1).isoformat())
+    await monitor.observe(scheduler(), None, now=now(5))  # Older write result.
+    status.update(last_success_at=now(6).isoformat(), pending_retries=1)
+    await monitor.observe(scheduler(), None, now=now(6))  # A write while another retry is unresolved.
+    assert read_incidents(path, now=now(6))["active"] == [episode]
+    assert notify.await_count == 1
+
+    status.update(last_success_at=now(7).isoformat(), pending_retries=0)
+    await monitor.observe(scheduler(), None, now=now(7))
+    state = read_incidents(path, now=now(7))
+    assert not state["active"] and state["recent"][0]["recovered_at"] == now(7).isoformat()
+    assert [call.args[0]["payload"]["phase"] for call in notify.await_args_list] == ["opened", "recovered"]
+
+    monitor = OperationalIncidentService(path, notify, quote_persistence_status=lambda: status)
+    status.update(consecutive_failures=7, pending_retries=1, last_failure_at=now(2).isoformat())
+    await monitor.observe(scheduler(), None, now=now(8))  # Restored old error cache.
+    assert not read_incidents(path, now=now(8))["active"]
+    assert notify.await_count == 2
+    assert "private-host" not in path.read_text(encoding="utf-8")
+
+    status.update(last_failure_at=now(9).isoformat())
+    await monitor.observe(scheduler(), None, now=now(9))
+    assert read_incidents(path, now=now(9))["active"][0]["id"] != episode["id"]
+    assert notify.await_count == 3
+
+
+@pytest.mark.anyio
+async def test_unavailable_quote_persistence_status_does_not_mask_other_incidents(tmp_path, caplog):
+    path = tmp_path / "incidents.json"
+    notify = AsyncMock()
+
+    def unavailable_status():
+        raise RuntimeError("private-host")
+
+    monitor = OperationalIncidentService(path, notify, quote_persistence_status=unavailable_status)
+    await monitor.observe(scheduler("failed"), None, now=now(1))
+    assert len(read_incidents(path, now=now(1))["active"]) == 1
+    assert notify.await_count == 1
+    assert "Quote persistence status unavailable: RuntimeError" in caplog.text
+    assert "private-host" not in caplog.text
+
+
+@pytest.mark.anyio
 async def test_metrics_feed_only_fresh_quality_checks_to_incidents():
     sample = {"components": {"database": {"status": "error"}}}
     quality_service = SimpleNamespace(build_snapshot=AsyncMock(return_value=sample))

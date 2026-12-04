@@ -119,6 +119,66 @@ async def test_buffer_requeues_failed_write_and_recovers():
 
 
 @pytest.mark.anyio
+async def test_failed_quote_is_backed_off_without_delaying_other_tickers(caplog):
+    blocked = True
+    written = []
+
+    async def persist(payload):
+        if blocked and payload["ticker"] == "2330.TW":
+            raise RuntimeError("temporary database failure")
+        written.append(payload)
+
+    buffer = RealtimeQuotePersistenceBuffer(persist)
+    await buffer.enqueue({"ticker": "2330.TW", "price": 100})
+    for _ in range(3):
+        assert await buffer.flush_once() == 0
+    status = buffer.status()
+    assert status["degraded"] and status["consecutive_failures"] == 3
+    assert status["pending_retries"] == 1 and status["last_failure_at"]
+    assert sum("Realtime quote persistence failed" in record.message for record in caplog.records) == 1
+
+    await buffer.enqueue({"ticker": "2330.TW", "price": 101})
+    await buffer.enqueue({"ticker": "0050.TW", "price": 50})
+    assert await buffer.flush_once(respect_backoff=True) == 1
+    assert written == [{"ticker": "0050.TW", "price": 50}]
+    assert buffer.status()["degraded"]
+
+    blocked = False
+    assert await buffer.flush_once() == 1
+    assert written[-1] == {"ticker": "2330.TW", "price": 101}
+    completed = buffer.status()
+    assert not completed["degraded"] and completed["pending_retries"] == 0
+    assert completed["last_success_at"] > completed["last_failure_at"]
+    assert completed["last_error"] is None
+    await buffer.shutdown()
+
+
+@pytest.mark.anyio
+async def test_retry_requeue_stays_bounded_when_new_tickers_arrive_during_a_write():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def persist(payload):
+        if payload["ticker"] == "AAPL":
+            started.set()
+            await release.wait()
+            raise RuntimeError("write failed")
+
+    buffer = RealtimeQuotePersistenceBuffer(persist, capacity=2)
+    await buffer.enqueue({"ticker": "AAPL", "price": 1})
+    processing = asyncio.create_task(buffer.flush_once())
+    await started.wait()
+    await buffer.enqueue({"ticker": "MSFT", "price": 2})
+    await buffer.enqueue({"ticker": "NVDA", "price": 3})
+    release.set()
+    assert await processing == 0
+    assert buffer.pending_count == 2
+    assert await buffer.flush_once() == 2
+    assert buffer.status()["pending_retries"] == 0
+    await buffer.shutdown()
+
+
+@pytest.mark.anyio
 async def test_buffer_is_bounded_and_reports_dropped_ticker():
     persisted = []
     metrics = FakeMetrics()

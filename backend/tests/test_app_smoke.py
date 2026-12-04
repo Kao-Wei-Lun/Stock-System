@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -85,6 +86,26 @@ def test_readiness_is_degraded_but_available_while_provider_warms_up(client, mon
     assert response.json()["status"] == "ready_degraded"
     assert response.json()["ready"] is True
     assert response.json()["degraded"] is True
+
+
+def test_readiness_surfaces_persistent_quote_write_failures_without_hiding_api_availability(client, monkeypatch):
+    async def healthy_database():
+        return {"connected": True}
+
+    status = {"degraded": True, "consecutive_failures": 3, "pending_retries": 2,
+              "last_failure_at": "2026-12-04T00:30:00+00:00", "last_error": "internal details"}
+    monkeypatch.setattr(main.db, "health_check", healthy_database)
+    monkeypatch.setattr(main.system, "_frontend_ready", lambda: True)
+    monkeypatch.setattr(main.system, "_PROVIDER_WARMUP_STATUS_PROVIDER", lambda: {"state": "ready"})
+    monkeypatch.setattr(main.system, "_QUOTE_PERSISTENCE_BUFFER", SimpleNamespace(status=lambda: status))
+    response = client.get("/api/ready")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready_degraded"
+    persistence = response.json()["components"]["quote_persistence"]
+    assert persistence["state"] == "degraded" and persistence["pending_retries"] == 2
+    assert "last_error" not in persistence
+    status.update(degraded=False, consecutive_failures=0, pending_retries=0, last_success_at="2026-12-04T00:31:00+00:00")
+    assert client.get("/api/ready").json()["status"] == "ready"
 
 
 def test_readiness_requires_production_frontend_artifact(client, monkeypatch):
