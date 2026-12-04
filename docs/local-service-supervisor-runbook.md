@@ -32,6 +32,7 @@ monitor.bat
 - 重啟退避依序為 1、2、4、8、16 秒，上限 30 秒。
 - 5 分鐘內發生 5 次崩潰會開啟 restart breaker，不再無限重啟。
 - 正常結束碼、Ctrl+C 或 `start.bat stop` 都屬 planned shutdown，不會重啟。
+- 健康狀態寫檔遇到短暫的 Windows 檔案占用時會有限次重試。健康紀錄仍寫不進去時，監管會繼續檢查後端。監管在建立程序後遇到非預期例外，會先清理自己啟動的程序，再記錄退出。
 - breaker 狀態位於 `.runtime/backend-service-breaker.json`，不含命令列或秘密。
 
 ## 受控維護重啟
@@ -53,7 +54,10 @@ monitor.bat
 
 Windows 工作排程器的 **QuantVision Proactive Monitor** 在目前使用者登入時與每分鐘執行一次。它會獨立於瀏覽器與後端保留偵測及恢復時間，並在確認異常、恢復或需要人工處理時向 Windows 要求顯示通知。Windows 的通知設定會影響實際提示顯示。需要在其他電腦重新登錄同一監測工作時，使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows-watchdog.ps1`。
 
-- 既有 supervisor 優先復原後端程序。獨立監測只有在連續檢查發現後端無回應、8001 已可用、監管程序不在運作，而且 MySQL 已就緒時，才請同帳號的既有 **QuantVision Local Recovery** 工作啟動一次。該工作須仍綁定此專案的原啟動腳本。
+- 既有 supervisor 優先復原後端。當它已退出，獨立監測連續兩次確認後端無回應後，可核對 8001 埠上殘留的程序。自動清理須同時確認本機 TCP 連線歸屬、同帳號、專案 venv 命令、程序建立時間與監管啟動紀錄，並在監管鎖內再次核對。其他使用者或用途不明的程序保留給人工檢查。
+- 復原前確認同帳號的 **QuantVision Local Recovery** 工作仍綁定原啟動腳本且 MySQL 就緒。確認 8001 釋出才執行既有復原工作。同一次中斷最多嘗試一次，超過三分鐘仍無法就緒時保留失敗狀態。最近一次清理時間可在 `.runtime/service-watchdog.json` 的 `last_reclaimed_at` 查閱。
+- 若受控重啟請求已逾時，只有原應用程式排程送出的富邦維護請求可在確認舊後端清理及埠釋出後封存到 `.runtime/backend-service-last-stale-restart.json`。近期請求、人工請求、停止及熔斷標記仍會保留並阻擋復原。
+- `.runtime/service-watchdog-notification.json` 記錄最後一次 Windows 通知請求的時間、類型、原因與結果。Windows 接受請求後，仍會依桌面通知設定決定是否顯示。
 - `start.bat stop` 會保留停止意圖，重啟上限也會保留。需要恢復服務時，明確執行 `start.bat`。資料庫不可用、前端檔案缺漏及程序歸屬不明時，監測會提示需要處理的原因。
 - 「設定 → 系統 → 故障偵測與復原」顯示背景工作及資料異常、可用的復原方式與上次狀態。通知中心保存事件明細。網頁無法打開時，`monitor.bat` 仍會顯示本機監測的最近狀態。
 - 系統開機且使用者登入後才能提供本機監測與提示。主機關機、睡眠或未登入的期間，須由另一台主機才能即時通知。

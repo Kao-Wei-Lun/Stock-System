@@ -8,12 +8,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from runtime_lock import runtime_lock
+from service_orphan import find_orphan, reclaim_orphan, stale_maintenance_request
 from service_supervisor import (
     DEPENDENCY_PROBLEMS, PAUSE_FILE, PROJECT_ROOT, SUPERVISOR_LOCK,
     _atomic_json_write, _read_json, find_listening_pid, probe_ready_endpoint,
 )
 
 STATE_FILE = "service-watchdog.json"
+PORT = 8001
 INTERVAL_SECONDS = 60
 STALE_AFTER = timedelta(seconds=180)
 RECOVERY_WAIT = timedelta(minutes=3)
@@ -29,6 +31,8 @@ MESSAGES = {
     "database_unavailable": "MySQL 無法使用，請檢查資料庫服務。",
     "frontend_unavailable": "前端建置檔缺漏，請檢查正式前端檔案。",
     "readiness_slow": "後端仍有回應，但就緒檢查逾時。請檢查資料庫負載或背景工作。",
+    "orphan_recovery_unavailable": "已確認舊後端，但 Windows 復原工作或 MySQL 尚未就緒。",
+    "orphan_cleanup_failed": "已確認舊後端，但未能安全清理並釋出 8001 埠。",
     "occupied_port": "8001 埠仍由其他或尚未確認的程序使用，請確認程序歸屬。",
     "supervisor_stalled": "監管程序仍在運行，但後端尚未恢復，請查看監管狀態與後端日誌。",
     "recovery_failed": "Windows 自動啟動未完成，請檢查現有復原工作及 MySQL。",
@@ -96,16 +100,18 @@ def _operator_stopped(runtime):
     return False
 
 
-def _launch_existing_task():
+def _run_recovery_task(*, inspect=False):
     runner = PROJECT_ROOT / "scripts" / "run-windows-watchdog.ps1"
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
         result = subprocess.run(
             [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-File", str(runner), "-Recover"], capture_output=True, timeout=12, check=False,
+             "-File", str(runner), "-InspectRecoveryTask" if inspect else "-Recover"],
+            capture_output=True, timeout=12, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return result.returncode == 0 and json.loads(result.stdout).get("status") == "requested"
+        expected = "recovery_task_ready" if inspect else "requested"
+        return result.returncode == 0 and json.loads(result.stdout).get("status") == expected
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
@@ -115,6 +121,8 @@ def _unhealthy_state(runtime, old, now, reason, port_probe, alive, allow_start):
     attempted = _time(old.get("attempted_at"))
     if (runtime / "backend-service-breaker.json").exists():
         return "action_required", "restart_breaker", first, attempted
+    if attempted and old.get("code") == "orphan_cleanup_failed":
+        return "action_required", "orphan_cleanup_failed", first, attempted
     if (runtime / "backend-service.restart").exists():
         return "action_required", "planned_restart_stalled", first, attempted
     past_check = _time(old.get("checked_at"))
@@ -129,7 +137,7 @@ def _unhealthy_state(runtime, old, now, reason, port_probe, alive, allow_start):
     if reason in DEPENDENCY_PROBLEMS:
         return "action_required", reason, first, None
     try:
-        owner = port_probe(8001)
+        owner = port_probe(PORT)
         supervised = _recorded_supervisor_active(runtime, alive)
         if allow_start and not supervised:
             with runtime_lock(runtime / SUPERVISOR_LOCK) as supervisor_free:
@@ -145,6 +153,42 @@ def _unhealthy_state(runtime, old, now, reason, port_probe, alive, allow_start):
     if not allow_start:
         return "recovering", "starting", first, None
     return "recovering", "starting", first, now
+
+
+def _recovery_inhibited(runtime, stale_restart=None):
+    restart = runtime / "backend-service.restart"
+    blocked_restart = restart.exists() if stale_restart is None else stale_maintenance_request(runtime) != stale_restart
+    return _operator_stopped(runtime) or blocked_restart or (runtime / "backend-service-breaker.json").exists()
+
+
+def _recover_orphan(runtime, path, state, now, *, port_probe, alive, inspect_task, find, reclaim, stale_restart):
+    # Protect the ownership check and reclamation from another launcher. The
+    # existing recovery task obtains the same lock later, after we release it.
+    with runtime_lock(runtime / SUPERVISOR_LOCK) as supervisor_free:
+        if not supervisor_free or _recorded_supervisor_active(runtime, alive) or _recovery_inhibited(runtime, stale_restart):
+            return
+        marker_options = {"stale_restart": stale_restart} if stale_restart else {}
+        orphan = find(runtime, PORT, **marker_options)
+        if orphan is None:
+            return
+        if not inspect_task():
+            state["code"] = "orphan_recovery_unavailable"
+            return
+        if _recovery_inhibited(runtime, stale_restart):
+            return
+        # Reserve the single attempt before making any change to the process.
+        state.update(status="recovering", code="starting", attempted_at=now.isoformat())
+        _atomic_json_write(path, state)
+        try:
+            if reclaim(runtime, PORT, orphan, **marker_options):
+                state["last_reclaimed_at"] = now.isoformat()
+                if port_probe(PORT) is None and not _recovery_inhibited(runtime, stale_restart):
+                    if stale_restart:
+                        (runtime / "backend-service.restart").replace(runtime / "backend-service-last-stale-restart.json")
+                    return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        state.update(status="action_required", code="orphan_cleanup_failed")
 
 
 def _application_notice(runtime, old, now):
@@ -170,11 +214,12 @@ def _application_notice(runtime, old, now):
 
 
 def check_once(runtime, *, now=None, plan_only=False, probe=probe_ready_endpoint,
-               port_probe=find_listening_pid, alive=process_alive, launch=_launch_existing_task):
+               port_probe=find_listening_pid, alive=process_alive, launch=_run_recovery_task,
+               inspect_task=None, find=find_orphan, reclaim=reclaim_orphan):
     now = now or datetime.now(timezone.utc)
     path = runtime / STATE_FILE
     old = _read_json(path)
-    ready, reason = probe("127.0.0.1", 8001, 3)
+    ready, reason = probe("127.0.0.1", PORT, 3)
     planned_at = _time(_read_json(runtime / "backend-service.restart").get("requested_at"))
     failure_since = attempted_at = None
     if (runtime / PAUSE_FILE).exists() or (not ready and _operator_stopped(runtime)):
@@ -191,26 +236,37 @@ def check_once(runtime, *, now=None, plan_only=False, probe=probe_ready_endpoint
         "status": status, "code": code, "checked_at": now.isoformat(),
         "failure_since": failure_since.isoformat() if failure_since else None,
         "attempted_at": attempted_at.isoformat() if attempted_at else None,
+        "failed_probe_reason": None if ready else reason,
+        "last_reclaimed_at": old.get("last_reclaimed_at"),
         "last_detected_at": old.get("last_detected_at"),
         "last_recovered_at": old.get("last_recovered_at"),
         "application_notice_ids": old.get("application_notice_ids") or [],
     }
     if plan_only:
         return {**state, "message": MESSAGES[code], "notice": None}
-    if attempted_at == now and attempted_at != _time(old.get("attempted_at")):
-        # Persist a reservation first. Repeated task invocations cannot relaunch
-        # even when the prior launch request had an uncertain result.
+    previous_check = _time(old.get("checked_at"))
+    stale_restart = stale_maintenance_request(runtime, now) if code == "planned_restart_stalled" else None
+    if ((code == "occupied_port" or stale_restart is not None) and not state["attempted_at"]
+            and reason == old.get("failed_probe_reason") == "connection_error" and previous_check
+            and timedelta(seconds=INTERVAL_SECONDS - 5) <= now - previous_check <= STALE_AFTER):
+        _recover_orphan(runtime, path, state, now, port_probe=port_probe, alive=alive,
+                        inspect_task=inspect_task or (lambda: _run_recovery_task(inspect=True)),
+                        find=find, reclaim=reclaim, stale_restart=stale_restart)
+    if (state["code"] == "starting" and _time(state["attempted_at"]) == now
+            and _time(old.get("attempted_at")) != now):
+        # Persist a reservation first. Repeated checks must never relaunch
+        # when the prior request had an uncertain result.
         _atomic_json_write(path, state)
-        if not launch():
+        if _recovery_inhibited(runtime) or not launch():
             state.update(status="action_required", code="recovery_failed")
-            status, code = state["status"], state["code"]
+    status, code = state["status"], state["code"]
     notice = None
     previous_open = old.get("status") in ("recovering", "action_required")
     if status in ("recovering", "action_required"):
         if not previous_open:
             state["last_detected_at"] = failure_since.isoformat()
             notice = "incident" if status == "recovering" else "action_required"
-        elif old.get("status") != "action_required" and status == "action_required":
+        elif status == "action_required" and (old.get("status") != status or old.get("code") != code):
             notice = "action_required"
     elif status == "healthy" and previous_open:
         state["last_recovered_at"] = now.isoformat()
@@ -238,6 +294,7 @@ def watchdog_status(runtime, now=None):
     return {
         "status": status, "code": code, "message": MESSAGES[code],
         "checked_at": checked.isoformat() if checked else None,
+        "last_reclaimed_at": saved.get("last_reclaimed_at"),
         "last_detected_at": saved.get("last_detected_at"),
         "last_recovered_at": saved.get("last_recovered_at"),
     }

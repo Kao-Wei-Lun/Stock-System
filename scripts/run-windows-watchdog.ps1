@@ -24,6 +24,48 @@ function Write-WatchdogResult {
     $result | ConvertTo-Json -Compress
 }
 
+function Save-WatchdogNotificationOutcome {
+    param(
+        [string]$RuntimeDirectory,
+        $Notice,
+        [string]$Status,
+        [DateTimeOffset]$Timestamp
+    )
+    if ($null -eq $Notice -or $Status -cnotin @('submitted', 'unavailable', 'failed')) { return }
+
+    $temporary = $null
+    try {
+        $code = [string]$Notice.code
+        $kind = [string]$Notice.kind
+        if ($code -cnotmatch '\A[a-z][a-z0-9_-]{0,63}\z' -or $kind -cnotin @('incident', 'recovered', 'action_required')) { return }
+        $destination = Join-Path $RuntimeDirectory 'service-watchdog-notification.json'
+        $temporary = '{0}.{1}.tmp' -f $destination, [Guid]::NewGuid().ToString('N')
+        $audit = [ordered]@{
+            code = $code
+            kind = $kind
+            timestamp = $Timestamp.ToUniversalTime().ToString('O')
+            status = $Status
+        }
+        [IO.File]::WriteAllText($temporary, ($audit | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($destination)) {
+            [IO.File]::Replace($temporary, $destination, [NullString]::Value)
+        }
+        else {
+            [IO.File]::Move($temporary, $destination)
+        }
+    }
+    catch {
+        # Notification evidence is best effort. Failure to save it must not
+        # interrupt a completed watchdog check or change its outcome.
+    }
+    finally {
+        if ($temporary) {
+            try { [IO.File]::Delete($temporary) }
+            catch { }
+        }
+    }
+}
+
 function Test-MySqlReady {
     $client = [System.Net.Sockets.TcpClient]::new()
     try {
@@ -126,6 +168,7 @@ function Send-LocalWatchdogNotice {
         $body = '先前通報的資料與排程異常已確認恢復。'
     }
     $tray = $null
+    $outcome = 'failed'
     try {
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
@@ -133,16 +176,20 @@ function Send-LocalWatchdogNotice {
         $tray.Icon = [System.Drawing.SystemIcons]::Information
         $tray.Visible = $true
         $tray.ShowBalloonTip(6000, $title, $body, [System.Windows.Forms.ToolTipIcon]$severity)
-        Start-Sleep -Seconds 6
         # Windows notification settings can suppress the requested balloon.
-        return 'requested'
+        $outcome = 'submitted'
+        Start-Sleep -Seconds 6
     }
     catch {
-        return 'unavailable'
+        # Keep a submission result if only the display wait fails.
     }
     finally {
-        if ($null -ne $tray) { $tray.Dispose() }
+        if ($null -ne $tray) {
+            try { $tray.Dispose() }
+            catch { }
+        }
     }
+    return $outcome
 }
 
 try {
@@ -154,7 +201,18 @@ try {
     $state = ($raw -join "`n") | ConvertFrom-Json
     $status = [string]$state.status
     if ($status -notmatch '^[a-z][a-z0-9_\-]{0,63}$') { throw 'Unexpected watchdog status.' }
-    $notification = if ($PlanOnly) { 'disabled' } else { Send-LocalWatchdogNotice $state.notice }
+    $notification = 'disabled'
+    if (-not $PlanOnly) {
+        $timestamp = [DateTimeOffset]::UtcNow
+        $outcome = Send-LocalWatchdogNotice $state.notice
+        Save-WatchdogNotificationOutcome -RuntimeDirectory (Join-Path $projectRoot '.runtime') -Notice $state.notice -Status $outcome -Timestamp $timestamp
+        # Keep the original task's stdout vocabulary for existing callers.
+        $notification = switch ($outcome) {
+            'submitted' { 'requested' }
+            'failed' { 'unavailable' }
+            default { $outcome }
+        }
+    }
     Write-WatchdogResult -Status $status -Notification $notification
     exit 0
 }

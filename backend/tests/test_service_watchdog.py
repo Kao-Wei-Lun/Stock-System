@@ -107,3 +107,130 @@ def test_application_incidents_reach_desktop_once_even_with_healthy_backend(tmp_
     feed.update(active=[], recent=[{**issue, "recovered_at": START.isoformat()}])
     assert check(tmp_path, 4, **args)["notice"]["code"] == "application_recovered"
     assert check(tmp_path, 5, **args)["notice"] is None
+
+def test_confirmed_orphan_reclaimed_under_lock_before_launch(tmp_path):
+    orphan = object()
+    calls = []
+    occupied = True
+
+    def port_probe(_):
+        return -1 if occupied else None
+
+    def find(runtime, port):
+        with runtime_lock(runtime / SUPERVISOR_LOCK) as acquired:
+            assert not acquired
+        assert port == 8001
+        calls.append("proof")
+        return orphan
+
+    def reclaim(runtime, port, identity):
+        nonlocal occupied
+        assert identity is orphan
+        state = json.loads((runtime / STATE_FILE).read_text(encoding="utf-8"))
+        assert state["attempted_at"]
+        calls.append("reclaimed")
+        occupied = False
+        return True
+
+    def launch():
+        with runtime_lock(tmp_path / SUPERVISOR_LOCK) as acquired:
+            assert acquired
+        assert not occupied
+        calls.append("launched")
+        return True
+
+    arguments = dict(port_probe=port_probe, find=find, reclaim=reclaim, launch=launch,
+                     inspect_task=lambda: calls.append("checked task") or True)
+    assert check(tmp_path, **arguments)["code"] == "confirming"
+    assert check(tmp_path, 1, plan_only=True, **arguments)["code"] == "occupied_port"
+    assert calls == []
+    starting = check(tmp_path, 1, **arguments)
+    assert starting["code"] == "starting"
+    assert calls == ["proof", "checked task", "reclaimed", "launched"]
+    ready = check(tmp_path, 2, outcome=(True, "ready"), **arguments)
+    assert ready["notice"]["kind"] == "recovered"
+    assert watchdog_status(tmp_path, START + timedelta(minutes=2))["last_reclaimed_at"] == starting["attempted_at"]
+
+
+@pytest.mark.parametrize("blocked", ["task", "operator", "reclaim"])
+def test_orphan_recovery_stops_safely_when_any_step_fails(tmp_path, blocked):
+    def inspect_task():
+        if blocked == "operator":
+            (tmp_path / PAUSE_FILE).write_text("{}", encoding="utf-8")
+        return blocked != "task"
+
+    calls = []
+
+    def reclaim(*args):
+        assert blocked == "reclaim"
+        calls.append("reclaim")
+        return False
+
+    arguments = dict(port_probe=lambda _: -1, find=lambda *_: object(),
+                     reclaim=reclaim, inspect_task=inspect_task, launch=lambda: pytest.fail("must not launch"))
+    check(tmp_path, **arguments)
+    failed = check(tmp_path, 1, **arguments)
+    assert failed["code"] == {"task": "orphan_recovery_unavailable", "operator": "occupied_port",
+                              "reclaim": "orphan_cleanup_failed"}[blocked]
+    if blocked == "reclaim":
+        assert check(tmp_path, 2, **arguments)["code"] == "orphan_cleanup_failed"
+        assert calls == ["reclaim"]
+    else:
+        assert failed["attempted_at"] is None
+
+
+def test_orphan_recovery_requires_two_connection_failures(tmp_path):
+    calls = []
+
+    def find(*args):
+        calls.append(1)
+        return None
+
+    arguments = dict(port_probe=lambda _: -1, find=find, launch=lambda: pytest.fail("must not launch"))
+    check(tmp_path, outcome=(False, "readiness_slow"), **arguments)
+    assert check(tmp_path, 1, **arguments)["code"] == "occupied_port"
+    assert not calls
+    assert check(tmp_path, 2, **arguments)["code"] == "occupied_port"
+    assert calls == [1]
+
+
+def test_stale_scheduler_restart_is_archived_only_after_safe_orphan_cleanup(tmp_path):
+    request = {"schema_version": 1, "reason_code": "fubon_ws_maintenance", "source": "scheduler",
+               "requested_at": "2020-01-01T00:00:00+00:00"}
+    restart = tmp_path / "backend-service.restart"
+    restart.write_text(json.dumps(request), encoding="utf-8")
+    occupied = True
+
+    def reclaim(runtime, port, orphan, *, stale_restart):
+        nonlocal occupied
+        assert stale_restart == request
+        assert restart.exists()
+        occupied = False
+        return True
+
+    def launch():
+        archived = tmp_path / "backend-service-last-stale-restart.json"
+        assert json.loads(archived.read_text(encoding="utf-8")) == request
+        assert not restart.exists()
+        return True
+
+    arguments = dict(port_probe=lambda _: -1 if occupied else None, reclaim=reclaim, launch=launch,
+                     find=lambda *args, **kwargs: object(), inspect_task=lambda: True)
+    assert check(tmp_path, **arguments)["code"] == "planned_restart_stalled"
+    assert check(tmp_path, 1, **arguments)["code"] == "starting"
+
+
+def test_recent_or_operator_restart_marker_remains_in_control(tmp_path):
+    marker = tmp_path / "backend-service.restart"
+    arguments = dict(port_probe=lambda _: -1,
+                     find=lambda *args, **kwargs: pytest.fail("restart belongs to the supervisor"),
+                     launch=lambda: pytest.fail("restart belongs to the supervisor"))
+    request = {"schema_version": 1, "reason_code": "fubon_ws_maintenance", "source": "scheduler",
+               "requested_at": START.isoformat()}
+    marker.write_text(json.dumps(request), encoding="utf-8")
+    check(tmp_path, **arguments)
+    assert check(tmp_path, 1, **arguments)["code"] == "planned_restart"
+    request["source"] = "operator"
+    marker.write_text(json.dumps(request), encoding="utf-8")
+    assert check(tmp_path, 4, **arguments)["code"] == "planned_restart_stalled"
+    assert marker.exists()
