@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -144,9 +145,12 @@ def test_preflight_recognizes_listener_descended_from_managed_venv_launcher(tmp_
     assert result["managed"] is True
 
 
-def test_windows_tree_termination_falls_back_to_confirmed_listener(
+@pytest.mark.parametrize(("listener_is_descendant", "expected_pid"), [(True, "99"), (False, "42")])
+def test_windows_tree_termination_targets_only_the_owned_child_tree(
     tmp_path,
     monkeypatch,
+    listener_is_descendant,
+    expected_pid,
 ):
     commands = []
     process = FakeProcess(42, 0)
@@ -157,6 +161,7 @@ def test_windows_tree_termination_falls_back_to_confirmed_listener(
         command_line_probe=lambda _pid: (
             f'"{settings(tmp_path).python_path}" -X utf8 -m uvicorn main:app --port 8001'
         ),
+        parent_pid_probe=lambda pid: 42 if pid == 99 and listener_is_descendant else None,
     )
     monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
     monkeypatch.setattr(supervisor_module.os, "kill", lambda *_args: None)
@@ -170,7 +175,7 @@ def test_windows_tree_termination_falls_back_to_confirmed_listener(
 
     supervisor._terminate_started_process(process)
 
-    assert commands == [["taskkill", "/PID", "99", "/T", "/F"]]
+    assert commands == [["taskkill", "/PID", expected_pid, "/T", "/F"]]
 
 
 def test_windows_stop_waits_for_supervisor_marker_before_direct_kill(
@@ -342,6 +347,88 @@ def test_running_state_contains_no_command_arguments_or_secrets(tmp_path):
     assert "password" not in serialized.lower()
     assert "api_key" not in serialized.lower()
     assert str(settings(tmp_path).python_path) not in serialized
+
+
+def test_atomic_json_write_retries_a_windows_sharing_violation_with_unique_tempfiles(tmp_path, monkeypatch):
+    target = tmp_path / "state.json"
+    replacements = []
+    actual_replace = supervisor_module.os.replace
+    sleep = []
+    monkeypatch.setattr(supervisor_module.time, "sleep", sleep.append)
+
+    def replace(source, destination):
+        replacements.append(Path(source))
+        if len(replacements) <= 2:
+            error = PermissionError("temporary sharing violation")
+            error.winerror = 32
+            raise error
+        actual_replace(source, destination)
+
+    monkeypatch.setattr(supervisor_module.os, "replace", replace)
+    supervisor_module._atomic_json_write(target, {"status": "running"})
+    supervisor_module._atomic_json_write(target, {"status": "healthy"})
+
+    assert sleep == [0.025, 0.05]
+    assert len(set(replacements[:3])) == 1
+    assert replacements[-1] != replacements[0]
+    assert json.loads(target.read_text(encoding="utf-8")) == {"status": "healthy"}
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize(("winerror", "attempts"), [(33, 4), (None, 1)])
+def test_atomic_json_write_preserves_previous_value_when_replace_fails(tmp_path, monkeypatch, winerror, attempts):
+    target = tmp_path / "state.json"
+    target.write_text('{"status":"healthy"}', encoding="utf-8")
+    sources = []
+    monkeypatch.setattr(supervisor_module.time, "sleep", lambda _delay: None)
+
+    def replace(source, _destination):
+        sources.append(source)
+        error = PermissionError("cannot replace status")
+        if winerror is not None:
+            error.winerror = winerror
+        raise error
+
+    monkeypatch.setattr(supervisor_module.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        supervisor_module._atomic_json_write(target, {"status": "unhealthy"})
+
+    assert len(sources) == attempts
+    assert json.loads(target.read_text(encoding="utf-8")) == {"status": "healthy"}
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("failing_step", ["publish", "wait"])
+def test_run_cleans_exact_started_child_when_supervision_unexpectedly_fails(tmp_path, monkeypatch, failing_step):
+    child = PollingProcess(2250)
+    terminated = []
+    supervisor = LocalServiceSupervisor(
+        settings(tmp_path),
+        runtime_dir=tmp_path / ".runtime",
+        port_probe=lambda _port: None,
+        popen_factory=lambda *_args, **_kwargs: child,
+    )
+
+    def fail(*_args):
+        raise RuntimeError("unexpected failure")
+
+    monkeypatch.setattr(supervisor, "_terminate_started_process", terminated.append)
+    monkeypatch.setattr(
+        supervisor,
+        "_write_running_state" if failing_step == "publish" else "_wait_for_child",
+        fail,
+    )
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        supervisor.run()
+
+    assert terminated == [child]
+    assert not supervisor.state_path.exists()
+    lifecycle = json.loads(
+        (supervisor.runtime_dir / "backend-service-events.json").read_text(encoding="utf-8")
+    )
+    assert lifecycle["events"][-1]["event"] == "exited"
+    assert lifecycle["events"][-1]["reason"] == "supervisor_error"
+    assert lifecycle["events"][-1]["planned"] is False
 
 
 def test_restart_request_marker_contains_only_safe_versioned_fields(tmp_path):
@@ -528,6 +615,62 @@ def test_single_health_failure_then_recovery_does_not_recycle(tmp_path):
     assert exit_code == 0
     assert reason == "exited"
     assert process.killed is False
+    assert not supervisor.last_health_recycle_path.exists()
+
+
+def test_heartbeat_write_failure_does_not_interrupt_monitoring(tmp_path, monkeypatch, capsys):
+    clock = FakeClock()
+    process = PollingProcess(4410, exit_after_polls=4)
+    supervisor = LocalServiceSupervisor(
+        settings(tmp_path, health_startup_grace_seconds=0, health_check_interval_seconds=0.5),
+        runtime_dir=tmp_path / ".runtime",
+        health_probe=lambda *_args: (True, "ready"),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    supervisor._write_running_state(process.pid, 0)
+    publish = supervisor._write_health_state
+    writes = []
+
+    def write(*args, **kwargs):
+        writes.append(kwargs["reason_code"])
+        if len(writes) < 3:
+            raise PermissionError("status file is busy")
+        publish(*args, **kwargs)
+
+    monkeypatch.setattr(supervisor, "_write_health_state", write)
+    assert supervisor._wait_for_child(process) == (0, "exited", None)
+    assert len(writes) == 3
+    assert json.loads(supervisor.state_path.read_text(encoding="utf-8"))["health"]["status"] == "healthy"
+    assert capsys.readouterr().out.count("Backend health could not be saved") == 1
+
+
+def test_health_recycle_continues_if_evidence_cannot_be_saved(tmp_path, monkeypatch):
+    clock = FakeClock()
+    process = PollingProcess(4411)
+    supervisor = LocalServiceSupervisor(
+        settings(tmp_path, health_startup_grace_seconds=0, health_failure_threshold=1),
+        runtime_dir=tmp_path / ".runtime",
+        health_probe=lambda *_args: (False, "connection_error"),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    supervisor._write_running_state(process.pid, 0)
+    terminated = []
+    publish = supervisor_module._atomic_json_write
+
+    def write(path, payload):
+        if path == supervisor.last_health_recycle_path:
+            raise PermissionError("status file is busy")
+        publish(path, payload)
+
+    monkeypatch.setattr(supervisor_module, "_atomic_json_write", write)
+    monkeypatch.setattr(supervisor, "_terminate_started_process", terminated.append)
+    exit_code, reason, evidence = supervisor._wait_for_child(process)
+
+    assert (exit_code, reason) == (1, "unhealthy")
+    assert evidence["reason_code"] == "connection_error"
+    assert terminated == [process]
     assert not supervisor.last_health_recycle_path.exists()
 
 

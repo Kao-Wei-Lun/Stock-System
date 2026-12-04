@@ -10,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -112,9 +113,31 @@ def probe_ready_endpoint(host: str, port: int, timeout_seconds: float) -> tuple[
 
 def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(f"{path.suffix}.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.",
+            suffix=".tmp", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        # Windows readers may briefly prevent replacing the destination.
+        for delay in (0.025, 0.05, 0.1):
+            try:
+                os.replace(temporary, path)
+                return
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                # Cleanup must not replace the original write error.
+                pass
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -470,9 +493,9 @@ class LocalServiceSupervisor:
         if int(state.get("process_pid") or 0) != int(process_pid):
             return
         try:
-            self.state_path.unlink()
-        except FileNotFoundError:
-            pass
+            self.state_path.unlink(missing_ok=True)
+        except OSError:
+            print("[WARNING] Backend state could not be cleared.")
 
     def _planned_stop_requested(self) -> bool:
         return self.stop_marker.is_file() or self.pause_path.is_file()
@@ -519,6 +542,7 @@ class LocalServiceSupervisor:
         )
         consecutive_health_failures = 0
         consecutive_process_failures = 0
+        heartbeat_write_failed = False
         while True:
             exit_code = process.poll()
             if exit_code is not None:
@@ -547,12 +571,19 @@ class LocalServiceSupervisor:
                 consecutive_process_failures = (
                     0 if healthy or reason_code in DEPENDENCY_PROBLEMS else consecutive_process_failures + 1
                 )
-                self._write_health_state(
-                    process.pid,
-                    healthy=healthy,
-                    reason_code=reason_code,
-                    consecutive_failures=consecutive_health_failures,
-                )
+                try:
+                    self._write_health_state(
+                        process.pid,
+                        healthy=healthy,
+                        reason_code=reason_code,
+                        consecutive_failures=consecutive_health_failures,
+                    )
+                except OSError:
+                    if not heartbeat_write_failed:
+                        print("[WARNING] Backend health could not be saved; supervision continues.")
+                    heartbeat_write_failed = True
+                else:
+                    heartbeat_write_failed = False
                 next_health_check = (
                     now + max(0.5, self.settings.health_check_interval_seconds)
                 )
@@ -568,7 +599,10 @@ class LocalServiceSupervisor:
                         "reason_code": str(reason_code or "unknown")[:64],
                         "consecutive_failures": consecutive_health_failures,
                     }
-                    _atomic_json_write(self.last_health_recycle_path, event)
+                    try:
+                        _atomic_json_write(self.last_health_recycle_path, event)
+                    except OSError:
+                        print("[WARNING] Health recycle evidence could not be saved.")
                     print(
                         "[WARNING] Backend readiness remained unhealthy; "
                         f"recycling managed process reason={event['reason_code']} "
@@ -623,53 +657,68 @@ class LocalServiceSupervisor:
         while True:
             if self._planned_stop_requested():
                 return 0
-            process = self._popen_factory(
-                self._command(),
-                cwd=str(self.settings.working_directory),
-                shell=False,
-                creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP
-                    if sys.platform == "win32"
-                    else 0
-                ),
-            )
-            self._write_running_state(process.pid, restart_count)
-            self._record_event('started', process_pid=process.pid, restart_count=restart_count)
-            if pending_restart_result is not None:
-                _atomic_json_write(
-                    self.last_restart_path,
-                    {
-                        "schema_version": 1,
-                        "status": "completed",
-                        "requested_at": pending_restart_result.get("requested_at"),
-                        "completed_at": datetime.now(timezone.utc).isoformat(),
-                        "reason_code": pending_restart_result["reason_code"],
-                        "source": pending_restart_result["source"],
-                    },
-                )
-                print(
-                    "[INFO] Planned backend restart completed "
-                    f"reason={pending_restart_result['reason_code']} "
-                    f"source={pending_restart_result['source']}."
-                )
-                pending_restart_result = None
             started_at = self._clock()
-            exit_reason = "exited"
+            process = None
+            exit_reason = "supervisor_error"
             exit_code = None
             restart_request = None
+            wait_completed = False
             try:
+                process = self._popen_factory(
+                    self._command(),
+                    cwd=str(self.settings.working_directory),
+                    shell=False,
+                    creationflags=(
+                        subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+                    ),
+                )
+                self._write_running_state(process.pid, restart_count)
+                self._record_event("started", process_pid=process.pid, restart_count=restart_count)
+                if pending_restart_result is not None:
+                    try:
+                        _atomic_json_write(
+                            self.last_restart_path,
+                            {
+                                "schema_version": 1,
+                                "status": "completed",
+                                "requested_at": pending_restart_result.get("requested_at"),
+                                "completed_at": datetime.now(timezone.utc).isoformat(),
+                                "reason_code": pending_restart_result["reason_code"],
+                                "source": pending_restart_result["source"],
+                            },
+                        )
+                    except OSError:
+                        print("[WARNING] Planned restart evidence could not be saved.")
+                    print(
+                        "[INFO] Planned backend restart completed "
+                        f"reason={pending_restart_result['reason_code']} "
+                        f"source={pending_restart_result['source']}."
+                    )
+                    pending_restart_result = None
+                started_at = self._clock()
                 exit_code, exit_reason, restart_request = self._wait_for_child(process)
+                wait_completed = True
             except KeyboardInterrupt:
                 self._record_operator_pause()
                 self.stop_marker.write_text("planned\n", encoding="utf-8")
-                self._terminate_started_process(process)
                 exit_code = 0
                 exit_reason = "stop"
             finally:
-                self._record_event('exited', process_pid=process.pid, exit_code=exit_code,
-                                   reason=exit_reason, planned=self._planned_stop_requested() or exit_reason in ('stop', 'restart'),
-                                   last_health=_read_json(self.state_path).get('health'))
-                self._clear_state_for(process.pid)
+                if process is not None:
+                    try:
+                        # Publication and waiting can fail after Popen succeeds.
+                        if not wait_completed:
+                            self._terminate_started_process(process)
+                    finally:
+                        try:
+                            self._record_event(
+                                "exited", process_pid=process.pid, exit_code=exit_code,
+                                reason=exit_reason,
+                                planned=self._planned_stop_requested() or exit_reason in ("stop", "restart"),
+                                last_health=_read_json(self.state_path).get("health"),
+                            )
+                        finally:
+                            self._clear_state_for(process.pid)
 
             runtime = max(0.0, self._clock() - started_at)
             if exit_reason == "restart" and restart_request is not None:
@@ -742,7 +791,8 @@ class LocalServiceSupervisor:
                 if (
                     listening_pid is not None
                     and listening_pid > 0
-                    and self._is_expected_process(listening_pid)
+                    and self._is_descendant_of(listening_pid, target_pid)
+                    and self._command_matches_expected_process(listening_pid)
                 ):
                     target_pid = int(listening_pid)
                 subprocess.run(
