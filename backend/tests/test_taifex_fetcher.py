@@ -12,7 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import taifex_fetcher
-from taifex_fetcher import TaifexFetcher, _safe_int
+from taifex_fetcher import TaifexFetcher, _safe_int, _table_rows
 
 
 class _MockResponse:
@@ -143,10 +143,10 @@ async def test_fetch_and_store_dashboard_dual_writes_raw_and_structured(monkeypa
     payload = {
         "query_date": "2026-04-03",
         "resolved_date": "2026-04-03",
-        "overview": [],
-        "futures": [],
-        "options": [],
-        "call_puts": [],
+        "overview": [{"institution": "外資"}],
+        "futures": [{"commodity": "臺股期貨"}],
+        "options": [{"commodity": "臺指選擇權"}],
+        "call_puts": [{"option_side": "買權"}],
         "cash_summary": [],
         "leaderboards": {},
         "cost_estimates": {},
@@ -168,6 +168,80 @@ async def test_fetch_and_store_dashboard_dual_writes_raw_and_structured(monkeypa
 
     assert result == payload
     assert writes == [("raw", "2026-04-03"), ("structured", "2026-04-03")]
+
+
+def test_tableless_response_uses_dated_fallback_and_keeps_parser_failures_visible(monkeypatch):
+    from types import SimpleNamespace
+
+    fetcher = TaifexFetcher()
+    seen = []
+    empty = "<html><p>Data not yet available</p></html>"
+    columns = "<td>外資</td>" + "<td>1</td>" * 12
+    overview = f"<table><tr>{columns}</tr></table>"
+
+    def post(_url, *, data, **_kwargs):
+        day = data["queryDate"]
+        seen.append(day)
+        return SimpleNamespace(status_code=200, text=empty if day == "2026/12/04" else overview)
+
+    monkeypatch.setattr(taifex_fetcher.requests, "post", post)
+    assert _table_rows(empty) is None
+    resolved, rows = fetcher._fetch_first_available("futAndOptDate", date(2026, 12, 4))
+    assert resolved == date(2026, 12, 3) and rows[0]["institution"] == "外資"
+    assert seen == ["2026/12/04", "2026/12/03"]
+
+    def broken_parser(*_args, **_kwargs):
+        raise ValueError("Unexpected parser format")
+
+    monkeypatch.setattr(taifex_fetcher.pd, "read_html", broken_parser)
+    with pytest.raises(ValueError, match="Unexpected parser format"):
+        _table_rows(overview)
+
+
+@pytest.mark.anyio
+async def test_unavailable_or_partial_taifex_response_never_writes_snapshot(monkeypatch):
+    fetcher = TaifexFetcher()
+    target = date(2026, 12, 4)
+
+    async def forbidden_write(_payload):
+        pytest.fail("incomplete data must not replace a saved snapshot")
+
+    monkeypatch.setattr(taifex_fetcher.db, "upsert_institutional_snapshot", forbidden_write)
+    monkeypatch.setattr(taifex_fetcher.db, "upsert_taifex_structured_snapshot", forbidden_write)
+    monkeypatch.setattr(fetcher, "_fetch_page_rows", lambda _page, _day: [])
+    with pytest.raises(RuntimeError, match="no dated table"):
+        await fetcher._fetch_and_store_dashboard(target)
+
+    monkeypatch.setattr(fetcher, "_fetch_first_available", lambda _page, _day: (target, [{"institution": "外資"}]))
+    monkeypatch.setattr(fetcher, "_fetch_contract_rows", lambda _page, _day: [{"commodity": "台指"}])
+    monkeypatch.setattr(fetcher, "_fetch_call_put_rows", lambda _day: [])
+    with pytest.raises(RuntimeError, match="incomplete sections: call_puts"):
+        await fetcher._fetch_and_store_dashboard(target)
+
+
+@pytest.mark.anyio
+async def test_fallback_reuses_previously_saved_date_without_replacing_it(monkeypatch):
+    fetcher = TaifexFetcher()
+    saved = {
+        "query_date": "2026-12-03", "resolved_date": "2026-12-03", "overview": [{"institution": "外資"}],
+        "futures": [{"commodity": "臺股期貨"}], "options": [{"commodity": "臺指選擇權"}],
+        "call_puts": [{"option_side": "買權"}],
+    }
+    monkeypatch.setattr(fetcher, "_fetch_dashboard_sync", lambda day: {**saved, "query_date": day.isoformat()})
+
+    async def stored(day, *, exact):
+        assert day == date(2026, 12, 3) and exact
+        return saved
+
+    async def forbidden_write(_payload):
+        pytest.fail("stored fallback cannot be overwritten")
+
+    monkeypatch.setattr(fetcher, "_get_preferred_stored_snapshot", stored)
+    monkeypatch.setattr(taifex_fetcher.db, "upsert_institutional_snapshot", forbidden_write)
+    monkeypatch.setattr(taifex_fetcher.db, "upsert_taifex_structured_snapshot", forbidden_write)
+    result = await fetcher._fetch_and_store_dashboard(date(2026, 12, 4))
+    assert (result["query_date"], result["resolved_date"]) == ("2026-12-04", "2026-12-03")
+    assert saved["query_date"] == "2026-12-03"
 
 
 @pytest.mark.anyio

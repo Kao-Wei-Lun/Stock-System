@@ -79,7 +79,14 @@ def _safe_int(value) -> int:
 
 
 def _table_rows(html: str) -> Optional[pd.DataFrame]:
-    tables = pd.read_html(StringIO(html))
+    try:
+        tables = pd.read_html(StringIO(html))
+    except ValueError as exc:
+        # A successful HTTP response can precede publication. Keep other
+        # parser errors visible and let dated fallback decide what is usable.
+        if str(exc) != "No tables found":
+            raise
+        return None
     if not tables:
         return None
     table = tables[0]
@@ -357,10 +364,13 @@ class TaifexFetcher:
 
     def _fetch_dashboard_sync(self, target_date: date) -> Dict:
         resolved_date, overview = self._fetch_first_available("futAndOptDate", target_date)
-        previous_date = self._find_previous_available_date(resolved_date)
         futures = self._fetch_contract_rows("futContractsDate", resolved_date)
         options = self._fetch_contract_rows("optContractsDate", resolved_date)
         call_puts = self._fetch_call_put_rows(resolved_date)
+        missing = [name for name, rows in (("futures", futures), ("options", options), ("call_puts", call_puts)) if not rows]
+        if missing:
+            raise RuntimeError(f"TAIFEX snapshot {resolved_date.isoformat()} has incomplete sections: {', '.join(missing)}")
+        previous_date = self._find_previous_available_date(resolved_date)
         cash_summary, cash_summary_meta, previous_cash_summary = self._resolve_dashboard_cash_summary(
             resolved_date,
             previous_date,
@@ -436,6 +446,17 @@ class TaifexFetcher:
     async def _fetch_and_store_dashboard(self, target_date: date) -> Dict:
         loop = asyncio.get_event_loop()
         payload = await loop.run_in_executor(None, self._fetch_dashboard_sync, target_date)
+        if not self._is_complete_snapshot(payload):
+            raise RuntimeError("TAIFEX snapshot is incomplete; its saved revision was preserved")
+        resolved_date = date.fromisoformat(payload["resolved_date"])
+        if payload["query_date"] != target_date.isoformat() or resolved_date > target_date:
+            raise RuntimeError("TAIFEX snapshot dates do not match the requested date")
+        if resolved_date != target_date:
+            stored = await self._get_preferred_stored_snapshot(resolved_date, exact=True)
+            if stored:
+                # Reuse an existing complete session without rewriting its
+                # original query date or replacing its archived rows.
+                return {**stored, "query_date": target_date.isoformat()}
         await db.upsert_institutional_snapshot(payload)
         await db.upsert_taifex_structured_snapshot(payload)
         self._history_cache.clear()
@@ -553,7 +574,7 @@ class TaifexFetcher:
             rows = self._fetch_page_rows(page, candidate)
             if rows:
                 return candidate, rows
-        return target_date, []
+        raise RuntimeError(f"TAIFEX {page} has no dated table through {target_date.isoformat()}")
 
     def _find_previous_available_date(self, target_date: date) -> Optional[date]:
         for offset in range(1, 15):
