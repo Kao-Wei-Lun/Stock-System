@@ -153,7 +153,7 @@ def _build_futopt_estimate_margin_order(
         from fubon_neo.sdk import FutOptOrder
     except ModuleNotFoundError as exc:
         raise RuntimeError(
-            "fubon_neo SDK is not installed. Install docs/fubon_neo-2.2.8-cp37-abi3-win_amd64.whl first."
+            "fubon_neo SDK is not installed. Run scripts/setup.bat to install fubon-neo==2.5.0 in the project venv."
         ) from exc
 
     numeric_price = float(price)
@@ -335,7 +335,7 @@ class FubonSDKManager:
             from fubon_neo.sdk import FubonSDK, Mode
         except ModuleNotFoundError as exc:
             raise RuntimeError(
-                "fubon_neo SDK is not installed. Install docs/fubon_neo-2.2.8-cp37-abi3-win_amd64.whl first."
+                "fubon_neo SDK is not installed. Run scripts/setup.bat to install fubon-neo==2.5.0 in the project venv."
             ) from exc
 
         sdk = FubonSDK()
@@ -1143,6 +1143,14 @@ class FubonSDKManager:
         state["state"] = "connected"
         self._update_subscription_state(payload)
         self._update_pending_subscription_acks(payload)
+        # Futures v1.1 can send trial matches before the market opens. They
+        # confirm socket activity but must not feed prices, bars or paper fills.
+        if (
+            market_type == "futopt"
+            and payload.get("event") in {"data", "snapshot"}
+            and self._coerce_bool(_object_field(payload.get("data"), "isTrial"))
+        ):
+            return
         for handler in list(self._message_handlers):
             try:
                 handler(payload)

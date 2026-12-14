@@ -161,6 +161,32 @@ def test_subscription_id_updates_from_subscribed_event():
     assert manager._subscriptions["stock:2330:aggregates"] == "abc123"
 
 
+@pytest.mark.parametrize(
+    ("market_type", "event", "fields", "forwarded"),
+    [
+        ("futopt", "data", {"isTrial": True}, False),
+        ("futopt", "snapshot", {"isTrial": "true"}, False),
+        ("futopt", "data", {"isTrial": "false"}, True),
+        ("futopt", "data", {}, True),
+        ("futopt", "subscribed", {"isTrial": True}, True),
+        ("stock", "data", {"isTrial": True}, True),
+    ],
+)
+def test_trial_futures_messages_do_not_reach_market_data_consumers(market_type, event, fields, forwarded):
+    manager = FubonSDKManager()
+    received = []
+    manager.register_message_handler(received.append)
+    symbol = "TMFL6" if market_type == "futopt" else "2330"
+
+    manager._dispatch_ws_message(
+        market_type,
+        {"event": event, "data": {"symbol": symbol, "channel": "trades", **fields}},
+    )
+
+    assert bool(received) is forwarded
+    assert manager.get_reconnect_status()[market_type]["last_message_at"] is not None
+
+
 def test_subscribe_stock_async_waits_for_subscribed_event():
     manager = FubonSDKManager()
     manager._ws_stock = FakeWebSocket()
