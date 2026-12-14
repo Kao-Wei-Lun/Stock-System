@@ -832,11 +832,6 @@ class FubonRealtimeSubscriptionPool:
 
         try:
             manager = self._managers.get(int(account_id))
-            affected_tickers = {
-                ticker
-                for ticker, assignment in self._assignments.items()
-                if int(assignment.account_id) == int(account_id)
-            }
             repo = FubonAccountRepository(self._db)
             account = await repo.get_account_with_secrets(int(account_id))
             if not account:
@@ -848,20 +843,34 @@ class FubonRealtimeSubscriptionPool:
                 manager = self._primary_manager if account.get("is_active") else FubonSDKManager()
                 self._managers[int(account_id)] = manager
 
-            bridge = self._manager_bridge_handlers.pop(int(account_id), None)
-            if bridge:
-                manager.unregister_message_handler(bridge)
-            if hasattr(manager, "set_ws_recovery_handler"):
-                manager.set_ws_recovery_handler(None)
-            self._session_epochs[int(account_id)] += 1
-            manager.shutdown()
+            account_lock = self._account_assignment_locks.setdefault(account_id, asyncio.Lock())
+            async with account_lock:
+                bridge = self._manager_bridge_handlers.pop(account_id, None)
+                if bridge:
+                    manager.unregister_message_handler(bridge)
+                if hasattr(manager, "set_ws_recovery_handler"):
+                    manager.set_ws_recovery_handler(None)
+                self._session_epochs[account_id] += 1
+                async with self._assignment_lock:
+                    affected_tickers = {
+                        ticker for ticker, assignment in self._assignments.items()
+                        if assignment.account_id == account_id
+                    }
+                    for ticker in affected_tickers:
+                        self._remove_assignment_locked(ticker, unsubscribe=False)
+                manager.shutdown()
 
-            success = await manager._init_with_account(account, repo)
-            self._managers[int(account_id)] = manager
-            self._attach_bridge_handler(int(account_id), manager)
-            await self._rebalance_assignments()
+                success = await manager._init_with_account(account, repo)
+                self._attach_bridge_handler(account_id, manager)
+
+            # A lost socket invalidates this account's subscriptions only.
+            # Rebuilding all subscriptions also interrupts healthy accounts.
+            desired = set().union(*self._source_tickers.values())
+            for ticker in sorted(desired.difference(self._assignments)):
+                await self._ensure_assignment(ticker)
             missing_tickers = sorted(
-                ticker for ticker in affected_tickers if ticker not in self._assignments
+                ticker for ticker in affected_tickers
+                if self._has_any_source(ticker) and ticker not in self._assignments
             )
             if success and missing_tickers:
                 return {
@@ -1684,7 +1693,7 @@ class FubonRealtimeSubscriptionPool:
         except Exception as exc:
             log.warning("Failed to persist realtime shortage notification for %s: %s", normalized, exc)
 
-    def _remove_assignment_locked(self, ticker: str) -> None:
+    def _remove_assignment_locked(self, ticker: str, *, unsubscribe: bool = True) -> None:
         self._assignment_confirmed_at.pop(ticker,None)
         assignment = self._assignments.pop(ticker, None)
         if not assignment:
@@ -1705,7 +1714,7 @@ class FubonRealtimeSubscriptionPool:
             self._physical_subscriptions[subscription_key] = reference_count - 1
             return
         self._physical_subscriptions.pop(subscription_key, None)
-        if not manager:
+        if not manager or not unsubscribe:
             return
         for channel in assignment.channels:
             if assignment.market_type == "stock":

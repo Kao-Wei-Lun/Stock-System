@@ -1431,7 +1431,7 @@ class FubonSDKManager:
         if key in self._subscriptions and not force:
             return self._subscriptions[key]
         if force:
-            previous_id = self._subscriptions.get(key)
+            previous_id = self._subscriptions.pop(key, None)
             if previous_id:
                 self._subscription_id_to_key.pop(previous_id, None)
 
@@ -1439,9 +1439,10 @@ class FubonSDKManager:
         if market_type == "futopt" and after_hours:
             payload["afterHours"] = True
         result = self._call_ws_method(target, "subscribe", payload)
-        channel_id = self._extract_subscription_id(result) or key
         self._subscription_payloads[key] = payload
-        self._subscriptions[key] = channel_id
+        # The SDK can deliver the ACK from its own thread before subscribe()
+        # returns. Preserve the remote ID already recorded by that callback.
+        channel_id = self._subscriptions.setdefault(key, self._extract_subscription_id(result) or key)
         if channel_id != key:
             self._subscription_id_to_key[channel_id] = key
         return channel_id
@@ -1482,7 +1483,7 @@ class FubonSDKManager:
                 if not ack_future.done():
                     ack_future.set_result(channel_id)
             return await asyncio.wait_for(ack_future, timeout=max(float(timeout or 0), 0.1))
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             if channel_id:
                 self._unsubscribe(target, market_type, symbol, channel, after_hours=after_hours)
             raise
@@ -1545,8 +1546,8 @@ class FubonSDKManager:
 
     def _update_pending_subscription_acks(self, message: dict) -> None:
         event = str(message.get("event") or "").strip().lower()
+        market_type = str(message.get("market_type") or "stock")
         if event == "subscribed":
-            market_type = str(message.get("market_type") or "stock")
             data = message.get("data")
             items = data if isinstance(data, list) else [data]
             for item in items:
@@ -1559,9 +1560,7 @@ class FubonSDKManager:
                     continue
                 key = self._resolve_subscription_key_for_ack(market_type, str(symbol), str(channel), item)
                 for future in list(self._pending_subscription_acks.get(key, [])):
-                    if not future.done():
-                        future.set_result(str(channel_id or key))
-                continue
+                    self._complete_subscription_ack(future, str(channel_id or key))
             return
 
         if event != "error":
@@ -1572,10 +1571,26 @@ class FubonSDKManager:
         if isinstance(data, dict):
             message_text = str(data.get("message") or data.get("detail") or "").strip()
         error = RuntimeError(message_text or "Fubon realtime subscription failed")
-        for futures in self._pending_subscription_acks.values():
-            for future in list(futures):
-                if not future.done():
-                    future.set_exception(error)
+        for key, futures in list(self._pending_subscription_acks.items()):
+            if key.startswith(f"{market_type}:"):
+                for future in list(futures):
+                    self._complete_subscription_ack(future, error)
+
+    @staticmethod
+    def _complete_subscription_ack(future: asyncio.Future[str], result: str | Exception) -> None:
+        def complete() -> None:
+            if future.done():
+                return
+            if isinstance(result, Exception):
+                future.set_exception(result)
+            else:
+                future.set_result(result)
+
+        try:
+            future.get_loop().call_soon_threadsafe(complete)
+        except RuntimeError:
+            # The listener may be stopping when the SDK delivers its last ACK.
+            pass
 
     def _discard_pending_subscription_ack(self, key: str, future: asyncio.Future[str]) -> None:
         futures = self._pending_subscription_acks.get(key)

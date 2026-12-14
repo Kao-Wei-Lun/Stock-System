@@ -887,23 +887,30 @@ async def fubon_ws_listener_loop(
         except RuntimeError:
             return
 
+    async def _refresh_sessions_loop(refresh_sessions) -> None:
+        while True:
+            try:
+                await refresh_sessions()
+            except Exception as exc:
+                log.debug("Fubon realtime session refresh skipped: %s", exc)
+            await asyncio.sleep(session_refresh_seconds)
+
+    refresh_task: asyncio.Task | None = None
     fubon_manager.register_message_handler(_on_fubon_message)
     try:
         await asyncio.sleep(3)
         if fubon_manager.connected:
             log.info("Fubon websocket listener is active")
 
-        last_session_refresh = 0.0
+        refresh_sessions = getattr(fubon_manager, "refresh_session_assignments", None)
+        if callable(refresh_sessions):
+            # Subscription acknowledgements can take seconds during recovery.
+            # Keep draining market data while maintenance is waiting for them.
+            refresh_task = asyncio.create_task(
+                _refresh_sessions_loop(refresh_sessions), name="fubon-ws-session-refresh"
+            )
 
         while True:
-            refresh_sessions = getattr(fubon_manager, "refresh_session_assignments", None)
-            if callable(refresh_sessions) and time.monotonic() - last_session_refresh >= session_refresh_seconds:
-                try:
-                    await refresh_sessions()
-                except Exception as exc:
-                    log.debug("Fubon realtime session refresh skipped: %s", exc)
-                last_session_refresh = time.monotonic()
-
             try:
                 received_at, message = await asyncio.wait_for(queue.get(), timeout=60)
             except asyncio.TimeoutError:
@@ -1012,6 +1019,10 @@ async def fubon_ws_listener_loop(
         if callable(unregister):
             with suppress(Exception):
                 unregister(_on_fubon_message)
+        if refresh_task is not None:
+            refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh_task
 
 
 async def realtime_polling_loop(

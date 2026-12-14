@@ -208,6 +208,39 @@ def test_subscribe_stock_async_waits_for_subscribed_event():
     assert asyncio.run(run()) == "async-123"
 
 
+def test_sdk_thread_resolves_subscription_ack_on_owning_loop():
+    manager = FubonSDKManager()
+    manager._ws_stock = FakeWebSocket()
+
+    async def run():
+        task = asyncio.create_task(manager.subscribe_stock_async("2330", "books", timeout=1.0))
+        await asyncio.sleep(0)
+        await asyncio.to_thread(
+            manager._dispatch_ws_message,
+            "stock",
+            {"event": "subscribed", "data": {"id": "thread-id", "channel": "books", "symbol": "2330"}},
+        )
+        return await task
+
+    assert asyncio.run(run(), debug=True) == "thread-id"
+
+
+def test_fast_sdk_ack_keeps_remote_id_for_unsubscribe():
+    manager = FubonSDKManager()
+
+    class ImmediateAckSocket(FakeWebSocket):
+        def subscribe(self, payload):
+            super().subscribe(payload)
+            manager._dispatch_ws_message("stock", {"event": "subscribed", "data": {**payload, "id": "fast-id"}})
+
+    manager._ws_stock = ImmediateAckSocket()
+
+    assert asyncio.run(manager.subscribe_stock_async("2330", "books")) == "fast-id"
+    manager.unsubscribe_stock("2330", "books")
+
+    assert manager._ws_stock.calls[-1] == ("unsubscribe", {"id": "fast-id"})
+
+
 def test_subscribe_futopt_afterhours_sends_flag_and_matches_plain_ack():
     manager = FubonSDKManager()
     manager._ws_futopt = FakeWebSocket()

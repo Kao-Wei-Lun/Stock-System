@@ -127,3 +127,72 @@ async def test_fubon_ws_listener_does_not_wait_for_persistence_before_broadcast(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.anyio
+async def test_fubon_ws_listener_delivers_candle_and_book_while_subscription_refresh_waits():
+    refresh_started = asyncio.Event()
+    refresh_cancelled = asyncio.Event()
+    both_dispatched = asyncio.Event()
+    messages = []
+
+    class FakeFubonManager:
+        connected = True
+        handler = None
+        refresh_calls = 0
+
+        def register_message_handler(self, handler):
+            self.handler = handler
+
+        def unregister_message_handler(self, handler):
+            assert self.handler is handler
+            self.handler = None
+
+        async def refresh_session_assignments(self):
+            self.refresh_calls += 1
+            refresh_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                refresh_cancelled.set()
+
+    async def broadcast_to_ticker(ticker, payload):
+        messages.append((ticker, payload))
+        if len(messages) == 2:
+            both_dispatched.set()
+
+    manager = FakeFubonManager()
+    task = asyncio.create_task(fubon_ws_listener_loop(manager, broadcast_to_ticker))
+    try:
+        await asyncio.wait_for(refresh_started.wait(), timeout=5)
+        manager.handler(
+            {
+                "event": "data",
+                "market_type": "futopt",
+                "channel": "candles",
+                "data": {"symbol": "TMFL6", "date": "2026-12-14T09:05:00+08:00", "close": 40000},
+            }
+        )
+        manager.handler(
+            {
+                "event": "data",
+                "market_type": "futopt",
+                "channel": "books",
+                "data": {"symbol": "TMFL6", "bids": [{"price": 39999, "size": 5}]},
+            }
+        )
+        await asyncio.wait_for(both_dispatched.wait(), timeout=1)
+
+        assert [(ticker, payload["type"]) for ticker, payload in messages] == [
+            ("TMFL6", "candle"), ("TMFL6", "books")
+        ]
+        assert messages[0][1]["data"]["close"] == 40000
+        assert messages[1][1]["data"]["bids"][0] == {"price": 39999.0, "size": 5}
+        assert manager.refresh_calls == 1
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert refresh_cancelled.is_set()
+    assert manager.handler is None

@@ -681,6 +681,30 @@ async def test_channel_failure_rebuilds_complete_sdk_session_without_force_recon
     assert ("stock", "2330", "books", 2.5) in primary.subscribed
 
 
+@pytest.mark.anyio
+async def test_reconnect_leaves_other_accounts_subscribed(monkeypatch):
+    primary, secondary = RebuildManager(1), FakeManager(2)
+    pool = FubonRealtimeSubscriptionPool(primary)
+    pool._db = WarmupDb()
+    pool._managers = {1: primary, 2: secondary}
+    monkeypatch.setattr(fubon_accounts_repository, "FubonAccountRepository", ReconnectRepo)
+    await pool.set_source_tickers("ws", ["2330.TW", "2317.TW"], wait_for_assignments=True)
+    rebuilt_ticker = next(ticker for ticker, assignment in pool._assignments.items() if assignment.account_id == 1)
+    healthy_ticker = next(ticker for ticker, assignment in pool._assignments.items() if assignment.account_id == 2)
+    healthy_assignment = pool._assignments[healthy_ticker]
+    healthy_channels = list(secondary.subscribed)
+
+    result = await pool.reconnect_account(1, market_type="stock", manual=False)
+
+    assert result["success"] is True
+    assert pool._assignments[rebuilt_ticker].account_id == 1
+    assert pool._assignments[healthy_ticker] is healthy_assignment
+    assert secondary.subscribed == healthy_channels
+    assert secondary.unsubscribed == []
+    assert primary.unsubscribed == []
+    assert primary.shutdown_calls == 1
+
+
 def test_recovery_failure_threshold_opens_bounded_cooldown(monkeypatch):
     primary = FakeManager(1)
     pool = FubonRealtimeSubscriptionPool(
