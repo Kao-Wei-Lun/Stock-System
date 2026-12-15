@@ -1,10 +1,12 @@
 """Explicit report time contract and per-source completeness, shared by AI/fallback."""
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 from collections import Counter
 import hashlib
 import json
+import math
+import re
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 try:
@@ -22,6 +24,126 @@ def parse_aware(value):
     except (TypeError, ValueError):
         return None
     return result if result.tzinfo is not None and result.utcoffset() is not None else None
+
+
+def _count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def index_reference_summary(context):
+    references = (context.get('market_context') or {}).get('index_references')
+    if not isinstance(references, dict):
+        return None
+    parts = []
+    for code, label in (('TWII', '加權指數'), ('SOX', '費城半導體指數')):
+        row = references.get(code) or {}
+        current = row.get('source_date')
+        previous = row.get('previous_source_date')
+        change = row.get('change_pct')
+        try:
+            latest, prior, report = (date.fromisoformat(day) for day in (current, previous, context.get('report_date')))
+            valid_dates = prior < latest <= report and (code == 'SOX' or latest == report)
+        except (TypeError, ValueError):
+            valid_dates = False
+        if row.get('status') == 'available' and valid_dates and type(change) in (int, float) and math.isfinite(change):
+            source_label = {'yahoo_finance': 'Yahoo Finance', 'twse': '證交所'}.get(row.get('source'))
+            note = f'，來源 {source_label}' if source_label else ''
+            percent = f'{change:+.2f}%'.replace('-', '−')
+            parts.append(f'{label} {current} 收盤較 {previous} 為 {percent}{note}。')
+        else:
+            parts.append(f'{label}收盤漲跌待核對。')
+    return ' '.join(parts)
+
+
+def _closing_breadth(row):
+    if not isinstance(row, dict) or row.get('status') not in ('available', 'partial') or not row.get('source'):
+        return None
+    cutoff = parse_aware(row.get('data_cutoff'))
+    if not cutoff:
+        return None
+    local = cutoff.astimezone(TZ)
+    n, total = (_count(row.get(key)) for key in ('valid_count', 'universe_count'))
+    share = row.get('observed_up_pct')
+    if (local.date().isoformat() != row.get('date') or local.time() < time(13, 30)
+            or not n or not total or n > total or type(share) not in (int, float) or not 0 <= share <= 100):
+        return None
+    return local
+
+
+def comparable_closing_breadth(context):
+    """Use only closing samples with matching source and local cutoff time."""
+    feedback = context.get('decision_feedback') or {}
+    today = (feedback.get('intraday') or {}).get('market_breadth') or {}
+    cutoff = _closing_breadth(today)
+    if not cutoff or today['date'] != context.get('report_date'):
+        return []
+    report_cutoff = parse_aware((context.get('evidence_contract') or {}).get('analysis_cutoff'))
+    if report_cutoff and cutoff > report_cutoff:
+        return []
+    samples = {}
+    for row in feedback.get('breadth_history') or []:
+        observed = _closing_breadth(row)
+        if (observed and observed.date() < cutoff.date() and observed.time() == cutoff.time()
+                and row['source'] == today['source']):
+            samples[row['date']] = row
+    return [samples[day] for day in sorted(samples)[-5:]] + [today]
+
+
+def breadth_summary(context):
+    samples = comparable_closing_breadth(context)
+    if not samples:
+        return None
+    today = samples[-1]
+    n = today['valid_count']
+    summary = f"普通股收盤有效報價 {n:,} 檔，上漲占比 {today['observed_up_pct']:.2f}%。"
+    up, down, flat = (_count(today.get(key)) for key in ('up', 'down', 'unchanged'))
+    if None not in (up, down, flat) and up + down + flat == n:
+        summary = f"普通股收盤樣本 {n:,} 檔，漲 {up:,}、跌 {down:,}、平 {flat:,}，上漲占比 {today['observed_up_pct']:.2f}%。"
+    if len(samples) > 1:
+        previous = samples[-2]
+        summary += (f"上次同來源、同時段的封存（{previous['date'][5:].replace('-', '/')}）"
+                    f"上漲占比 {previous['observed_up_pct']:.2f}%（{previous['valid_count']:,} 檔樣本）。")
+    return summary
+
+
+def minute_scope_summary(context):
+    research = context.get('afterhours_research_context') or {}
+    if research.get('report_date') not in (None, context.get('report_date')):
+        research = {}
+    quality = research.get('quality_summary') or {}
+    counts = quality.get('counts') or {}
+    total, complete, partial, unknown = (_count(n) for n in (
+        quality.get('universe_count'), counts.get('complete'), counts.get('partial'), counts.get('unknown'),
+    ))
+    parts = []
+    if total and complete is not None and complete <= total:
+        parts.append(f'分鐘研究名冊 {total:,} 檔，完整 {complete:,} 檔。')
+        limits = [f'{label} {count:,} 檔' for label, count in (('部分可用', partial), ('未知', unknown)) if count]
+        if limits:
+            parts.append('、'.join(limits) + '。')
+    elif partial or unknown:
+        parts.append('分鐘研究資料仍有缺口，完整檔數與名冊待核對。')
+    tracked = next((s for s in context.get('source_completeness') or [] if s.get('name') == '分鐘確認'
+                    and s.get('target_date') == context.get('report_date')), {})
+    valid, expected = (_count(tracked.get(key)) for key in ('valid', 'expected'))
+    if expected and valid is not None and valid <= expected:
+        parts.append(f'本次盤中追蹤通過分鐘品質檢查 {valid:,}／{expected:,} 檔。')
+    return ' '.join(parts) or None
+
+
+def research_progress_summary(context):
+    research = context.get('afterhours_research_context') or {}
+    if research.get('report_date') not in (None, context.get('report_date')):
+        return None
+    progress = research.get('observation_progress') or {}
+    drafts, frozen = (_count(progress.get(key)) for key in ('drafts', 'frozen'))
+    if drafts is None or frozen is None:
+        return None
+    plans = research.get('watch_plans') or []
+    tickers = [p.get('ticker') for p in plans if p.get('report_date') == context.get('report_date')
+               and re.fullmatch(r'(?!00)\d{4}[A-Z]?\.TW(?:O)?', str(p.get('ticker') or ''))]
+    cohort = f'涵蓋 {len(set(tickers)):,} 檔普通股，' if tickers and len(tickers) == drafts + frozen else ''
+    return f'多策略盤後研究{cohort}共 {drafts:,} 份草稿，{frozen:,} 份已凍結。'
 
 
 def begin(folder, day, *, readiness_checked_at=None, frozen_cutoff=None):
@@ -102,10 +224,10 @@ def attach(context):
     day_k_note = '生成時讀回的同步狀態；價格版本另外依分析截止查核。' if observed_sync else '具證據排除非應交易標的'
     add('日K',coverage.get('latest_covered_count'),coverage.get('required_traded_count'),'available' if coverage.get('report_ready_coverage_pct')==100 else 'partial',day_k_note, coverage.get('observed_at') if observed_sync else day)
     items=intraday.get('items',[])
-    add('分鐘確認',sum(i.get('quality')=='current' for i in items),len(items),'partial' if any(i.get('quality')!='current' for i in items) else 'available' if items else 'unavailable','缺棒／過期／衝突不算無機會',intraday.get('as_of'))
+    add('分鐘確認',sum(i.get('quality')=='current' for i in items),len(items),'partial' if any(i.get('quality')!='current' for i in items) else 'available' if items else 'unavailable','範圍為本次盤中追蹤名單，缺棒、過期或衝突需待核對。',intraday.get('as_of'))
     chips=[c.get('chip') or {} for c in cs]
     n=sum(c.get('status')=='available' and all(c.get('sample_counts',{}).get(k,0)>=w for k,w in [('institutional_5d_sum',5),('investment_trust_10d_sum',10)]) for c in chips)
-    add('籌碼',n,len(cs),'available' if n==len(cs) and cs else 'partial','日期、股數及各窗口樣本數須同時合格',max((str(c.get('latest_date') or '') for c in chips),default=None))
+    add('籌碼',n,len(cs),'available' if n==len(cs) and cs else 'partial','範圍為報告候選，須同時符合日期、股數單位與各窗口樣本數。',max((str(c.get('latest_date') or '') for c in chips),default=None))
     add('產業分類',sum(bool(c.get('sector')) for c in cs),len(cs),'partial','分類來源與生效日期未驗證者不推定主題輪動')
     news=context.get('news_events',[])
     failed=sum(s['status']=='failed' for s in run['sources'] if any(x in s['endpoint'] for x in ('news','events')))
@@ -150,7 +272,8 @@ def lines(context):
     labels={'available':'完整','partial':'部分可用','unavailable':'未取得','stale':'過期','fetched':'已取得部分證據'}
     rows=['### 資料來源完整度','', '| 資料 | 有效／應有 | 狀態 | 截止與限制 |','|---|---:|---|---|']
     for s in context.get('source_completeness',[]):
-        rows.append(f"| {s['name']} | {s['valid'] if s['valid'] is not None else '未知'}／{s['expected'] if s['expected'] is not None else '未知'} | {labels.get(s['status'],'待確認')} | {s.get('cutoff') or '未提供'}；{s['reason']} |")
+        status = '已取得，範圍待核對' if s['status'] == 'available' and s['expected'] is None else labels.get(s['status'],'待確認')
+        rows.append(f"| {s['name']} | {s['valid'] if s['valid'] is not None else '未知'}／{s['expected'] if s['expected'] is not None else '未知'} | {status} | {s.get('cutoff') or '未提供'}，{s['reason']} |")
     contract=context.get('evidence_contract') or {}
     rows += ['', f"- 分析截止：{contract.get('analysis_cutoff','未提供')}；版本：{contract.get('run_id','未建立')}。"]
     if contract.get('cutoff_basis') == 'actual_ready_context':

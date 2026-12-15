@@ -1,6 +1,6 @@
 import json
 from afterhours_context import build_context,ContextStore,public_plan
-from scripts.daily_report.afterhours import context_lines,validated_memo
+from scripts.daily_report.afterhours import context_lines,report_memo,validated_memo
 from scripts.daily_report.scope import public_report_context
 
 
@@ -26,6 +26,27 @@ def test_unknown_ai_number_ticker_and_revision_fall_back_to_fixed_facts():
     assert '未通過' not in good and c['facts'][0]['text'] in good
     for text in ('2330.TW 明日必漲99%，買入999元','{"evidence_ids":["fake-id"]}',json.dumps({'evidence_ids':[c['facts'][0]['evidence_id']],'revision':999})):
         result=validated_memo(text,c);assert '固定事實摘要' in result and '999' not in result and '必漲' not in result
+
+
+def test_draft_appendix_preserves_strategy_and_memo_highlights_daily_plan():
+    day, cutoff = '2026-12-14', '2026-12-14T19:30:00+08:00'
+    draft = {'ticker': '2330.TW', 'instrument_type': 'stock', 'report_date': day, 'revision': 1,
+             'available_at': cutoff, 'target_session': '2026-12-15', 'evidence_status': 'unavailable',
+             'conditions': {'status': 'unavailable'}}
+    plans = [{**draft, 'plan_id': 'a', 'strategy_id': 'trend_pullback_recovery'},
+             {**draft, 'plan_id': 'b', 'strategy_id': 'sector_broadening'}]
+    research = build_context(day, cutoff, {}, plans, {}, [], [])
+    display = '\n'.join(context_lines(research)).split('#### 次日計畫附表', 1)[1]
+    assert '| 股票 | 策略 |' in display and '| 趨勢拉回恢復 |' in display and '| 族群廣度擴散 |' in display
+    daily_plan = {'plan_id': 'daily', 'ticker': '4105.TWO', 'name': '東洋', 'signal_date': day,
+                  'execution_status': 'pending_trigger', 'entry_trigger': 88, 'max_entry_price': 89.32, 'stop_price': 80.9}
+    selected = [f['evidence_id'] for f in research['facts'] if f['references'][0] in ('a', 'b')]
+    sections = report_memo(json.dumps({'evidence_ids': selected}), {
+        'afterhours_research_context': research, 'report_date': day,
+        'observation_plans': [daily_plan], 'data_quality': {'degraded': False},
+    })
+    assert sections.status == 'validated' and len(sections.lines) == 1
+    assert '東洋（4105.TWO）' in sections.render()
 
 
 def test_context_store_is_immutable_and_get_does_not_create(tmp_path):

@@ -91,3 +91,53 @@ def test_brief_deduplicates_qualified_cash_stock_plans_and_escapes_labels():
     for part in (plain, html):
         assert "2 檔量能放大、3 檔出現突破或轉強型態" in part
         assert all(ticker not in part for ticker in ("2317.TW", "2454.TW", "0050.TW", "TXF"))
+
+
+def test_brief_separates_daily_k_minute_universe_and_multi_strategy_drafts():
+    context = _context()
+    context["data_quality"]["degraded"] = False
+    context["source_completeness"].append(
+        {"name": "分鐘確認", "target_date": "2026-12-02", "status": "partial", "valid": 0, "expected": 2}
+    )
+    context["observation_plans"] = [{
+        "plan_id": "solo", "ticker": "4105.TWO", "name": "東洋", "signal_date": "2026-12-02",
+        "execution_status": "pending_trigger", "stop_price": 80.9, "entry_trigger": 88, "max_entry_price": 89.32,
+    }]
+    research = context["afterhours_research_context"]
+    research["quality_summary"] = {"universe_count": 2990, "counts": {"complete": 33, "partial": 1391, "unknown": 1565}}
+    research["observation_progress"] = {"drafts": 20, "frozen": 0}
+    research["watch_plans"] = [
+        {"report_date": "2026-12-02", "target_session": "2026-12-03", "ticker": ticker}
+        for ticker in ("2330.TW", "2468.TW", "6163.TWO", "6140.TWO", "2317.TW") for _ in range(4)
+    ]
+
+    for part in render_report_brief(title="摘要", context=context):
+        assert "日 K 1,930／1,930 檔普通股就緒" in part
+        assert "分鐘研究名冊 2,990 檔，完整 33 檔" in part and "未知 1,565 檔" in part
+        assert "本次盤中追蹤通過分鐘品質檢查 0／2 檔" in part
+        assert "日 K 研究符合觀察條件 1 檔。東洋（4105.TWO）" in part
+        assert "計畫觸發價 88.00，追價上限 89.32，計畫失效價 80.90" in part
+        assert "多策略盤後研究涵蓋 5 檔普通股，共 20 份草稿，0 份已凍結" in part
+
+
+def test_breadth_compares_only_saved_same_source_at_same_close():
+    context = _context()
+    current = {"date": "2026-12-02", "status": "partial", "source": "fubon_neo", "valid_count": 1918,
+               "universe_count": 1951, "observed_up_pct": 32.59, "data_cutoff": "2026-12-02T13:30:00+08:00",
+               "up": 625, "down": 1147, "unchanged": 146}
+    prior = {**current, "date": "2026-12-01", "data_cutoff": "2026-12-01T05:30:00Z",
+             "valid_count": 1916, "observed_up_pct": 7.52}
+    context["decision_feedback"] = {
+        "intraday": {"market_breadth": current},
+        "breadth_history": [
+            prior,
+            {**prior, "source": "other", "observed_up_pct": 88},
+            {**prior, "data_cutoff": "2026-12-01T12:30:00+08:00", "observed_up_pct": 78},
+            {**prior, "date": "2026-12-03", "data_cutoff": "2026-12-03T13:30:00+08:00", "observed_up_pct": 99},
+        ],
+    }
+
+    for part in render_report_brief(title="摘要", context=context):
+        assert "普通股收盤樣本 1,918 檔，漲 625、跌 1,147、平 146，上漲占比 32.59%" in part
+        assert "7.52%（1,916 檔樣本）" in part
+        assert all(percentage not in part for percentage in ("88.00%", "78.00%", "99.00%"))

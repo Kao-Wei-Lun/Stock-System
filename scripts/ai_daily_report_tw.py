@@ -4244,7 +4244,7 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     if data_pool_incomplete:
         lines.append("- 資料狀態：警示；" + "；".join(data_warning_reasons))
     else:
-        lines.append("- 資料狀態：正常；完整 API/資料池檢查請見文末附錄。")
+        lines.append("- 日報出刊資料已達門檻。分鐘研究涵蓋率另見前置摘要及資料附錄。")
     lines.extend(_dated_coverage_markdown(date_coverage))
     lines.append(
         "- 市場狀態："
@@ -4260,6 +4260,12 @@ def _build_report(*, base_url: str, report_date: str) -> str:
                 f"{d.get('label')} {d.get('value')}" for d in drivers if isinstance(d, dict) and d.get("label")
             )
         )
+    reference_summary = report_evidence.index_reference_summary(codex_context)
+    if reference_summary:
+        lines.append(f"- {reference_summary}")
+    breadth = report_evidence.breadth_summary(codex_context)
+    if breadth:
+        lines.append(f"- {breadth}")
     if twii:
         lines.append(
             f"- 大盤（^TWII）收={_fmt_num(twii.get('price'),2)}，漲跌={_fmt_num(twii.get('change'),2)}（{_fmt_num(twii.get('change_pct'),2)}%），"

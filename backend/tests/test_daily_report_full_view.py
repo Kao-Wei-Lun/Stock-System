@@ -63,7 +63,7 @@ def test_full_view_discloses_candidate_and_research_scopes_separately():
                     'name': '元晶', 'breakout_price': 28.85, 'risk_flag_labels': ['短線乖離']}],
                'afterhours_research_context': {'observation_progress': {'drafts': 80, 'frozen': 0}}}
     html = render_full_report('# title', title='日報', context=context)
-    assert '0 檔日 K 觀察計畫符合條件' in html and '80 份草稿、0 份已凍結' in html
+    assert '0 檔日 K 觀察計畫符合條件' in html and '共 80 份草稿，0 份已凍結' in html
     assert '元晶（6443.TW）' in html and '短線乖離' in html and '28.85' not in html
     plan['stop_price'] = 26.75
     html = render_full_report('', title='日報', context=context)
@@ -93,3 +93,19 @@ def test_full_view_combines_same_theme_and_displays_maturity_and_news_status():
     assert 'https://example.com/a' in html and '659 筆價格觀察' in html and '601' in html
     assert cash_index_reading('- 大盤（^TWII）收=41,252.01，漲跌=−288.03（−0.69%）') == (Decimal('41252.01'), Decimal('-0.69'))
     assert cash_index_reading('- 台股指數近月回穩 5.36%') is None
+
+
+def test_full_view_discloses_exchange_dates_and_omits_unverified_index_change():
+    context = {'report_date': '2026-12-14', 'market_context': {'index_references': {
+        'TWII': {'status': 'available', 'source_date': '2026-12-14', 'previous_source_date': '2026-12-11',
+                 'change_pct': .58, 'source': 'yahoo_finance'},
+        'SOX': {'status': 'pending', 'source_date': '2026-12-14', 'change_pct': -2.08},
+    }}}
+    html = render_full_report('', title='日報', context=context)
+    assert '加權指數 2026-12-14 收盤較 2026-12-11 為 +0.58%' in html
+    assert '費城半導體指數收盤漲跌待核對' in html and '−2.08%' not in html
+    context['market_context']['index_references']['SOX'].update(
+        status='available', source_date='2026-12-11', previous_source_date='2026-12-10', change_pct=4.24,
+    )
+    html = render_full_report('', title='日報', context=context)
+    assert '費城半導體指數 2026-12-11 收盤較 2026-12-10 為 +4.24%' in html

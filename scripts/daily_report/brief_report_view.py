@@ -7,6 +7,7 @@ from html import escape, unescape
 import re
 from zoneinfo import ZoneInfo
 
+from .evidence import breadth_summary, minute_scope_summary, research_progress_summary
 from .security_names import security_label
 from .trade_plans import valid_long_thresholds
 
@@ -71,7 +72,7 @@ def _market_summary(context, markdown):
         "mixed": "盤勢多空分歧",
         "neutral": "盤勢偏中性",
         "trend_supportive": "盤勢偏向支持既有趨勢",
-        "risk_off": "市場風險偏好降溫",
+        "risk_off": "風險模型偏防守",
     }.get(market.get("regime"))
     risk = {"low": "風險偏低", "medium": "風險中等", "high": "風險偏高"}.get(market.get("overall_risk"))
     status = "，".join(word for word in (regime, risk) if word)
@@ -94,11 +95,8 @@ def _data_summary(context):
         daily = f"日 K {valid:,}／{expected:,} {suffix}。"
     else:
         daily = "普通股日 K 就緒狀態待核對。"
-    research = context.get("afterhours_research_context") or {}
-    counts = (research.get("quality_summary") or {}).get("counts") or {}
-    if any((_count(counts.get(key)) or 0) > 0 for key in ("partial", "unknown")):
-        return f"{daily} 分鐘研究資料仍有缺口。"
-    return daily
+    minutes = minute_scope_summary(context)
+    return [daily, minutes] if minutes else [daily]
 
 
 def qualified_observation_plans(context: dict) -> list[dict] | None:
@@ -127,17 +125,20 @@ def qualified_observation_plans(context: dict) -> list[dict] | None:
 def _watch_summary(context):
     eligible = qualified_observation_plans(context)
     if eligible is None:
-        return ["資料待核對，合格計畫不可判定。"]
-    if eligible:
+        lines = ["日 K 研究資料待核對，合格計畫不可判定。"]
+    elif eligible:
         labels = [unescape(security_label(plan, context)) for plan in eligible[:3]]
         listing = "前 3 檔：" if len(eligible) > 3 else ""
-        lines = [f"符合觀察條件 {len(eligible):,} 檔。{listing}{'、'.join(labels)}。"]
+        lines = [f"日 K 研究符合觀察條件 {len(eligible):,} 檔。{listing}{'、'.join(labels)}。"]
+        first = eligible[0]
+        if len(eligible) == 1:
+            lines.append(f"計畫觸發價 {first['entry_trigger']:,.2f}，追價上限 {first['max_entry_price']:,.2f}，"
+                         f"計畫失效價 {first['stop_price']:,.2f}。")
     else:
-        lines = ["尚無合格計畫（0 檔）。"]
+        lines = ["日 K 研究尚無合格計畫（0 檔）。"]
     progress = (context.get("afterhours_research_context") or {}).get("observation_progress") or {}
-    drafts, frozen = _count(progress.get("drafts")), _count(progress.get("frozen"))
-    if drafts is not None and frozen is not None:
-        research = f"盤後研究有 {drafts:,} 份草稿，{frozen:,} 份已凍結。"
+    research = research_progress_summary(context)
+    if research:
         reasons = {
             "daily_price_basis_unverified": "日 K 價格基準待核對",
             "minute_dataset_incomplete": "分鐘資料不齊",
@@ -188,10 +189,13 @@ def _validation_summary(context):
 def render_report_brief(*, title: str, context: dict, markdown: str = "") -> tuple[str, str]:
     """Return plain and HTML body text. The full report is a separate HTML attachment."""
     date_label, subtitle = _date_labels(context)
+    breadth = breadth_summary(context)
+    changes = [breadth] if breadth else []
+    changes.append(_theme_summary(context))
     sections = (
-        ("今晚結論", [_market_summary(context, markdown), _data_summary(context)]),
+        ("今晚結論", [_market_summary(context, markdown), *_data_summary(context)]),
         ("明日優先觀察", _watch_summary(context)),
-        ("今天有什麼變化", [_theme_summary(context)]),
+        ("盤面與族群", changes),
         ("後續驗證", [_validation_summary(context)]),
     )
     plain = "\n\n".join((

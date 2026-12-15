@@ -2,7 +2,7 @@
 import hashlib
 import json
 from .feedback import feedback_lines
-from .evidence import lines as evidence_lines
+from .evidence import lines as evidence_lines, minute_scope_summary, research_progress_summary
 from .security_names import security_label
 from .trade_plans import valid_long_thresholds
 
@@ -18,13 +18,17 @@ def decision_lines(context, *, degraded=False, market_summary=None, move_details
         p.get('stop_price'), p.get('entry_trigger'), p.get('max_entry_price'))]
     lines = ["## 0A) 下一交易時段觀察摘要", "",
         f"- 資料日期：{context.get('report_date', '未提供')}；快照：`{context.get('snapshot_id', '未建立')}`。",
-        f"- 資料狀態：{'待補資料' if degraded else '就緒'}；市場狀態：{market_summary or '待核對'}。",
+        f"- 日報出刊資料{'待核對' if degraded else '就緒'}。市場狀態為{market_summary or '待核對'}。",
         "- 適用時段：股票下一個交易日；所列價格為盤後研究條件。",
         "- 持倉檢查：本報告未取得真實持倉與可用資金，無法判斷個人持倉失效或整體曝險。",
-        "- 新機會狀態：" + ("資料降級，新機會不可判定；以下計畫僅供延續研究。" if degraded else f"符合研究條件 {len(plans)} 檔，優先顯示至多 5 檔。")]
+        ("- 資料降級，次日新機會不可判定。以下計畫僅供延續研究。" if degraded else
+         f"- 符合日 K 觀察條件 {len(plans)} 檔，優先顯示至多 5 檔。")]
     cutoff = (context.get('evidence_contract') or {}).get('analysis_cutoff')
     if cutoff:
         lines.insert(3, f'- 分析截止：{cutoff}。')
+    for summary in (minute_scope_summary(context), research_progress_summary(context)):
+        if summary:
+            lines.append(f'- {summary}')
     if len(pending) > len(plans):
         lines.append(f"- 待核對 {len(pending) - len(plans)} 份計畫，價格缺漏或順序不成立，已省略價格條件。")
     lines.extend(['', '| 股票 | 日 K 研究策略 | 觸發價 | 追價上限 | 計畫失效價 | 有效期限 |',

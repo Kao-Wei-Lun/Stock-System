@@ -10,7 +10,10 @@ from html import escape
 import re
 
 from .brief_report_view import qualified_observation_plans
-from .evidence import TZ, parse_aware
+from .evidence import (
+    TZ, breadth_summary, comparable_closing_breadth, index_reference_summary,
+    minute_scope_summary, parse_aware, research_progress_summary,
+)
 from .rendering import inline_markdown_to_html, is_markdown_table_separator, split_markdown_table_row
 from .scope import stock_only_markdown
 
@@ -222,7 +225,7 @@ def _market(markdown, context, research) -> str:
     minutes = research.get('quality_summary') or {}
     counts = minutes.get('counts') or {}
     market = context.get('market_context') or {}
-    regime = {'risk_off': '盤勢偏弱', 'risk_on': '盤勢偏強', 'mixed': '盤勢多空分歧'}
+    regime = {'risk_off': '風險模型偏防守', 'risk_on': '風險模型偏進攻', 'mixed': '風險模型多空分歧'}
     risk = {'low': '風險偏低', 'medium': '風險中等', 'high': '風險偏高'}
     status = '、'.join(filter(None, (regime.get(market.get('regime')), risk.get(market.get('overall_risk')))))
     coverage_text = '應有檔數已就緒' if coverage.get('report_ready_coverage_pct') == 100 else '有效／應有檔數'
@@ -230,24 +233,37 @@ def _market(markdown, context, research) -> str:
     if quality.get('degraded') is True:
         notes.append('報告資料有缺口')
     complete, universe = counts.get('complete'), minutes.get('universe_count')
-    if type(complete) is int and type(universe) is int and 0 <= complete < universe:
-        notes.append('分鐘研究仍有缺口')
     metrics = [
         _metric('加權指數', spot_value, spot_detail),
         _metric('普通股日 K', _count_pair(coverage.get('latest_covered_count'), coverage.get('required_traded_count')), coverage_text),
         _metric('分鐘研究', _count_pair(complete, universe), '本次檢查的完整檔數'),
     ]
-    body = ''.join(['<div class="metrics">', *metrics, '</div>'])
-    return body + (f'<p>{"，".join(notes)}。</p>' if notes else '')
+    body = ['<div class="metrics">', *metrics, '</div>']
+    if notes:
+        body.append(f'<p>{"，".join(notes)}。</p>')
+    references = index_reference_summary(context)
+    if references:
+        body.append(f'<p class="muted">{escape(references)}</p>')
+    minutes = minute_scope_summary(context)
+    if minutes:
+        body.append(f'<p class="muted">{escape(minutes)}</p>')
+    breadth = breadth_summary(context)
+    if breadth:
+        body.append(f'<p>{escape(breadth)}</p>')
+    samples = comparable_closing_breadth(context)
+    if len(samples) > 1:
+        rows = [(row['date'], _count_pair(row['valid_count'], row['universe_count']),
+                 f"{row['observed_up_pct']:.2f}%") for row in samples]
+        body.append(_table(('日期', '有效報價／普通股名冊', '有效樣本上漲占比'), rows, label='同來源、同時段收盤廣度'))
+    return ''.join(body)
 
 
 def _plans(context, research) -> str:
-    all_plans = context.get('observation_plans')
     stage = (context.get('data_quality') or {}).get('degraded')
     rows = []
     permitted = qualified_observation_plans(context)
     if permitted is not None:
-        message = f'<strong>{len(permitted):,} 檔日 K 觀察計畫符合條件</strong>。本次檢查 {len(all_plans):,} 檔。'
+        message = f'<strong>{len(permitted):,} 檔日 K 觀察計畫符合條件</strong>。'
         for row in permitted[:5]:
             rows.append((_security(row, context), _PLAN_LABELS.get(row.get('strategy_id'), '研究計畫'),
                          f"{row['entry_trigger']:,.2f}", f"{row['stop_price']:,.2f}", f"{row['max_entry_price']:,.2f}"))
@@ -257,11 +273,11 @@ def _plans(context, research) -> str:
         message = '次日合格計畫數尚未取得，請查看原始計畫證據。'
     content = [f'<p class="callout">{message}</p>']
     if rows:
-        content.append(_table(('標的', '策略', '確認價', '失效價', '追價上限'), rows, label='已驗證的日 K 觀察計畫'))
+        content.append(_table(('標的', '策略', '計畫觸發價', '計畫失效價', '追價上限'), rows, label='符合條件的日 K 觀察計畫'))
     progress = research.get('observation_progress') or {}
-    if progress:
-        drafts, frozen = _count(progress.get('drafts')), _count(progress.get('frozen'))
-        content.append(f'<p><strong>盤後研究進度</strong>　{drafts} 份草稿、{frozen} 份已凍結。</p>')
+    research_summary = research_progress_summary(context)
+    if research_summary:
+        content.append(f'<p>{escape(research_summary)}</p>')
         blockers = {'daily_price_basis_unverified': '日 K 價格基準待核對',
                     'minute_dataset_incomplete': '分鐘資料不完整',
                     'sector_cohort_unverified': '產業樣本待核對',
