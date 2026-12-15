@@ -14,6 +14,7 @@ from database import db
 from macro_regime import build_macro_summary
 from market_intelligence import infer_market
 from market_freshness import market_session_profile
+from report_market_reference import load_index_reference, load_report_market_context
 
 
 SCREEN_CACHE_TTL_SECONDS = 30
@@ -1113,21 +1114,17 @@ class ScreenerEngine:
         normalized_filters = normalize_screener_filters(filters)
         report_date = normalized_filters.get('report_date')
         cutoff = _analysis_cutoff(normalized_filters)
-        macro_rows = await db.list_macro_snapshots(
-            snapshot_date=report_date, known_before=cutoff.timestamp(),
-        ) if cutoff else await db.list_macro_snapshots()
         if cutoff:
-            def known(row):
-                try:
-                    stamp=datetime.fromisoformat(str(row.get('quote_timestamp')).replace('Z','+00:00'))
-                    return stamp.tzinfo is not None and stamp <= cutoff
-                except (ValueError,TypeError): return False
-            macro_rows = [r for r in macro_rows if known(r)]
-        macro_summary = build_macro_summary(macro_rows)
+            report_day = date.fromisoformat(report_date)
+            twii = await load_index_reference(db, '^TWII', report_day, cutoff)
+            macro_summary = await load_report_market_context(db, report_day, cutoff, twii)
+        else:
+            macro_summary = build_macro_summary(await db.list_macro_snapshots())
         cache_key = json.dumps(
             {
                 "filters": normalized_filters,
                 "macro": _build_macro_cache_fragment(macro_summary),
+                "index_references": macro_summary.get("index_references"),
             },
             sort_keys=True,
             ensure_ascii=False,

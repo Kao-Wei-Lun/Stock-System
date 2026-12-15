@@ -150,6 +150,41 @@ def test_quote_sync_builds_delayed_snapshot(monkeypatch):
     assert quote["name"] == "Apple Inc."
 
 
+def test_five_day_quote_uses_last_trading_close_not_range_baseline(monkeypatch):
+    fetcher = DataFetcher()
+    quote_time = int(datetime(2026, 12, 14, 5, 33, tzinfo=timezone.utc).timestamp())
+    chart = {'meta': {'regularMarketTime': quote_time, 'regularMarketPrice': 37028.17,
+                      'chartPreviousClose': 38976.81}}
+    monkeypatch.setattr(fetcher, '_fetch_chart_result', lambda *args, **kwargs: chart)
+    monkeypatch.setattr(fetcher, '_rows_from_chart', lambda *_: [
+        {'date': '2026-12-08', 'close': 38976.81},
+        {'date': '2026-12-11', 'close': 36814.39},
+        _row('2026-12-14', 37028.17, 37321.96, 37811.58, 36908.37, 1),
+    ])
+
+    quote = fetcher._quote_sync('^TWII')
+
+    assert quote['prev_close'] == 36814.39
+    assert quote['change'] == 213.78
+    assert quote['change_pct'] == .58
+
+
+def test_quote_comparison_uses_exchange_session_across_utc_midnight(monkeypatch):
+    def epoch(value):
+        return int(datetime.fromisoformat(value).timestamp())
+
+    fetcher = DataFetcher()
+    chart = {'meta': {'regularMarketTime': epoch('2026-12-14T05:00:00+00:00'),
+                      'regularMarketPrice': 105, 'exchangeTimezoneName': 'Australia/Sydney'},
+             'timestamp': [epoch('2026-12-10T23:00:00+00:00'), epoch('2026-12-13T23:00:00+00:00')]}
+    monkeypatch.setattr(fetcher, '_fetch_chart_result', lambda *args, **kwargs: chart)
+    monkeypatch.setattr(fetcher, '_rows_from_chart', lambda *_: [
+        _row('2026-12-10', 100, 100, 101, 99, 1), _row('2026-12-13', 105, 100, 105, 99, 1),
+    ])
+
+    assert fetcher._quote_sync('BHP.AX')['change_pct'] == 5
+
+
 @pytest.mark.anyio
 async def test_realtime_quote_preserves_provider_errors_for_backoff(monkeypatch):
     fetcher = DataFetcher()

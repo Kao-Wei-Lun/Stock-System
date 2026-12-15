@@ -763,7 +763,8 @@ class MarketDataMixin:
         known = ' AND UNIX_TIMESTAMP(`updated_at`)<=%s' if known_before is not None else ''
         rows = await self._fetchall(
             f"""
-            SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `price_basis`, `updated_at`
+            SELECT `date`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `price_basis`, `updated_at`,
+                UNIX_TIMESTAMP(`updated_at`) AS `available_epoch`
             FROM `ohlcv`
             WHERE `ticker`=%s AND `interval`=%s{dated}{known}
             ORDER BY `date` DESC

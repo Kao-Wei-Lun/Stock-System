@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote as urlquote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 import urllib3
@@ -225,23 +226,40 @@ class DataFetcher:
 
         meta = chart.get("meta", {})
         last = rows[-1]
-        prev = rows[-2] if len(rows) > 1 else None
 
-        price = _as_float(meta.get("regularMarketPrice")) or last["close"]
-        prev_close = (
-            _as_float(meta.get("previousClose"))
-            or _as_float(meta.get("chartPreviousClose"))
-            or (prev["close"] if prev else None)
-        )
+        quote_timestamp = _timestamp_to_iso(meta.get("regularMarketTime"))
+        market_price = _as_float(meta.get("regularMarketPrice"))
+        price = market_price or last["close"]
+        # chartPreviousClose is the baseline of the entire requested chart
+        # range. A five-day chart must compare against the adjacent session.
+        if market_price and quote_timestamp:
+            try:
+                market_zone = ZoneInfo(str(meta.get("exchangeTimezoneName") or "UTC"))
+            except (ValueError, ZoneInfoNotFoundError):
+                market_zone = timezone.utc
+            # Stored chart dates are UTC, while the date of an exchange
+            # session can span a UTC midnight between open and close.
+            chart_days = {}
+            for timestamp in chart.get("timestamp") or []:
+                bar_time = datetime.fromtimestamp(int(timestamp), timezone.utc)
+                chart_days[bar_time.date().isoformat()] = bar_time.astimezone(market_zone).date().isoformat()
+            quote_day = datetime.fromisoformat(quote_timestamp).astimezone(market_zone).date().isoformat()
+        else:
+            chart_days = {}
+            quote_day = last["date"]
+        prev_close = next((row["close"] for row in reversed(rows)
+                           if chart_days.get(row["date"], row["date"]) < quote_day), None)
+        if prev_close is None and market_price:
+            prev_close = _as_float(meta.get("previousClose"))
         open_price = _as_float(meta.get("regularMarketOpen")) or last["open"]
         day_high = _as_float(meta.get("regularMarketDayHigh")) or last["high"]
         day_low = _as_float(meta.get("regularMarketDayLow")) or last["low"]
         volume = _as_int(meta.get("regularMarketVolume")) or last["volume"] or 0
-        quote_timestamp = _timestamp_to_iso(meta.get("regularMarketTime")) or _date_text_to_iso(last.get("date"))
+        quote_timestamp = quote_timestamp or _date_text_to_iso(last.get("date"))
         synced_at = datetime.now(timezone.utc).isoformat()
 
-        change = round(price - prev_close, 4) if prev_close else 0
-        change_pct = round(change / prev_close * 100, 2) if prev_close else 0
+        change = round(price - prev_close, 4) if prev_close else None
+        change_pct = round(change / prev_close * 100, 2) if prev_close else None
 
         return {
             "ticker": ticker,

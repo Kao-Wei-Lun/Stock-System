@@ -17,6 +17,7 @@ import email_delivery
 from database import db
 from report_validation import validate_daily_tw_report_sections
 from report_delivery_state import claim_delivery, mark_sent, content_hash
+from report_market_reference import load_index_reference, load_report_market_context
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -61,18 +62,13 @@ async def daily_report_evidence(ticker: str, report_date: date, cutoff: datetime
 
 @router.get('/daily-tw/spot-reference')
 async def daily_report_spot_reference(report_date: date, cutoff: datetime):
-    end = _report_price_boundary(report_date, cutoff).isoformat()
-    cards = []
-    for ticker in ('^TWII', '^TWOII'):
-        rows = await db.get_recent_ohlcv_rows(ticker, limit=2, end_date=end, known_before=cutoff.timestamp())
-        if not rows or str(rows[-1]['date'])[:10] != report_date.isoformat():
-            continue
-        row = rows[-1]
-        prior = rows[-2]['close'] if len(rows) > 1 else None
-        cards.append({**row, 'ticker': ticker, 'price': row['close'], 'source_date': report_date.isoformat(),
-                      'change': row['close'] - prior if prior else None,
-                      'change_pct': (row['close'] / prior - 1) * 100 if prior else None})
-    return {'spot_reference': cards, 'report_date': report_date.isoformat(), 'cutoff': cutoff.isoformat()}
+    _report_price_boundary(report_date, cutoff)
+    twii = await load_index_reference(db, '^TWII', report_date, cutoff)
+    twoii = await load_index_reference(db, '^TWOII', report_date, cutoff)
+    market_context = await load_report_market_context(db, report_date, cutoff, twii)
+    return {'spot_reference': [card for card in (twii, twoii) if card is not None],
+            'market_context': market_context,
+            'report_date': report_date.isoformat(), 'cutoff': cutoff.isoformat()}
 
 
 class AfterhoursContextPayload(BaseModel):

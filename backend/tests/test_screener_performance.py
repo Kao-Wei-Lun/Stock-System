@@ -213,6 +213,7 @@ async def test_screener_cutoff_excludes_late_candles_and_separates_live_quote(mo
         return {ticker:rows if kwargs.get('known_before') else rows[:-1]}
 
     database=SimpleNamespace(list_macro_snapshots=AsyncMock(return_value=[]),
+                             get_recent_ohlcv_rows=AsyncMock(return_value=[]),
                              list_screenable_tickers=AsyncMock(return_value=universe),
                              get_tw_universe_coverage=AsyncMock(return_value={}),
                              get_recent_ohlcv_rows_many=AsyncMock(side_effect=get_history),
@@ -261,6 +262,7 @@ async def test_dated_search_fans_out_only_to_matching_closed_markets_and_uses_as
                {'ticker':'2317.TW','name':'Foundry','sector':'Electronics','close':999},
                {'ticker':'AAPL','name':'Foundry','sector':'Technology','close':999}]
     database=SimpleNamespace(list_macro_snapshots=AsyncMock(return_value=[]),
+                             get_recent_ohlcv_rows=AsyncMock(return_value=[]),
                              list_screenable_tickers=AsyncMock(return_value=universe),
                              get_tw_universe_coverage=AsyncMock(return_value={}),
                              get_recent_ohlcv_rows_many=AsyncMock(return_value={'2330.TW':rows}),

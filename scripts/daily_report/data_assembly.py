@@ -86,11 +86,7 @@ def assemble_source_data(
     screener = screener_value if isinstance(screener_value, dict) else {}
     if run and not screener.get('source_error') and not _screen_matches_cutoff(screener, run):
         screener = {'items': [], 'source_error': '選股來源未證實符合本次報告截止時間。'}
-    market_context = screener.get("market_context")
-    if not isinstance(market_context, dict):
-        market_context = {}
-
-    momentum_candidates_raw: list = []
+    momentum_screener: dict = {}
     try:
         momentum_value = http_json(
             f"{base_url}/api/screener/run",
@@ -108,9 +104,9 @@ def assemble_source_data(
             timeout=180,
         )
         if isinstance(momentum_value, dict) and (not run or _screen_matches_cutoff(momentum_value, run)):
-            momentum_candidates_raw = list(momentum_value.get("items") or [])
+            momentum_screener = momentum_value
     except Exception:  # noqa: BLE001 - optional momentum pool
-        momentum_candidates_raw = []
+        pass
 
     taifex: dict | None = None  # Legacy field now holds stock-index cards only.
     try:
@@ -122,8 +118,18 @@ def assemble_source_data(
         )
         if isinstance(taifex_value, dict) and (not run or is_frozen_response(taifex_value, run)):
             taifex = taifex_value
-    except Exception:  # noqa: BLE001 - report can render without TAIFEX
+    except Exception:  # noqa: BLE001 - the report can render without the spot reference
         taifex = None
+
+    # Use the same point-in-time response for the cash index and risk score.
+    # Legacy snapshots can still render the index, but cannot establish its
+    # contribution to the macro score without the verified reference.
+    source_context = (taifex or {}).get('market_context') if run else screener.get('market_context')
+    market_context = source_context if isinstance(source_context, dict) else {}
+    if run and _market_inputs_changed(screener, market_context):
+        screener = {'items': [], 'source_error': '選股與大盤風險的封存資料版本不同，候選待核對。'}
+    if run and _market_inputs_changed(momentum_screener, market_context):
+        momentum_screener = {}
 
     structured: dict[str, Any] = {
         "futures": {"items": []},
@@ -136,7 +142,7 @@ def assemble_source_data(
         history_status=history_status,
         status_counts=status_counts,
         screener=screener,
-        momentum_candidates_raw=momentum_candidates_raw,
+        momentum_candidates_raw=list(momentum_screener.get('items') or []),
         market_context=market_context,
         taifex=taifex,
         structured=structured,
@@ -147,3 +153,11 @@ def _screen_matches_cutoff(payload, run):
     metadata = payload.get('point_in_time') or {}
     filters = payload.get('filters') or {}
     return is_frozen_response({'report_date': filters.get('report_date'), 'cutoff': metadata.get('cutoff')}, run)
+
+
+def _market_inputs_changed(screen, market_context):
+    screened = screen.get('market_context') or {}
+    if not isinstance(screened, dict) or 'index_references' not in screened or 'index_references' not in market_context:
+        return False
+    return any(screened.get(key) != market_context.get(key)
+               for key in ('index_references', 'regime', 'overall_risk', 'trade_posture'))

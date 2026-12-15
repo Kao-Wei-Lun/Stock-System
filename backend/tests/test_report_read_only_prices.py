@@ -46,6 +46,8 @@ def test_report_price_chip_and_spot_routes_use_the_same_frozen_version(client, m
 
     async def prices(ticker, *, limit, end_date, known_before):
         calls.append((ticker, limit, end_date, known_before))
+        if ticker == '^SOX':
+            return [{'date': '2026-10-13', 'close': 100}, {'date': '2026-10-14', 'close': 104}]
         return [{'date': '2026-10-14', 'close': 100}, {'date': day, 'close': 105}]
 
     async def chips(tickers, *, limit, end_date, known_before):
@@ -54,16 +56,80 @@ def test_report_price_chip_and_spot_routes_use_the_same_frozen_version(client, m
 
     monkeypatch.setattr(reports.db, 'get_recent_ohlcv_rows', prices)
     monkeypatch.setattr(reports.db, 'list_taiwan_chip_snapshots_many', chips)
+    async def macro(**_):
+        return [{'metric_code': code, 'change_pct': -5, 'quote_timestamp': '2026-10-15T09:00:00+08:00'}
+                for code in ('TWII', 'SOX')]
+    monkeypatch.setattr(reports.db, 'list_macro_snapshots', macro)
     query = {'report_date': day, 'cutoff': cutoff}
     path = '/api/reports/daily-tw/evidence/2330.TW'
     response = client.get(path, params=query)
     assert response.json()['data'][-1]['close'] == 105
     assert response.json()['cutoff'] == cutoff
     assert client.get(path, params={**query, 'kind': 'chips', 'limit': 20}).json()['series'][0]['source'] == 'twse_t86'
-    assert client.get('/api/reports/daily-tw/spot-reference', params=query).json()['spot_reference'][0]['change_pct'] == pytest.approx(5)
+    spot = client.get('/api/reports/daily-tw/spot-reference', params=query).json()
+    assert spot['spot_reference'][0]['change_pct'] == pytest.approx(5)
+    assert spot['market_context']['index_references']['TWII']['change_pct'] == pytest.approx(5)
+    assert spot['market_context']['index_references']['SOX']['source_date'] == '2026-10-14'
+    assert spot['market_context']['index_references']['SOX']['change_pct'] == pytest.approx(4)
+    assert spot['market_context']['risk_score'] == 0
     assert calls == [('2330.TW', 60, day, known), ('2330.TW', 20, day, known),
-                     ('^TWII', 2, day, known), ('^TWOII', 2, day, known)]
+                     ('^TWII', 2, day, known), ('^TWOII', 2, day, known), ('^SOX', 2, '2026-10-14', known)]
     assert client.get(path, params={**query, 'cutoff': '2026-10-15T19:42:00'}).status_code == 422
+
+
+@pytest.mark.anyio
+async def test_frozen_index_does_not_substitute_preliminary_or_disconnected_closes():
+    from datetime import date
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from report_market_reference import load_index_reference
+
+    cutoff = datetime.fromisoformat('2026-12-14T19:30:25+08:00')
+    reports_day = date(2026, 12, 14)
+    db = SimpleNamespace(get_recent_ohlcv_rows=AsyncMock(return_value=[
+        {'date': '2026-12-08', 'close': 38976.81}, {'date': '2026-12-14', 'close': 37028.17},
+    ]))
+    reference = await load_index_reference(db, '^TWII', reports_day, cutoff)
+    assert reference['price'] == 37028.17 and reference['change_pct'] is None
+
+    db.get_recent_ohlcv_rows.return_value = [
+        {'date': '2026-12-10', 'close': 8794.9502},
+        {'date': '2026-12-11', 'close': 9167.8398,
+         'available_epoch': datetime.fromisoformat('2026-12-11T15:59:00-05:00').timestamp()},
+    ]
+    assert await load_index_reference(db, '^SOX', reports_day, cutoff) is None
+    db.get_recent_ohlcv_rows.return_value[-1]['available_epoch'] = cutoff.timestamp() + 1
+    assert await load_index_reference(db, '^SOX', reports_day, cutoff) is None
+    db.get_recent_ohlcv_rows.return_value[-1]['available_epoch'] = cutoff.timestamp() - 1
+    reference = await load_index_reference(db, '^SOX', reports_day, cutoff)
+    assert reference['source_date'] == '2026-12-11'
+    assert reference['change_pct'] == pytest.approx(4.24, abs=.005)
+
+
+def test_assembly_rejects_screened_candidates_with_conflicting_frozen_index(tmp_path):
+    from scripts.daily_report import data_assembly, evidence
+
+    day = '2026-12-14'
+    cutoff = '2026-12-14T19:30:25+08:00'
+    token = evidence.RUN.set(evidence.begin(tmp_path, day, frozen_cutoff=cutoff))
+    def http(url, **_):
+        if '/api/screener/run' in url:
+            return {'filters': {'report_date': day}, 'point_in_time': {'cutoff': cutoff},
+                    'items': [{'ticker': '2330.TW'}], 'market_context': {'index_references': {'TWII': {'change_pct': -5}}}}
+        if '/spot-reference' in url:
+            return {'report_date': day, 'cutoff': cutoff,
+                    'spot_reference': [{'ticker': '^TWII', 'change_pct': .58}],
+                    'market_context': {'index_references': {'TWII': {'change_pct': .58}}}}
+        return {}
+
+    try:
+        assembled = data_assembly.assemble_source_data(base_url='http://test', report_date=day, http_json=http)
+        assert assembled.market_context['index_references']['TWII']['change_pct'] == .58
+        assert assembled.taifex['spot_reference'][0]['change_pct'] == .58
+        assert assembled.screener['items'] == [] and assembled.screener['source_error']
+        assert assembled.momentum_candidates_raw == []
+    finally:
+        evidence.RUN.reset(token)
 
 
 def test_report_profiles_do_not_use_a_live_or_mismatched_price_response(monkeypatch, tmp_path):
