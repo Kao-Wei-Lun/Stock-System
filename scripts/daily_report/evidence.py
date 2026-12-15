@@ -31,7 +31,8 @@ def _count(value):
 
 
 def index_reference_summary(context):
-    references = (context.get('market_context') or {}).get('index_references')
+    market = context.get('market_context') or {}
+    references = market.get('index_references')
     if not isinstance(references, dict):
         return None
     parts = []
@@ -52,6 +53,10 @@ def index_reference_summary(context):
             parts.append(f'{label} {current} 收盤較 {previous} 為 {percent}{note}。')
         else:
             parts.append(f'{label}收盤漲跌待核對。')
+    labels = {'VIX': 'VIX', 'US10Y': '美債殖利率', 'DXY': '美元指數', 'SOX': '費半', 'TWII': '加權指數'}
+    missing = [labels[code] for code in market.get('missing_risk_inputs') or [] if code in labels]
+    if missing:
+        parts.append(f'整體風險待核對，缺少可驗證的因子為{"、".join(missing)}。')
     return ' '.join(parts)
 
 

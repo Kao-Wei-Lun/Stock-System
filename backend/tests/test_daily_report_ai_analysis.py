@@ -670,6 +670,53 @@ def test_chip_text_reports_missing_data_without_double_dash():
     assert "——" not in chip_text
 
 
+def test_signal_progress_uses_prior_threshold_and_preserves_todays_candidate_level(monkeypatch):
+    dates = ['2026-12-10', '2026-12-11', '2026-12-14']
+    ticker = '4105.TWO'
+    historic = {'ticker': ticker, 'signal_date': dates[0], 'close': 98, 'breakout_price': 100, 'signal_low': 95}
+    candidate = {'ticker': ticker, 'close': 109, 'candlestick_profile': {'latest': {'high': 111, 'low': 105}}}
+    prices = [
+        {'date': dates[0], 'close': 98, 'high': 100, 'low': 95},
+        {'date': dates[1], 'close': 103, 'high': 105, 'low': 99},
+        {'date': dates[2], 'close': 109, 'high': 111, 'low': 105},
+    ]
+    monkeypatch.setattr(report_tw, '_load_recent_historical_signals', lambda day: ([dates[0]], [historic]))
+    monkeypatch.setattr(report_tw, '_fetch_recent_daily_rows', lambda *args, **kwargs: prices)
+
+    _, states = report_tw._calculate_signal_validation(base_url='http://test',
+                                                     current_candidates=[candidate], report_date=dates[-1])
+    validation = states[ticker]
+    assert validation['breakout_reference_date'] == dates[0]
+    assert validation['breakout_price'] == 100 and validation['breakout_hold_days'] == 2
+    assert validation['signal_status'] == 'confirmed_uptrend'
+    assert report_tw._candidate_score_breakdown(candidate, validation)['breakout_score'] == 25
+    assert report_tw._signal_record_from_candidate(dates[-1], candidate, validation)['breakout_price'] == 111
+
+    monkeypatch.setattr(report_tw, '_load_recent_historical_signals', lambda day: ([], []))
+    _, states = report_tw._calculate_signal_validation(base_url='http://test',
+                                                     current_candidates=[candidate], report_date=dates[-1])
+    validation = states[ticker]
+    assert validation['breakout_reference_date'] == dates[-1]
+    assert validation['breakout_evidence_available'] is False
+    assert validation['signal_status'] == 'watch_only'
+    assert report_tw._candidate_score_breakdown(candidate, validation)['breakout_score'] == 5
+
+
+def test_candidate_table_labels_dated_returns_and_keeps_cohort_rate_out_of_individual_rows():
+    ticker = '4105.TWO'
+    items = report_tw._attach_signal_backtest_fields(
+        [{'ticker': ticker, 'name': '東洋'}],
+        {ticker: {'signal_date': '2026-12-07', 'return_10d': 2.5}},
+        {'watch_only': {'hit_rate': 47.59, 'sample_size': 353}},
+        {ticker: {'signal_status': 'watch_only'}},
+    )
+    text = '\n'.join(report_tw._candidate_table_lines('## 候選', items))
+    assert items[0]['historical_status_hit_rate'] == 47.59
+    assert items[0]['historical_status_sample_size'] == 353
+    assert '2026-12-07' in text and '2.50%' in text and '觀察中' in text
+    assert '47.59%' not in text
+
+
 def test_signal_validation_status_labels_are_localized():
     rows = [
         {

@@ -445,14 +445,23 @@ def _verify(context) -> str:
     if not samples:
         return '<p>本次沒有可摘要的歷史價格樣本，完整驗證收錄於原始明細。</p>'
     periods, count = _count(summary.get('lookback_signal_days')), _count(summary.get('evaluated_signal_count'))
+    def up_share(day):
+        value = summary.get(f'avg_hit_{day}d')
+        return f'{value:.2f}%' if type(value) in (int, float) and 0 <= value <= 100 else '—'
+
     rows = [(f'{day} 日', _count(samples.get(day, {}).get('mature')),
-             _count(samples.get(day, {}).get('pending'))) for day in ('1', '3', '5', '10')]
-    parts = [f'<p>歷史日報近 {periods} 個訊號交易日，共納入 {count} 筆價格觀察。</p>',
-             _table(('期限', '成熟樣本', '待成熟／缺資料'), rows, label='後續價格觀察成熟度')]
+             _count(samples.get(day, {}).get('pending')), up_share(day)) for day in ('1', '3', '5', '10')]
+    parts = [f'<p>歷史日報近 {periods} 個訊號交易日，共納入 {count} 筆逐日價格觀察。</p>',
+             _table(('期限', '成熟樣本', '待成熟／缺資料', '收盤上漲占比'), rows, label='後續價格觀察成熟度')]
+    independent = summary.get('independent_events') or {}
+    if independent:
+        parts.append(f'<p>當中可辨識的獨立型態有 {_count(independent.get("count"))} 筆。'
+                     f'型態身分未知的 {_count(independent.get("unknown_identity"))} 筆只計入逐日價格觀察。'
+                     '各策略與訊號狀態的樣本及上漲占比請見完整明細。</p>')
     omitted = summary.get('omitted_signal_count')
     if type(omitted) is int and omitted > 0:
         parts.append(f'<p class="muted">另有 {_count(omitted)} 筆超出本次查詢範圍，未納入統計。</p>')
-    parts.append('<p class="muted">此處統計後續實際價格觀察。每檔最近一次訊號的盤後研究樣本另列於證據明細。</p>')
+    parts.append('<p class="muted">統計以後續收盤價為準，費用、滑價與實際成交條件未計入。每檔最近一次訊號的研究樣本另列於證據明細。</p>')
     return ''.join(parts)
 
 

@@ -72,6 +72,8 @@ def test_report_price_chip_and_spot_routes_use_the_same_frozen_version(client, m
     assert spot['market_context']['index_references']['SOX']['source_date'] == '2026-10-14'
     assert spot['market_context']['index_references']['SOX']['change_pct'] == pytest.approx(4)
     assert spot['market_context']['risk_score'] == 0
+    assert spot['market_context']['overall_risk'] == 'unknown'
+    assert spot['market_context']['missing_risk_inputs'] == ['DXY', 'US10Y', 'VIX']
     assert calls == [('2330.TW', 60, day, known), ('2330.TW', 20, day, known),
                      ('^TWII', 2, day, known), ('^TWOII', 2, day, known), ('^SOX', 2, '2026-10-14', known)]
     assert client.get(path, params={**query, 'cutoff': '2026-10-15T19:42:00'}).status_code == 422

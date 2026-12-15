@@ -6,7 +6,8 @@ from typing import Any, Callable
 
 from .classification import SIGNAL_STATUS_ORDER
 
-SCORE_VERSION = "daily-five-components-v1"
+# Daily reports score breakout confirmation against a previously recorded level.
+SCORE_VERSION = "daily-five-components-v2"
 
 
 SCORE_FIELDS = (
@@ -31,11 +32,12 @@ def candidate_score_breakdown(
     validation: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """Calculate bounded components; 100 points requires independent confirmation."""
+    after_reference = (validation or {}).get("breakout_evidence_available") is not False
     if close is None or close <= 0:
         price_score = 10
     elif signal_low is not None and close < signal_low:
         price_score = 0
-    elif breakout_price is not None and breakout_price > 0 and close > breakout_price:
+    elif after_reference and breakout_price is not None and breakout_price > 0 and close > breakout_price:
         price_score = 30
     elif (
         breakout_price is not None
@@ -50,14 +52,14 @@ def candidate_score_breakdown(
     breakout_hold_days = int((validation or {}).get("breakout_hold_days") or 0)
     breakout_confirmed = bool((validation or {}).get("breakout_confirmed"))
     intraday_break = (
-        isinstance(high, (int, float))
+        after_reference and isinstance(high, (int, float))
         and breakout_price is not None
         and breakout_price > 0
         and high > breakout_price
     )
-    if breakout_confirmed and breakout_hold_days >= 2:
+    if after_reference and breakout_confirmed and breakout_hold_days >= 2:
         breakout_score = 25
-    elif breakout_price is not None and close is not None and close > breakout_price:
+    elif after_reference and breakout_price is not None and close is not None and close > breakout_price:
         breakout_score = 18
     elif intraday_break:
         breakout_score = 8

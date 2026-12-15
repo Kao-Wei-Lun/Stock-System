@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts import signal_validation as sv
 from scripts.codex_daily_report_direct_db import classify, score
 from scripts.daily_report.scoring import candidate_score_breakdown
+from scripts.daily_report.validation import performance_summary_lines
 
 
 def test_pending_horizons_do_not_count_as_losses():
@@ -34,6 +35,33 @@ def test_setup_deduplication_covers_earlier_dates_and_keeps_legacy_maturity():
     assert results['count']==results['duplicates']==results['unknown_identity']==1
     assert results['legacy_mature_counts']['1']==1
     assert next(iter(results['groups'].values()))['1']['positive_price_return_pct']==0
+
+
+def test_price_summary_distinguishes_daily_cohorts_from_independent_setups():
+    rows = [
+        {"ticker": "TEST", "signal_date": "2026-09-01", "setup_id": "repeated",
+         "signal_status": "watch_only", "return_5d": 3, "hit_5d": True, "failed_signal": False,
+         "instrument_type": "個股", "strategy_id": "stock_compression_breakout", "market_regime": "risk_off"},
+        {"ticker": "TEST", "signal_date": "2026-09-02", "setup_id": "repeated",
+         "signal_status": "watch_only", "return_5d": -3, "hit_5d": False, "failed_signal": True},
+        {"ticker": "OTHER", "signal_date": "2026-09-03", "signal_status": "watch_only"},
+    ]
+    summary = sv.summarize_backtests(rows, today_count=1)
+
+    assert summary["status_cohorts"]["watch_only"]["5"] == {
+        "mature": 2, "pending": 1, "positive_price_return_pct": 50,
+    }
+    assert summary["signal_invalidation"] == {"reached": 1, "evaluable": 2, "pending": 1}
+    assert summary["independent_events"]["count"] == 1
+    assert summary["independent_events"]["duplicates"] == 1
+    assert summary["independent_events"]["unknown_identity"] == 1
+
+    markdown = "\n".join(performance_summary_lines("## 5) 訊號後績效驗證摘要", summary))
+    assert "| 5 日 | 2 | 1 | 50.00% |" in markdown
+    assert "| 觀察中 | 2 | 1 | 50.00% |" in markdown
+    assert "（1／2 筆可判定）" in markdown
+    assert "| 個股／收斂突破／風險趨避 | —（0／1） | —（0／1） | 100.00%（1／0） | —（0／1） |" in markdown
+    assert "費用、滑價及實際成交條件未計入" in markdown
 
 
 def test_legacy_list_with_bom_wins_over_markdown_and_retains_unknown_score(tmp_path):

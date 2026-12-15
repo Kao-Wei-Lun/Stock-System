@@ -30,7 +30,7 @@ try:
     from daily_report import rendering as report_rendering
     from daily_report import scoring as report_scoring
     from daily_report.data_assembly import assemble_source_data
-    from daily_report.validation import persist_and_validate_signals
+    from daily_report.validation import performance_summary_lines, persist_and_validate_signals
     from daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans, valid_long_thresholds
     from daily_report.decision import decision_lines, research_details, snapshot_id
     from daily_report.afterhours import evidence_memo_contract, fetch_report_context, report_memo, uses_evidence_memo
@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover - supports importing as scripts.ai_daily
     from scripts.daily_report import rendering as report_rendering
     from scripts.daily_report import scoring as report_scoring
     from scripts.daily_report.data_assembly import assemble_source_data
-    from scripts.daily_report.validation import persist_and_validate_signals
+    from scripts.daily_report.validation import performance_summary_lines, persist_and_validate_signals
     from scripts.daily_report.trade_plans import build_stock_plan, persist_plans, validate_prior_plans, valid_long_thresholds
     from scripts.daily_report.decision import decision_lines, research_details, snapshot_id
     from scripts.daily_report.afterhours import evidence_memo_contract, fetch_report_context, report_memo, uses_evidence_memo
@@ -2156,12 +2156,20 @@ def _candidate_for_ai(item: dict, validation_by_ticker: dict[str, dict], daily_r
         },
         "signal_status": validation.get("signal_status") or item.get("signal_status"),
         "latest_close": _round_float(validation.get("latest_close") or _candidate_latest_close(item)),
-        "breakout_price": _round_float(validation.get("breakout_price") or _candidate_breakout_price(item)),
+        "breakout_price": _round_float(_candidate_breakout_price(item) or validation.get("breakout_price")),
+        "breakout_validation_reference": {
+            "price": _round_float(validation.get("breakout_price")),
+            "signal_date": validation.get("breakout_reference_date"),
+        },
         "signal_low": _round_float(_candidate_signal_low(item)),
         "return_1d": item.get("return_1d"),
         "return_3d": item.get("return_3d"),
         "return_5d": item.get("return_5d"),
-        "historical_hit_rate": item.get("historical_status_hit_rate"),
+        "return_10d": item.get("return_10d"),
+        "performance_signal_date": item.get("performance_signal_date"),
+        "historical_hit_rate": item.get("historical_status_hit_rate", item.get("historical_type_hit_rate")),
+        "historical_status_sample_size": item.get("historical_status_sample_size", item.get("historical_type_sample_size")),
+        "historical_status_horizon_days": item.get("historical_status_horizon_days"),
         "kline_summary": cp.get("summary"),
         "kline_detail": _k_text(item),
         "chip": {
@@ -2881,9 +2889,9 @@ def _candidate_table_lines(title: str, candidates: list[dict]) -> list[str]:
     # candidate section is split into smaller bordered tables instead of one
     # very wide table. This preserves every score/detail while avoiding overflow.
     lines.append(
-        "| 類型 | 代號 | 名稱 | 族群/產業 | 潛伏總分 | 近1日績效 | 近3日績效 | 近5日績效 | 歷史同類型命中率 |"
+        "| 類型 | 代號 | 名稱 | 族群/產業 | 潛伏總分 | 訊號狀態 |"
     )
-    lines.append("|---|---|---|---|---:|---:|---:|---:|---:|")
+    lines.append("|---|---|---|---|---:|---|")
     for it in candidates:
         sector = it.get("sector") or it.get("industry") or "—"
         theme = _theme_text(it)
@@ -2898,26 +2906,27 @@ def _candidate_table_lines(title: str, candidates: list[dict]) -> list[str]:
                     _table_cell(it.get("name")),
                     _table_cell(sector, width=32),
                     _table_cell(_fmt_int(it.get("total_score"))),
-                    _table_cell(_pct_text(it.get("return_1d"))),
-                    _table_cell(_pct_text(it.get("return_3d"))),
-                    _table_cell(_pct_text(it.get("return_5d"))),
-                    _table_cell(
-                        f"{_pct_text(it.get('historical_type_hit_rate'))}"
-                        + (
-                            f" / 樣本數={_fmt_int(it.get('historical_type_sample_size'))}"
-                            if it.get("historical_type_sample_size")
-                            else ""
-                        )
-                    ),
+                    _table_cell(_signal_status_label(str(it.get("signal_status") or ""))),
                 ]
             )
             + " |"
         )
 
     lines.append("")
+    lines.extend([
+        "**各檔訊號後續收盤變化**",
+        "- 以表列訊號日收盤為基準。待成熟或缺資料以『—』表示，分組上漲占比另列於績效摘要。",
+        "| 代號 | 名稱 | 訊號日 | 1 日 | 3 日 | 5 日 | 10 日 |",
+        "|---|---|---|---:|---:|---:|---:|",
+    ])
+    for it in candidates:
+        cells = [it.get("ticker"), it.get("name"), it.get("performance_signal_date") or "—"]
+        cells.extend(_pct_text(it.get(f"return_{days}d")) for days in (1, 3, 5, 10))
+        lines.append("| " + " | ".join(_table_cell(value) for value in cells) + " |")
+    lines.append("")
     lines.append("**分項分數**")
     lines.append(
-        "| 名稱 | 價格分 | 突破分 | 量能分 | 法人籌碼分 | K線分 | API原始潛伏分 | K線分數 |"
+        "| 名稱 | 價格分 | 突破分 | 量能分 | 法人籌碼分 | K線分 | 初篩原始分（參考） | K線分數 |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|")
     for it in candidates:
@@ -3515,7 +3524,7 @@ def _signal_record_from_candidate(report_date: str, item: dict, validation: dict
         "instrument_type": _instrument_type(item),
         "signal_date": report_date,
         "close": _to_float(validation.get("latest_close")) or _candidate_latest_close(item),
-        "breakout_price": _to_float(validation.get("breakout_price")) or _candidate_breakout_price(item),
+        "breakout_price": _candidate_breakout_price(item) or _to_float(validation.get("breakout_price")),
         "signal_low": _candidate_signal_low(item),
         "ma20": _recent_metric(item, "ma20") or _to_float(item.get("ma20")),
         "signal_status": validation.get("signal_status") or "watch_only",
@@ -3571,6 +3580,11 @@ def _attach_signal_backtest_fields(
         row["return_3d"] = latest.get("return_3d")
         row["return_5d"] = latest.get("return_5d")
         row["return_10d"] = latest.get("return_10d")
+        row["performance_signal_date"] = latest.get("signal_date")
+        row["signal_status"] = status
+        row["historical_status_hit_rate"] = status_hit.get("hit_rate")
+        row["historical_status_sample_size"] = status_hit.get("sample_size")
+        row["historical_status_horizon_days"] = 5
         row["historical_type_hit_rate"] = status_hit.get("hit_rate")
         row["historical_type_sample_size"] = status_hit.get("sample_size")
         rows.append(row)
@@ -3578,42 +3592,7 @@ def _attach_signal_backtest_fields(
 
 
 def _signal_backtest_summary_lines(title: str, summary: dict, *, error: str | None = None) -> list[str]:
-    lines = [title]
-    if error:
-        lines.append(f"- 訊號後績效驗證暫時無法計算：{_table_cell(error, width=120)}")
-        lines.append("")
-        return lines
-    lines.append(
-        "| 今日候選數 | 近20日樣本交易日 | 已驗證訊號數 | 近20日平均1日命中率 | 近20日平均3日命中率 | 近20日平均5日命中率 | 近20日平均10日命中率 | 已確認上升趨勢平均報酬 | 突破失敗比例 |"
-    )
-    lines.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    lines.append(
-        "| "
-        + " | ".join(
-            [
-                _table_cell(_fmt_int(summary.get("today_signal_count"))),
-                _table_cell(_fmt_int(summary.get("lookback_signal_days"))),
-                _table_cell(_fmt_int(summary.get("evaluated_signal_count"))),
-                _table_cell(_pct_text(summary.get("avg_hit_1d"))),
-                _table_cell(_pct_text(summary.get("avg_hit_3d"))),
-                _table_cell(_pct_text(summary.get("avg_hit_5d"))),
-                _table_cell(_pct_text(summary.get("avg_hit_10d"))),
-                _table_cell(_pct_text(summary.get("confirmed_uptrend_avg_return"))),
-                _table_cell(_pct_text(summary.get("failed_breakout_ratio"))),
-            ]
-        )
-        + " |"
-    )
-    lines.append("")
-    lines.append("- 命中率只統計已有後續交易日可驗證的訊號；今日新訊號會先保存，等後續交易日再納入績效。")
-    lines.append("- 本節為訊號收盤後價格觀察，未扣執行成本，不等於可成交交易報酬。")
-    lines.append(f"- 樣本為近 {summary.get('lookback_signal_days', 0)} 個訊號交易日的逐筆日報紀錄，納入 {summary.get('evaluated_signal_count', 0)} 筆。")
-    for days, samples in summary.get("horizon_samples", {}).items():
-        lines.append(f"- {days}日：成熟{samples.get('mature', 0)}筆；尚未成熟／缺資料{samples.get('pending', 0)}筆。")
-    if summary.get("omitted_signal_count"):
-        lines.append(f"- 本次查詢預算外訊號{summary['omitted_signal_count']}筆，未納入統計。")
-    lines.append("")
-    return lines
+    return performance_summary_lines(title, summary, error=error)
 
 
 def _latest_row_on_or_before(rows: list[dict], target_date: str) -> tuple[int, dict] | None:
@@ -3715,18 +3694,18 @@ def _calculate_signal_validation(
 
         first_close = _to_float(first_signal_record.get("close")) or _to_float(first_row.get("close"))
         latest_close = _to_float(latest_row.get("close")) or _to_float(latest_signal_record.get("close"))
-        breakout_price = _to_float(latest_signal_record.get("breakout_price"))
-        if breakout_price is None:
-            breakout_price = _to_float(first_signal_record.get("breakout_price"))
-        if breakout_price is None:
-            breakout_price = _to_float(latest_row.get("high"))
         signal_low = _to_float(first_signal_record.get("signal_low")) or _to_float(first_row.get("low"))
         latest_ma20 = _ma_from_rows(daily_rows, latest_index, 20) if latest_index >= 0 else None
 
         if first_close is None or first_close <= 0 or latest_close is None or latest_close <= 0:
             continue
-        if breakout_price is None or breakout_price <= 0:
-            breakout_price = latest_close
+        # Keep the first known threshold in the rolling observation window.
+        # Comparing a close against its own new high cannot verify a breakout.
+        breakout_reference_date, breakout_price = next(
+            ((str(record['signal_date'])[:10], price) for record in records
+             if (price := _to_float(record.get('breakout_price'))) is not None and 0 < price < float('inf')),
+            (latest_trade_date, _to_float(latest_row.get('high')) or latest_close),
+        )
 
         period_rows = [
             row
@@ -3749,26 +3728,24 @@ def _calculate_signal_validation(
 
         running_high = first_close
         max_drawdown = 0.0
-        ever_broke = False
-        breakout_hold_days = 0
         for row in period_rows:
             high = _to_float(row.get("high")) or _to_float(row.get("close")) or running_high
             low = _to_float(row.get("low")) or _to_float(row.get("close")) or running_high
-            close = _to_float(row.get("close"))
             running_high = max(running_high, high)
             if running_high > 0:
                 max_drawdown = min(max_drawdown, ((low / running_high) - 1) * 100)
-            if close is not None and close > breakout_price:
-                ever_broke = True
 
-        for row in reversed(period_rows):
-            close = _to_float(row.get("close"))
+        post_reference_closes = [_to_float(row.get('close')) for row in period_rows
+                                 if (_parse_report_date(row.get('date')) or '') > breakout_reference_date]
+        ever_broke = any(close is not None and close > breakout_price for close in post_reference_closes)
+        breakout_hold_days = 0
+        for close in reversed(post_reference_closes):
             if close is not None and close > breakout_price:
                 breakout_hold_days += 1
             else:
                 break
 
-        breakout_confirmed = latest_close > breakout_price
+        breakout_confirmed = bool(post_reference_closes and latest_close > breakout_price)
         invalidated = False
         if signal_low is not None and latest_close < signal_low:
             invalidated = True
@@ -3782,7 +3759,7 @@ def _calculate_signal_validation(
             invalidated=invalidated,
             ever_broke=ever_broke,
             latest_close=latest_close,
-            breakout_price=breakout_price,
+            breakout_price=breakout_price if post_reference_closes else max(breakout_price, latest_close),
             signal_days_5=signal_days_5,
             breakout_hold_days=breakout_hold_days,
         )
@@ -3797,6 +3774,8 @@ def _calculate_signal_validation(
             "latest_signal_date": latest_signal_date,
             "latest_close": latest_close,
             "breakout_price": breakout_price,
+            "breakout_reference_date": breakout_reference_date,
+            "breakout_evidence_available": bool(post_reference_closes),
             "price_change_since_first_signal": price_change,
             "max_gain_after_signal": max_gain,
             "drawdown_after_signal": max_drawdown,
@@ -3836,7 +3815,7 @@ def _signal_validation_table_lines(title: str, rows: list[dict]) -> list[str]:
         lines.append("")
         return lines
     lines.append(
-        "| 代號 | 名稱 | 產業 | 近 3 日入選次數 | 近 5 日入選次數 | 第一次訊號日 | 最新收盤價 | 突破確認價 | 訊號後漲跌幅 | 最大漲幅 | 最大回落 | 狀態 | 觀察建議 |"
+        "| 代號 | 名稱 | 產業 | 近 3 日入選次數 | 近 5 日入選次數 | 第一次訊號日 | 最新收盤價 | 驗證參考價（訊號日） | 訊號後漲跌幅 | 最大漲幅 | 最大回落 | 狀態 | 觀察建議 |"
     )
     lines.append("|---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---|---|")
     for row in rows:
@@ -3851,7 +3830,7 @@ def _signal_validation_table_lines(title: str, rows: list[dict]) -> list[str]:
                     _table_cell(_fmt_int(row.get("signal_days_5"))),
                     _table_cell(row.get("first_signal_date")),
                     _table_cell(_fmt_num(row.get("latest_close"), 2)),
-                    _table_cell(_fmt_num(row.get("breakout_price"), 2)),
+                    _table_cell(f"{_fmt_num(row.get('breakout_price'), 2)}（{row.get('breakout_reference_date') or '日期待核對'}）"),
                     _table_cell(f"{_fmt_num(row.get('price_change_since_first_signal'), 2)}%"),
                     _table_cell(f"{_fmt_num(row.get('max_gain_after_signal'), 2)}%"),
                     _table_cell(f"{_fmt_num(row.get('drawdown_after_signal'), 2)}%"),

@@ -103,4 +103,14 @@ async def load_report_market_context(database, report_day: date, cutoff: datetim
         }
         if available:
             items.append({**card, 'metric_code': code})
-    return {**build_macro_summary(items), 'index_references': references}
+    required = {'VIX': 'value', 'US10Y': 'value', 'DXY': 'change_pct', 'SOX': 'change_pct', 'TWII': 'change_pct'}
+    present = {row['metric_code'] for row in items
+               if row.get('metric_code') in required and row.get(required[row['metric_code']]) is not None}
+    missing = sorted(required.keys() - present)
+    summary = build_macro_summary(items)
+    if missing:
+        summary.update(overall_risk='unknown', regime='unknown', trade_posture='standby',
+                       decision_hint='市場風險因子覆蓋不足，整體判讀待核對。')
+    return {**summary, 'index_references': references,
+            'risk_input_status': 'available' if not missing else 'partial' if present else 'unavailable',
+            'missing_risk_inputs': missing}

@@ -12,6 +12,7 @@ from typing import Callable
 
 SIGNAL_FILE_RE = re.compile(r"^signals_(\d{4}-\d{2}-\d{2})\.json$")
 REPORT_FILE_RE = re.compile(r"^ai_daily_tw_report_(\d{4}-\d{2}-\d{2})\.md$")
+PRICE_OBSERVATION_HORIZONS = (1, 3, 5, 10)
 
 
 def parse_date(value: object) -> str | None:
@@ -480,6 +481,18 @@ def _avg(values: list[float | None]) -> float | None:
     return sum(known) / len(known)
 
 
+def _price_observation_by_horizon(rows: list[dict]) -> dict[str, dict]:
+    observations = {}
+    for days in PRICE_OBSERVATION_HORIZONS:
+        mature = sum(row.get(f"return_{days}d") is not None for row in rows)
+        observations[str(days)] = {
+            "mature": mature,
+            "pending": len(rows) - mature,
+            "positive_price_return_pct": _known_rate(rows, f"hit_{days}d"),
+        }
+    return observations
+
+
 def summarize_backtests(backtests: list[dict], *, today_count: int, lookback_days: int = 20) -> dict:
     dates = sorted({str(row.get("signal_date")) for row in backtests if row.get("signal_date")})
     allowed_dates = set(dates[-lookback_days:])
@@ -510,18 +523,23 @@ def summarize_backtests(backtests: list[dict], *, today_count: int, lookback_day
     for row in independent:
         key=' / '.join(str(row.get(k) or 'unknown') for k in ('instrument_type','strategy_id','market_regime'))
         groups.setdefault(key,[]).append(row)
+    status_groups: dict[str, list[dict]] = {}
+    for row in recent:
+        status = str(row.get("signal_status") or "unknown")
+        status_groups.setdefault(status, []).append(row)
     return {
         'independent_events':{'count':len(independent),'duplicates':duplicates,
             'unknown_identity':len(legacy),'identity_basis':'first_known_setup',
-            'legacy_mature_counts':{str(h):sum(r.get(f'return_{h}d') is not None for r in legacy) for h in (1,3,5,10)},
-            'notice':'有型態識別碼者按首次出現歸戶。舊紀錄仍保留每日價格驗證。',
-            'groups':{k:{str(h):{'mature':sum(r.get(f'return_{h}d') is not None for r in rows),
-                               'pending':sum(r.get(f'return_{h}d') is None for r in rows),
-                               'positive_price_return_pct':_known_rate(rows,f'hit_{h}d')} for h in (1,3,5,10)} for k,rows in groups.items()}},
+            'legacy_mature_counts':{str(h):sum(r.get(f'return_{h}d') is not None for r in legacy) for h in PRICE_OBSERVATION_HORIZONS},
+            'notice':'有型態識別碼者依資料窗內首次出現歸戶。未能辨識型態者仍保留每日價格觀察。',
+            'groups':{key: _price_observation_by_horizon(rows) for key, rows in groups.items()}},
+        "status_cohorts": {
+            status: _price_observation_by_horizon(rows) for status, rows in status_groups.items()
+        },
         "horizon_samples": {
             str(days): {"mature": sum(row.get(f"return_{days}d") is not None for row in recent),
                         "pending": sum(row.get(f"return_{days}d") is None for row in recent)}
-            for days in (1, 3, 5, 10)
+            for days in PRICE_OBSERVATION_HORIZONS
         },
         "today_signal_count": today_count,
         "lookback_signal_days": min(len(allowed_dates), lookback_days),
@@ -532,6 +550,11 @@ def summarize_backtests(backtests: list[dict], *, today_count: int, lookback_day
         "avg_hit_10d": _known_rate(recent, "hit_10d"),
         "confirmed_uptrend_avg_return": _avg([row.get("return_5d") for row in confirmed]),
         "failed_breakout_ratio": (len(failed_rows) / len(known_failed_base) * 100) if known_failed_base else None,
+        "signal_invalidation": {
+            "reached": len(failed_rows),
+            "evaluable": len(known_failed_base),
+            "pending": len(recent) - len(known_failed_base),
+        },
     }
 
 

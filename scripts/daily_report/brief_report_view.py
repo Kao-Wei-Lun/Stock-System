@@ -78,6 +78,8 @@ def _market_summary(context, markdown):
     status = "，".join(word for word in (regime, risk) if word)
     if status:
         readings.append(f"{status}。")
+    elif market.get('risk_input_status') in {'partial', 'unavailable'}:
+        readings.append('整體風險待核對。')
     return " ".join(readings) or "大盤現貨與市場風險資料待核對。"
 
 

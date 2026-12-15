@@ -90,7 +90,8 @@ def test_full_view_combines_same_theme_and_displays_maturity_and_news_status():
     visible = html.split('<details class="source-fold">', 1)[0]
     assert visible.count('光電/LED') == 1 and '媒體報導' in visible
     assert '另有 1 筆原始新聞的標的代碼待核對' in visible and 'https://example.com/a' not in visible
-    assert 'https://example.com/a' in html and '659 筆價格觀察' in html and '601' in html
+    assert 'https://example.com/a' in html and '659 筆逐日價格觀察' in html and '601' in html
+    assert '收盤上漲占比' in html
     assert cash_index_reading('- 大盤（^TWII）收=41,252.01，漲跌=−288.03（−0.69%）') == (Decimal('41252.01'), Decimal('-0.69'))
     assert cash_index_reading('- 台股指數近月回穩 5.36%') is None
 
