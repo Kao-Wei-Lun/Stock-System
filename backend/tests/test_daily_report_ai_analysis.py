@@ -629,6 +629,40 @@ def test_missing_chip_profile_is_filled_from_chip_history(monkeypatch):
     assert "—" not in chip_text
 
 
+def test_frozen_chip_evidence_is_reused_across_report_views(monkeypatch):
+    cutoff = '2026-12-14T19:30:25+08:00'
+    report_date = '2026-12-14'
+    series = [
+        {'snapshot_date': f'2026-12-{day:02}', 'source': 'tpex_3itrade_hedge',
+         'institutional_net_buy_sell': 1000, 'foreign_net_buy_sell': 900,
+         'investment_trust_net_buy_sell': 10, 'dealer_net_buy_sell': 90}
+        for day in range(5, 15)
+    ]
+    urls = []
+
+    def fetch(url, *, timeout):
+        urls.append(url)
+        return {'report_date': report_date, 'cutoff': cutoff, 'series': series}
+
+    monkeypatch.setattr(report_tw, '_fetch_optional_json', fetch)
+    original = {'ticker': '4105.TWO', 'accumulation_profile': {'setup': 'test'}}
+    strong = {'ticker': '4105.two', 'momentum_rank_score': 201.4}
+    momentum_pool = {'ticker': '4105.TWO'}
+    unrelated = {'ticker': '2330.TW'}
+    token = report_tw.report_evidence.RUN.set({'report_date': report_date, 'analysis_cutoff': cutoff})
+    try:
+        report_tw._ensure_chip_profiles('http://test', [original, strong],
+                                        additional_views=[momentum_pool, unrelated])
+    finally:
+        report_tw.report_evidence.RUN.reset(token)
+
+    assert len(urls) == 1 and '/4105.TWO?' in urls[0]
+    assert report_tw._chip_text(original) == report_tw._chip_text(strong) == report_tw._chip_text(momentum_pool)
+    assert '法人5日5,000' in report_tw._chip_text(strong)
+    assert original['accumulation_profile']['setup'] == 'test'
+    assert 'accumulation_profile' not in unrelated
+
+
 def test_chip_text_reports_missing_data_without_double_dash():
     chip_text = report_tw._chip_text({"accumulation_profile": {"chip": {"institutional_streak": {}, "foreign_streak": {}}}})
 

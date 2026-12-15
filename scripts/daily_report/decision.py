@@ -27,13 +27,15 @@ def decision_lines(context, *, degraded=False, market_summary=None, move_details
         lines.insert(3, f'- 分析截止：{cutoff}。')
     if len(pending) > len(plans):
         lines.append(f"- 待核對 {len(pending) - len(plans)} 份計畫，價格缺漏或順序不成立，已省略價格條件。")
-    lines.extend(['', '| 股票 | 研究策略 | 觸發價 | 追價上限 | 失效價 | 有效期限 |',
+    lines.extend(['', '| 股票 | 日 K 研究策略 | 觸發價 | 追價上限 | 計畫失效價 | 有效期限 |',
                   '|---|---|---:|---:|---:|---|'])
     labels = {"stock_compression_breakout": "收斂突破", "stock_trend_pullback": "趨勢拉回再轉強"}
     for plan in plans[:5]:
         lines.append(f"| {security_label(plan, context)} | {labels.get(plan['strategy_id'], '研究')} | {plan['entry_trigger']:.2f} | {plan['max_entry_price']:.2f} | {plan['stop_price']:.2f} | 後續{plan['expiry_trading_bars']}根交易日K |")
     if not plans:
         lines.append("| — | 尚無合格計畫 | — | — | — | 等待資料或條件成立 |")
+    else:
+        lines.extend(['', '- 計畫失效價採近 3 個交易日最低價。型態參考低點另列於分級表。'])
     lines += ["", "- 強勢：觸及已記錄觸發價且未超過追價上限才列入後續觀察。震盪：未觸發續等，期限到即失效。轉弱：先觸及失效價即取消。未建立計畫者不推算價格。",
               "- 風險提醒：所有候選僅供觀察；歷史表現不保證未來收益，跳空與流動性可能擴大損失。", ""]
     if not move_details:

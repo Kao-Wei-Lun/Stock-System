@@ -527,7 +527,7 @@ def _k_trade_plan(item: dict) -> str:
         return "待核對：確認與失效價缺漏或順序不成立。"
     trigger_text = _fmt_num(trigger, 2)
     stop_text = _fmt_num(stop, 2)
-    return f"確認：突破{trigger_text}且量不縮；失敗：跌破{stop_text}"
+    return f"技術雷達確認：突破{trigger_text}且量不縮；技術參考：跌破{stop_text}"
 
 
 def _chip_text(item: dict) -> str:
@@ -717,25 +717,37 @@ def _merge_chip_profile(item: dict, chip: dict) -> None:
     item["accumulation_profile"] = ap
 
 
-def _ensure_chip_profiles(base_url: str, candidates: list[dict]) -> None:
-    seen: set[str] = set()
+def _ensure_chip_profiles(base_url: str, candidates: list[dict], *, additional_views=()) -> None:
+    by_ticker: dict[str, list[dict]] = {}
     run = report_evidence.RUN.get()
     for item in candidates:
-        ticker = str(item.get("ticker") or "").strip()
-        if not ticker or ticker in seen or (_has_chip_profile(item) and not run):
+        ticker = str(item.get("ticker") or "").strip().upper()
+        if ticker:
+            by_ticker.setdefault(ticker, []).append(item)
+    for item in additional_views:
+        ticker = str(item.get("ticker") or "").strip().upper()
+        if ticker in by_ticker:
+            by_ticker[ticker].append(item)
+
+    # A ticker can appear as a separate dict in several report tables. Read
+    # its cutoff-qualified evidence once and apply it before grading all views.
+    for ticker, views in by_ticker.items():
+        if not run and all(_has_chip_profile(item) for item in views):
             continue
-        seen.add(ticker)
         encoded = urllib.parse.quote(ticker, safe="")
         if run:
             query = report_evidence.report_query(run, kind='chips', limit=20)
             payload = _fetch_optional_json(f'{base_url}/api/reports/daily-tw/evidence/{encoded}?{query}', timeout=25)
             frozen = payload if report_evidence.is_frozen_response(payload, run) else {}
             chip = report_evidence.chip_evidence(frozen, run['report_date'])
-            item['accumulation_profile'] = {**(item.get('accumulation_profile') or {}), 'chip': chip}
+            for item in views:
+                item['accumulation_profile'] = {**(item.get('accumulation_profile') or {}), 'chip': dict(chip)}
         else:
             payload = _fetch_optional_json(f'{base_url}/api/tw/chips/{encoded}/history?days=20', timeout=25)
             if isinstance(payload, dict):
-                _merge_chip_profile(item, _chip_profile_from_history_payload(payload))
+                chip = _chip_profile_from_history_payload(payload)
+                for item in views:
+                    _merge_chip_profile(item, chip)
 
 
 def _candidates_with_names(base_url: str, candidates_raw: list[object]) -> list[dict]:
@@ -2833,7 +2845,7 @@ def _ma5_walk_table_lines(title: str, candidates: list[dict]) -> list[str]:
         latest_low = profile.get("latest_low")
         action = (
             f"續強確認：突破{_fmt_num(latest_high, 2)}且收盤守MA5；"
-            f"失敗：跌破MA5 {_fmt_num(profile.get('ma5'), 2)} 或前低 {_fmt_num(latest_low, 2)}"
+            f"均線觀察轉弱：跌破MA5 {_fmt_num(profile.get('ma5'), 2)} 或前低 {_fmt_num(latest_low, 2)}"
         )
         lines.append(
             "| "
@@ -2971,10 +2983,11 @@ def _graded_candidate_table_lines(title: str, candidates: list[dict], *, limit: 
     lines.append("| 等級 | 說明 | 操作重點 |")
     lines.append("|---|---|---|")
     lines.append("| A | 主題、量價、籌碼與 K 線結構同時較完整，且風險旗標較少。 | 優先觀察是否完成觸發價與量能確認；未確認仍不追價。 |")
-    lines.append("| B | 條件具備但仍有一到兩項需要確認，例如尚未收過突破價、族群廣度不足或歷史命中率偏保守。 | 等隔日收盤確認與失敗線防守；確認前只列觀察。 |")
+    lines.append("| B | 條件具備但仍有一到兩項需要確認，例如尚未收過突破價、族群廣度不足或歷史命中率偏保守。 | 等隔日收盤確認，並核對型態參考低點。 |")
     lines.append("| C | 有題材或技術轉強線索，但分數、籌碼、K 線或風險條件不夠完整。 | 放在雷達名單，等待補量、補籌碼或回測支撐後再升級。 |")
     lines.append("")
-    lines.append("| 等級 | 類型 | 代號 | 名稱 | 主題 | 優先分 | 觸發價 | 失敗線 | 觀察理由 | 風險旗標 |")
+    lines.append("- 本表高低點用於分級與型態觀察；研究計畫的失效價見前置摘要。")
+    lines.append("| 等級 | 類型 | 代號 | 名稱 | 主題 | 優先分 | 型態參考高點 | 型態參考低點 | 觀察理由 | 風險旗標 |")
     lines.append("|---|---|---|---|---|---:|---:|---:|---|---|")
     for item in visible:
         trigger = _candidate_breakout_price(item)
@@ -4012,13 +4025,8 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     ma5_walk_candidates = _ma5_walk_stock_rows(base_url, profiled_common_pool, limit=15, scan_limit=ma5_scan_limit)
     _ensure_chip_profiles(
         base_url,
-        _dedupe_candidates(
-            selected_stocks
-            + selected_etfs
-            + strong_stock_candidates
-            + bullish_stock_candidates
-            + ma5_walk_candidates
-        ),
+        selected_stocks + selected_etfs + strong_stock_candidates + bullish_stock_candidates + ma5_walk_candidates,
+        additional_views=candidates + profiled_common_pool,
     )
     strong_stock_candidates = _attach_candidate_scores(strong_stock_candidates)
     bullish_stock_candidates = _attach_candidate_scores(bullish_stock_candidates)
