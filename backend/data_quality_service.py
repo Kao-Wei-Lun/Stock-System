@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone, time, timedelta
 from zoneinfo import ZoneInfo
 from cache import AsyncTTLCache
+from data_runtime_health import feed_checks
 from typing import Any
 
 from market_freshness import is_at_least_as_recent, market_aware_freshness
@@ -104,6 +105,8 @@ class DataQualityService:
             ),
             **scheduler_summary,
         )
+
+        components.update(feed_checks(scheduler_summary, reference))
 
         if self.backup_status_provider is None:
             components["backups"] = _component(

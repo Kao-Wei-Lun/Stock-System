@@ -198,6 +198,9 @@ const COMPONENT_NAMES = {
   stock_report_data: "普通股日報資料",
   futures_recorder: "期貨 1 分 K",
   flow_storage: "行情封存容量",
+  market_snapshot: "兩市快照驗證",
+  market_intervals: "盤中成交額區間",
+  buy_sell_pressure: "買賣力道",
 };
 
 function componentName(key) {

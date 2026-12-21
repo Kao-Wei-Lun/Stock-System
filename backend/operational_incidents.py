@@ -14,6 +14,8 @@ import re
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
+from data_runtime_health import feed_checks
+
 
 _SOURCE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _DELIVERY_KEY = re.compile(r"^[0-9a-f]{64}$")
@@ -125,6 +127,12 @@ def _job_observations(summary: dict, now: datetime):
         yield Observation(f"data:{part}", recorded_at, unhealthy(details[field]), title, message,
                           "收集或分析會依既有盤中排程再次執行。" if running else "請核對排程與行情來源狀態。",
                           action="automatic" if running else "manual")
+
+    for key, item in feed_checks(summary, now).items():
+        title = {'market_snapshot': '市場快照驗證異常', 'market_intervals': '成交額區間資料不足',
+                 'buy_sell_pressure': '買賣力道資料異常'}[key]
+        yield Observation(f"data:{key}", _stamp(item['as_of']), item['status'] == 'warning',
+                          title, item['label'], '請查看系統設定與市場資料涵蓋率。')
 
     paper = jobs.get("paper-bot-ledger-and-expiry", {})
     persisted = paper.get("details", {}).get("output", {}).get("persistence_failures")

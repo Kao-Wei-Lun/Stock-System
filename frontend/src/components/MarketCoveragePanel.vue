@@ -59,7 +59,7 @@
       <div v-if="data.source_errors?.length || data.flow_source_errors?.length" class="coverage-alert" role="status">
         <strong>本次採樣有異常</strong>
         <p v-for="(failure,index) in data.source_errors || []" :key="index">{{ componentLabel(failure.component) }}：{{ errorLabel(failure.error_type) }}</p>
-        <p v-for="market in data.flow_source_errors || []" :key="market">{{ componentLabel(market) }}：區間來源未通過時間或格式檢查。</p>
+        <p v-for="market in data.flow_source_errors || []" :key="market">{{ componentLabel(market) }}：{{ rejectionLabel(data.flow_source_rejections?.[market]) }}</p>
       </div>
       <div class="stream-coverage"><div><strong>重點股票串流</strong><p>候選最多 20 檔，含暫留追蹤最多 30 檔；並非全市場逐筆資料。</p></div><div><span>採樣時訂閱</span><strong>{{ count(data.stream?.healthy) }}<small> 健康 / {{ count(data.stream?.assigned) }} 已分配 / {{ count(data.stream?.desired) }} 需求</small></strong></div></div>
       <p class="coverage-note">訂閱確認不等於實際收到資料：{{ count(data.stream?.received) }} 檔已收到本次訂閱訊息，{{ count(data.stream?.fresh_count) }} 檔在 {{ data.stream?.freshness_seconds ?? '—' }} 秒內更新。疏量成交可能暫無新訊息；收到訊息也不代表買賣側別完整。</p>
@@ -72,6 +72,21 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { secureFetch } from '../utils/lanAccess';
 const data=ref({}),error=ref(null),loading=ref(false),window=ref('5'),now=ref(Date.now());
+function rejectionLabel(details) {
+  if (details?.reason === 'future_snapshot' && Number.isFinite(details.source_minus_local_seconds)) {
+    return `快照比主機快 ${details.source_minus_local_seconds.toFixed(2)} 秒，請核對 Windows 自動校時與行情時間。`;
+  }
+  return ({
+    missing_snapshot: '尚未取得市場快照。',
+    wrong_market: '快照與請求的市場不符。',
+    wrong_session_date: '快照日期與交易日不符。',
+    invalid_timestamp: '來源時間無法辨識。',
+    outside_session: '來源時間超出採樣時段。',
+    expired_snapshot: '快照已超過三分鐘。',
+    invalid_rows: '快照缺少報價清單。',
+    invalid_frame: '快照欄位或封存格式異常。',
+  })[details?.reason] || '區間來源未通過時間或格式檢查。';
+}
 const old=computed(()=>!data.value.as_of || !Number.isFinite(Date.parse(data.value.as_of)) || now.value-Date.parse(data.value.as_of)>180000 || Date.parse(data.value.as_of)>now.value || data.value.stale);
 const historical=computed(()=>['closed','outside_session'].includes(data.value.session));
 const stateLabel=computed(()=>error.value ? '無法更新' : !data.value.as_of ? '等待採樣' : historical.value ? '歷史採樣' : old.value ? '資料過期' : ({available:'資料可用',partial:'部分可用',stale:'來源待更新',waiting:'等待採樣',historical:'交易時段未確認'})[data.value.status] || '等待確認');

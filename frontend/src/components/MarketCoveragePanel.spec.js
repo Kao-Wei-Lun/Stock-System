@@ -12,6 +12,17 @@ const response=value=>({ok:true,json:async()=>structuredClone(value)});
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
 describe('MarketCoveragePanel',()=>{
+  it('explains the measured time difference without labeling it a connection outage', async () => {
+    const value = payload();
+    value.flow_source_errors = ['TSE'];
+    value.flow_source_rejections = { TSE: {reason: 'future_snapshot', source_minus_local_seconds: 3.842} };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(value)));
+    const wrapper = mount(MarketCoveragePanel);
+    await flushPromises();
+    expect(wrapper.text()).toContain('快照比主機快 3.84 秒');
+    expect(wrapper.text()).toContain('Windows 自動校時');
+    wrapper.unmount();
+  });
   it('shows sampled delivery counts separately from snapshot freshness',async()=>{
     const value=payload();Object.assign(value.stream,{received:3,fresh_count:2,fresh:true,freshness_seconds:30});
     vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response(value)));

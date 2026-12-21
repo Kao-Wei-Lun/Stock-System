@@ -52,12 +52,15 @@ def summarize(ready, scheduler, state=None, restart=None):
     active, total = count(scheduler.get('active_count')), count(scheduler.get('task_count'))
     failed = count(scheduler.get('failed_count')) + count(scheduler.get('unexpected_stopped_count'))
     business_failed=count(scheduler.get('business_failed_count'))
+    feed_warnings = [key for key, item in (scheduler.get('data_health') or {}).get('feeds', {}).items()
+                     if item.get('status') == 'warning' and key in
+                     ('market_snapshot', 'market_intervals', 'buy_sell_pressure')]
     scheduler_ok = bool(scheduler.get('running') and total > 0 and active == total and not failed and not business_failed)
     api_ok = ready.get('ready') is True
     # An alive process, old health file, or HTTP 200 alone is not service health.
     if not api_ok or database.get('connected') is not True or frontend.get('available') is not True:
         status = 'error'
-    elif not scheduler_ok or ready.get('degraded') or provider.get('state') in {'scheduled','running','failed','cancelled'}:
+    elif feed_warnings or not scheduler_ok or ready.get('degraded') or provider.get('state') in {'scheduled','running','failed','cancelled'}:
         status = 'warning'
     else:
         status = 'healthy'
@@ -68,6 +71,7 @@ def summarize(ready, scheduler, state=None, restart=None):
         'provider_state':provider.get('state','unknown'),
         'scheduler_ok':scheduler_ok, 'active_tasks':active, 'total_tasks':total, 'failed_tasks':failed,
         'business_failed_jobs':business_failed,
+        'feed_warnings':feed_warnings,
         'recorded_backend_pid':count(state.get('process_pid')) or None,
         'started_at':state.get('started_at'), 'crash_restarts':count(state.get('restart_count')),
         'last_restart_at':restart.get('completed_at'),
@@ -100,6 +104,7 @@ def status_line(snapshot, ascii_only=False):
                 f"UI: {'OK' if snapshot['frontend_available'] else 'unknown'} | "
                 f"Jobs: {snapshot['active_tasks']}/{snapshot['total_tasks']} "
                 f"task errors: {snapshot['failed_tasks']} job failures: {snapshot.get('business_failed_jobs',0)}"
+                + (f" | Data: {', '.join(snapshot['feed_warnings'])}" if snapshot.get('feed_warnings') else "")
                 + (f" | Watchdog: {guard['status']} ({guard['code']})" if guard else ""))
     label = {'healthy':'正常','warning':'需注意','error':'尚未就緒／無法連線'}[snapshot['status']]
     return (f"[{local_time(snapshot['checked_at'])}] {label} | "
@@ -107,6 +112,7 @@ def status_line(snapshot, ascii_only=False):
             f"資料庫：{'正常' if snapshot['database_connected'] else '無法確認'} | "
             f"前端：{'可用' if snapshot['frontend_available'] else '無法確認'} | "
             f"排程：{snapshot['active_tasks']}/{snapshot['total_tasks']} 異常 {snapshot['failed_tasks']} 工作失敗 {snapshot.get('business_failed_jobs',0)}"
+            + (f" | 行情異常：{len(snapshot['feed_warnings'])} 項" if snapshot.get('feed_warnings') else "")
             + (f" | 獨立監測：{guard['message']}" if guard else ""))
 
 

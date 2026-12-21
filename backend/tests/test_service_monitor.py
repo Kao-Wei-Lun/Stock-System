@@ -14,6 +14,14 @@ def scheduler():
     return {'running':True,'active_count':18,'task_count':18,'failed_count':0,'unexpected_stopped_count':0}
 
 
+def test_healthy_process_can_still_report_market_data_rejections():
+    summary = scheduler()
+    summary['data_health'] = {'feeds': {'market_snapshot': {'status': 'warning'}}}
+    result = monitor.summarize(ready(), summary)
+    assert result['status'] == 'warning' and result['scheduler_ok']
+    assert 'market_snapshot' in monitor.status_line(result, ascii_only=True)
+
+
 def test_stale_process_record_cannot_hide_outage_and_next_sample_recovers(tmp_path):
     (tmp_path/'backend-service.json').write_text(json.dumps({'process_pid':123,'health':{'status':'healthy'}}))
     down = monitor.collect_snapshot(tmp_path,lambda path: {})
