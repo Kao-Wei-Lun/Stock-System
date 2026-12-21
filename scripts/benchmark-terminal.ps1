@@ -198,8 +198,19 @@ try {
 }
 finally { $warmClient.Dispose() }
 
-$commit = (& git -C $repoRoot rev-parse HEAD 2>$null)
-if ($LASTEXITCODE -ne 0) { $commit = $null }
+$commit = $null
+# Exported installations may have neither a Git checkout nor Git on PATH.
+if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
+    try {
+        $candidate = & git -C $repoRoot rev-parse --verify HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $candidate -match '^[0-9a-f]{40}([0-9a-f]{24})?$') {
+            $commit = $candidate
+        }
+    } catch {
+        # Optional revision metadata must not discard completed measurements.
+        $commit = $null
+    }
+}
 $result = [ordered]@{
     schema_version = 1
     measured_at = (Get-Date).ToString("o")

@@ -2,6 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import threading
 
@@ -25,7 +26,7 @@ class _BenchmarkHandler(BaseHTTPRequestHandler):
         return
 
 
-def _run_script(*args):
+def _run_script(*args, script=SCRIPT):
     return subprocess.run(
         [
             "powershell",
@@ -33,7 +34,7 @@ def _run_script(*args):
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            str(SCRIPT),
+            str(script),
             *map(str, args),
         ],
         cwd=ROOT,
@@ -107,4 +108,24 @@ def test_benchmark_fails_clearly_when_api_is_unavailable(tmp_path):
     assert result.returncode != 0
     assert "Benchmark request failed" in (result.stderr + result.stdout)
     assert not output.exists()
+
+
+def test_exported_benchmark_does_not_require_git(tmp_path):
+    script = tmp_path / 'scripts' / SCRIPT.name
+    script.parent.mkdir()
+    shutil.copyfile(SCRIPT, script)
+    output = tmp_path / 'benchmark.json'
+    with ThreadingHTTPServer(('127.0.0.1', 0), _BenchmarkHandler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            result = _run_script(
+                '-BaseUrl', f'http://127.0.0.1:{server.server_port}',
+                '-ColdRuns', '1', '-WarmRuns', '1', '-OutputPath', output, script=script,
+            )
+        finally:
+            server.shutdown()
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(output.read_text(encoding='utf-8-sig'))
+    assert payload['git_commit'] is None
+    assert payload['summary']['warm']['count'] == 1
 

@@ -1,8 +1,30 @@
 import json
 
-from operations_evidence import snapshot
+from operations_evidence import snapshot, _startup_revision
 from service_supervisor import LocalServiceSupervisor
 from test_service_supervisor import settings, FakeClock, ProcessFactory
+
+
+def test_startup_revision_without_git_access(tmp_path, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise PermissionError()
+
+    monkeypatch.setattr('operations_evidence.subprocess.check_output', unavailable)
+    assert _startup_revision(tmp_path) == 'unknown'
+    git = tmp_path / '.git'
+    refs = git / 'refs/heads/codex'
+    refs.mkdir(parents=True)
+    (git / 'HEAD').write_text('ref: refs/heads/codex/main\n')
+    (git / 'packed-refs').write_text('a' * 40 + ' refs/heads/codex/main\n')
+    assert _startup_revision(tmp_path) == 'a' * 40
+    (refs / 'main').write_text('b' * 40)
+    assert _startup_revision(tmp_path) == 'b' * 40
+    (refs / 'main').write_text('invalid revision')
+    assert _startup_revision(tmp_path) == 'unknown'
+    (git / 'HEAD').write_text('c' * 40)
+    assert _startup_revision(tmp_path) == 'c' * 40
+    (git / 'HEAD').write_text('ref: refs/heads/../../HEAD')
+    assert _startup_revision(tmp_path) == 'unknown'
 
 
 def test_clean_unrequested_exit_retries_with_bounded_breaker(tmp_path):
