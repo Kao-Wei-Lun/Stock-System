@@ -100,6 +100,44 @@ async def test_bls_fallback_preserves_official_identity_and_denial():
 
 
 @pytest.mark.anyio
+async def test_denied_calendar_lists_only_current_official_alternatives(tmp_path):
+    from market_news_service import MarketNewsService
+
+    service = MarketNewsService(tmp_path / 'archive.sqlite')
+    now = datetime.now(timezone.utc)
+    future = now + timedelta(days=8)
+    request = httpx.Request('GET', sources.BLS)
+    denied = httpx.HTTPStatusError('denied', request=request, response=httpx.Response(403, request=request))
+    service.register('bls', AsyncMock(side_effect=denied), label='BLS', markets=['US'], interval=86400)
+    common = {'kind': 'event', 'title': 'Consumer Price Index for October 2026',
+              'url': 'https://www.dol.gov/test', 'event_date': future.date().isoformat()}
+    service.register('dol_bls', AsyncMock(return_value=[{**common, 'event_time':future.isoformat()}]),
+                     label='DOL', markets=['US'])
+    service.register('omb_pfei', AsyncMock(return_value=[{**common, 'release_series':'cpi'}]),
+                     label='OMB', markets=['US'])
+    result = await service.refresh()
+    assert result['status'] == 'partial' and result['healthy_sources'] == 2
+    bls = result['sources'][0]
+    assert bls['status'] == 'failed' and bls['error'] == 'HTTP 403'
+    assert bls['next_scheduled_check_at'] > bls['retry_at']
+    assert bls['alternative_sources'] == ['dol_bls', 'omb_pfei']
+    dol, omb = bls['calendar_alternatives']
+    assert dol['upcoming'] == [{'series':'cpi', 'date':common['event_date'], 'time':future.isoformat()}]
+    assert omb['upcoming'] == [{'series':'cpi', 'date':common['event_date'], 'time':None}]
+    assert (await service.status())['sources'][0]['calendar_alternatives'] == bls['calendar_alternatives']
+    service.store.set_source('dol_bls', {'status':'no_results', 'counts':{'fetched':0}})
+    service.store.set_source('omb_pfei', {'status':'available', 'counts':{'fetched':1},
+                             'labor_dates':[{'series':'cpi','date':'2000-01-01','time':None}]})
+    updated = (await service.status(refresh_complete=True))['sources'][0]
+    assert updated['calendar_alternatives'] == [] and updated['alternative_sources'] == []
+    # Older caches can report successful collection without inventing specific dates.
+    service.store.set_source('dol_bls', {'status':'available', 'counts':{'fetched':2}})
+    updated = (await service.status(refresh_complete=True))['sources'][0]
+    assert updated['calendar_alternatives'][0]['upcoming'] == []
+    assert updated['alternative_sources'] == ['dol_bls']
+
+
+@pytest.mark.anyio
 async def test_transient_retry_but_never_retry_denial_or_rate_limit(monkeypatch):
     call=AsyncMock(side_effect=[httpx.ConnectTimeout('temporary'),'success'])
     monkeypatch.setattr(sources,'_download_once',call)

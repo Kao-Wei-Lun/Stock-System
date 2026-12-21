@@ -5,10 +5,54 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from email.utils import parsedate_to_datetime
 from time import monotonic
+from zoneinfo import ZoneInfo
 
 from market_intelligence_store import MarketIntelligenceStore, utc
+from omb_calendar import bls_release_key
 
 ROOT = Path(__file__).resolve().parents[1]
+LABOR_CALENDARS = ('dol_bls', 'omb_pfei')
+
+
+def _labor_dates(source, items):
+    """Keep the latest fetch's actual dates, separate from historical revisions."""
+    releases = []
+    for item in items:
+        if source == 'dol_bls':
+            key = bls_release_key(item)
+            if not key or not item.get('event_time'):
+                continue
+            series = key[0]
+            stamp = utc(item['event_time'])
+        else:
+            series = item.get('release_series')
+            stamp = None
+        if series in ('employment', 'cpi', 'ppi') and item.get('event_date'):
+            releases.append({'series': series, 'date': item['event_date'], 'time': stamp})
+    return releases
+
+
+def _labor_alternatives(sources, now):
+    # A successful empty poll or an expired calendar cannot cover a missed feed.
+    # For old source states retain fetched counts, without inferring future dates.
+    today = now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
+    alternatives = []
+    for source in sources:
+        if source['source'] not in LABOR_CALENDARS or source['status'] != 'available':
+            continue
+        fetched = (source.get('counts') or {}).get('fetched', 0)
+        if not fetched:
+            continue
+        releases = source.get('labor_dates')
+        upcoming = {}
+        for row in sorted(releases or [], key=lambda r: r['time'] or r['date']):
+            if (row['time'] >= utc(now) if row['time'] else row['date'] >= today):
+                upcoming.setdefault(row['series'], row)
+        if releases is not None and not upcoming:
+            continue
+        alternatives.append({'source': source['source'], 'coverage': source['coverage'],
+                             'fetched': fetched, 'upcoming': list(upcoming.values())})
+    return alternatives
 
 
 class MarketNewsService:
@@ -63,6 +107,8 @@ class MarketNewsService:
                     if self.enricher:
                         items = await self.enricher(items)
                 finished = datetime.now(timezone.utc)
+                if source in LABOR_CALENDARS:
+                    dates = _labor_dates(source, items)
                 stats = await run_io('news-write', self.store.ingest, source, items, now=finished)
                 for key, value in stats.items():
                     totals[key] += value
@@ -70,6 +116,8 @@ class MarketNewsService:
                              counts=stats, failures=0, error=None, retry_at=None, error_detail=None,
                              retrieval_methods=sorted({r['retrieval_method'] for r in items if r.get('retrieval_method')}),
                              fallback_used=any(r.get('retrieval_method')=='official_html' for r in items))
+                if source in LABOR_CALENDARS:
+                    state['labor_dates'] = dates
             except Exception as exc:
                 totals['failed'] += 1
                 response = getattr(exc, 'response', None)
@@ -146,7 +194,16 @@ class MarketNewsService:
             if source['source']=='yahoo_market':
                 source['alternative_sources']=[k for k in ('cna_finance','twse_news') if k in healthy_ids]
             if source['source']=='bls':
-                source['alternative_sources']=[key for key in ('dol_bls','omb_pfei') if key in healthy_ids]
+                alternatives = _labor_alternatives(sources, now)
+                source['alternative_sources'] = [row['source'] for row in alternatives]
+                if source['status'] in ('failed', 'stale', 'no_results'):
+                    source['calendar_alternatives'] = alternatives
+                    if source.get('checked_at'):
+                        scheduled = datetime.fromisoformat(source['checked_at']) + timedelta(
+                            seconds=source['interval_seconds'])
+                        source['next_scheduled_check_at'] = max(utc(scheduled), source.get('retry_at') or '')
+        for source in sources:
+            source.pop('labor_dates', None)
         running = not refresh_complete and self._task is not None and not self._task.done()
         healthy = sum(s['status'] in ('available', 'no_results') for s in sources)
         return {'status': 'refreshing' if running else 'not_synced' if not sources or not states else
