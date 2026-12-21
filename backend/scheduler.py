@@ -316,21 +316,36 @@ async def automatic_mysql_backup_loop(
     get_backup_status,
     interval_hours: float,
     initial_delay_seconds: float,
+    max_age_hours: float | None = None,
     record_result=None,
     logger: logging.Logger | None = None,
+    sleep=asyncio.sleep,
 ) -> None:
     """Keep a recent verified backup without blocking the event loop."""
     log = logger or logging.getLogger(__name__)
+    interval_seconds = max(60.0, float(interval_hours) * 3600.0)
+    if max_age_hours is not None:
+        interval_seconds = min(interval_seconds, max(60.0, float(max_age_hours) * 3600.0))
     if initial_delay_seconds > 0:
-        await asyncio.sleep(initial_delay_seconds)
+        await sleep(initial_delay_seconds)
     while True:
         started = time.perf_counter()
+        next_check_seconds = min(interval_seconds, 3600.0)
         try:
             status = await asyncio.to_thread(get_backup_status)
+            age_hours = _safe_float(status.get("age_hours"))
             created = None
-            if not status.get("healthy"):
+            # A healthy backup can already be due. The health warning allows
+            # extra time for verification and is not the backup cadence.
+            if not status.get("healthy") or (age_hours is not None and age_hours * 3600.0 >= interval_seconds):
                 created = await asyncio.to_thread(create_backup)
                 status = await asyncio.to_thread(get_backup_status)
+                if not status.get("healthy") or (created or {}).get("verified") is False:
+                    raise RuntimeError("Automatic MySQL backup did not produce a verified current backup")
+                age_hours = _safe_float(status.get("age_hours"))
+            next_check_seconds = interval_seconds
+            if age_hours is not None:
+                next_check_seconds = max(60.0, interval_seconds - age_hours * 3600.0)
             details = {
                 "created": bool(created),
                 "backup_id": (created or status).get("backup_id"),
@@ -351,7 +366,7 @@ async def automatic_mysql_backup_loop(
                     error=str(exc),
                 )
             log.exception("Automatic MySQL backup failed: %s", exc)
-        await asyncio.sleep(max(60.0, float(interval_hours) * 3600.0))
+        await sleep(next_check_seconds)
 
 
 async def startup_download(
@@ -1545,6 +1560,7 @@ class BackgroundScheduler:
                     get_backup_status=self._deps.get_mysql_backup_status,
                     interval_hours=self._settings.auto_backup_interval_hours,
                     initial_delay_seconds=self._settings.auto_backup_initial_delay_seconds,
+                    max_age_hours=self._settings.auto_backup_max_age_hours,
                     record_result=self.record_job_result,
                     logger=self._log,
                 ),

@@ -207,6 +207,67 @@ async def test_automatic_backup_creates_stale_backup_and_records_success():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("previous_age_hours", "expected_created", "expected_delay"),
+    [(24.53, True, 24 * 3600), (20, False, 4 * 3600)],
+)
+async def test_automatic_backup_uses_due_time_before_health_warning(
+    previous_age_hours, expected_created, expected_delay,
+):
+    created = []
+    delays = []
+
+    def get_status():
+        return {"healthy": True, "age_hours": 0 if created else previous_age_hours}
+
+    def create_backup():
+        created.append(True)
+        return {"verified": True}
+
+    async def sleep_until_next_check(seconds):
+        delays.append(seconds)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await automatic_mysql_backup_loop(
+            create_backup=create_backup,
+            get_backup_status=get_status,
+            interval_hours=24,
+            max_age_hours=36,
+            initial_delay_seconds=0,
+            sleep=sleep_until_next_check,
+        )
+
+    assert bool(created) is expected_created
+    assert delays == [expected_delay]
+
+
+@pytest.mark.anyio
+async def test_automatic_backup_retries_when_no_verified_backup_is_published():
+    failures = []
+    delays = []
+
+    async def sleep_until_next_check(seconds):
+        delays.append(seconds)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await automatic_mysql_backup_loop(
+            create_backup=lambda: {"verified": False},
+            get_backup_status=lambda: {"healthy": False},
+            interval_hours=24,
+            initial_delay_seconds=0,
+            record_result=lambda name, **result: failures.append((name, result)),
+            sleep=sleep_until_next_check,
+        )
+
+    assert len(failures) == 1
+    assert failures[0][0] == "mysql-auto-backup"
+    assert failures[0][1]["success"] is False
+    assert delays == [3600]
+
+
+@pytest.mark.anyio
 async def test_scheduler_health_exposes_failed_task_details():
     async def fail():
         raise RuntimeError("scheduled failure")
