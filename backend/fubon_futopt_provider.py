@@ -9,6 +9,7 @@ from cache import AsyncTTLCache
 from data_fetcher import normalize_ticker
 from futopt_session import resolve_futopt_session
 from fubon_quote_provider import build_fubon_quote_payload
+from history_diagnostics import failure_details
 from fubon_symbols import (
     derive_futopt_product_query,
     is_exact_futopt_contract,
@@ -327,32 +328,42 @@ class FubonFutoptProvider:
         if not timeframe:
             raise ValueError(f"Unsupported futopt interval '{normalized_interval}'")
 
-        resolve_session = "REGULAR" if session.upper() == "ALL" else session
+        # Resolve continuous symbols against the same live session as the
+        # websocket. After midnight the next regular roster can still be empty,
+        # and during a roll it can point to a different contract.
+        resolve_session = "AUTO" if session.upper() == "ALL" else session
         resolved = await self.resolve_contract(symbol, session=resolve_session)
         if not resolved:
+            if is_futopt_base_alias(symbol):
+                raise RuntimeError(f"期貨近月合約名冊沒有 {symbol} 的有效對應")
             return None
 
+        session_errors = {}
         if session.upper() == "ALL":
             import asyncio
-            res_regular, res_afterhours = await asyncio.gather(
-                self._manager.fetch_futopt_intraday_candles(
-                    resolved["resolved_symbol"],
-                    timeframe=timeframe,
-                    session="REGULAR",
-                ),
-                self._manager.fetch_futopt_intraday_candles(
-                    resolved["resolved_symbol"],
-                    timeframe=timeframe,
-                    session="AFTERHOURS",
-                ),
-                return_exceptions=True
+            sessions = ("REGULAR", "AFTERHOURS")
+            replies = await asyncio.gather(
+                *(self._manager.fetch_futopt_intraday_candles(
+                    resolved["resolved_symbol"], timeframe=timeframe, session=part
+                ) for part in sessions),
+                return_exceptions=True,
             )
-
-            rows_regular = _rows_from_futopt_candles(res_regular if isinstance(res_regular, dict) else None)
-            rows_afterhours = _rows_from_futopt_candles(res_afterhours if isinstance(res_afterhours, dict) else None)
-
-            all_rows = sorted(rows_regular + rows_afterhours, key=lambda x: x["date"])
-            rows = _filter_rows_by_period(all_rows, period)
+            # Keep valid bars from either session without treating a failed
+            # leg as an empty successful response or exposing SDK credentials.
+            all_rows = []
+            for part, reply in zip(sessions, replies):
+                if isinstance(reply, asyncio.CancelledError):
+                    raise reply
+                if isinstance(reply, Exception):
+                    session_errors[part] = failure_details(reply)["error_category"]
+                elif not isinstance(reply, dict) or not isinstance(reply.get("data"), list):
+                    session_errors[part] = "unavailable"
+                else:
+                    all_rows.extend(_rows_from_futopt_candles(reply))
+            if session_errors and not all_rows:
+                failures = ", ".join(f"{part}={reason}" for part, reason in session_errors.items())
+                raise RuntimeError(f"Fubon futures candles unavailable ({failures})")
+            rows = _filter_rows_by_period(sorted(all_rows, key=lambda row: row["date"]), period)
         else:
             response = await self._manager.fetch_futopt_intraday_candles(
                 resolved["resolved_symbol"],
@@ -370,6 +381,7 @@ class FubonFutoptProvider:
             "instrument_type": resolved.get("instrument_type") or "future",
             "period": period,
             "interval": normalized_interval,
+            "session_errors": session_errors,
             "data": rows,
         }
 

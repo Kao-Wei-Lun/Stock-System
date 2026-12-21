@@ -7,8 +7,9 @@ from datetime import date
 from datetime import datetime, timezone, tzinfo
 from typing import Any
 
+from data_fetcher import normalize_ticker
 from futopt_session import is_futopt_trading_time
-from fubon_symbols import is_exact_futopt_contract, normalize_futopt_symbol_query
+from fubon_symbols import fubon_market_to_ticker, is_exact_futopt_contract, normalize_futopt_symbol_query
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +97,7 @@ class FutoptRefreshCoordinator:
             self.log.warning("Futopt background refresh failed for %s: %s", key, exc)
         else:
             self._last_outcomes[key] = {
-                "status": "refreshed" if result else "empty",
+                "status": result["sync_status"] if result else "empty",
                 "error": None,
                 "result": result,
             }
@@ -261,7 +262,6 @@ async def load_futopt_ohlc_db_first(
                 period=period,
                 interval=interval,
             )
-            refresh_status = "refreshed" if sync_result else "empty"
         except Exception as exc:
             sync_error = str(exc)
             refresh_status = "failed"
@@ -277,7 +277,6 @@ async def load_futopt_ohlc_db_first(
                     asyncio.shield(task),
                     timeout=refresh_coordinator.empty_wait_seconds,
                 )
-                refresh_status = "refreshed" if sync_result else "empty"
             except asyncio.TimeoutError:
                 refresh_status = "timeout"
                 sync_error = "Futopt background refresh timed out before initial data became available"
@@ -287,7 +286,6 @@ async def load_futopt_ohlc_db_first(
         elif task.done():
             try:
                 sync_result = task.result()
-                refresh_status = "refreshed" if sync_result else "empty"
             except Exception as exc:
                 refresh_status = "failed"
                 sync_error = str(exc)
@@ -295,6 +293,11 @@ async def load_futopt_ohlc_db_first(
             refresh_status = "running"
     elif selected_refresh_mode == "background":
         refresh_status = "not_needed"
+
+    if sync_result:
+        refresh_status = sync_result["sync_status"]
+    elif refresh_status == "skipped" and selected_refresh_mode != "none":
+        refresh_status = "empty"
 
     resolved = str((sync_result or {}).get("resolved_symbol") or "").strip().upper()
     for ticker in (resolved, *((sync_result or {}).get("stored_tickers") or [])):
@@ -333,7 +336,8 @@ async def load_futopt_ohlc_db_first(
         "refresh_mode": selected_refresh_mode,
         "refresh_status": refresh_status,
         "refreshed_from": "fubon_neo" if sync_result else None,
-        "sync_status": "refreshed" if sync_result else "failed" if sync_error else "skipped",
+        "sync_status": refresh_status if sync_result else "failed" if sync_error else "skipped",
+        "session_errors": (sync_result or {}).get("session_errors", {}),
         "sync_error": sync_error,
         "storage_tickers": storage_tickers,
     }
@@ -470,13 +474,17 @@ class FutoptCandleRecorder:
 
         self._handler = None
         self._queue: asyncio.Queue | None = None
+        self._pending_candles: dict[tuple, dict] = {}
+        self._coalesced_messages = 0
         self._consumer_task: asyncio.Task | None = None
         self._active = False
         self._source_registered = False
         self._subscription_ready = False
         self._subscription_error: str | None = None
         self._last_backfill_summary: dict[str, Any] | None = None
+        self._last_backfill_error: str | None = None
         self._last_persisted_at: str | None = None
+        self._last_stock_persisted_at: str | None = None
         self._last_error: str | None = None
         self._dropped_messages = 0
 
@@ -488,6 +496,7 @@ class FutoptCandleRecorder:
         if self._active:
             return self.subscription_ready
         self._queue = asyncio.Queue(maxsize=self.queue_maxsize)
+        self._pending_candles.clear()
         loop = asyncio.get_running_loop()
 
         def _handler(message: dict) -> None:
@@ -497,18 +506,37 @@ class FutoptCandleRecorder:
                 return
             if str(message.get("channel") or "").strip().lower() != "candles":
                 return
+            data = message.get("data")
+            if not isinstance(data, dict) or not data.get("symbol"):
+                return
+            if str(data.get("timeframe") or "1").strip().lower() not in {"1", "1m"}:
+                return
+            stamp = data.get("date") or data.get("time")
+            if not stamp or _coerce_float(data.get("close")) is None:
+                return
+            # Candles are full-bar revisions, not volume deltas. Keep the
+            # latest queued revision per stream and minute so a busy stock
+            # cannot push completed futures bars off the shared queue.
+            key = (message.get("market_type"), data.get("market"), data["symbol"],
+                   message.get("stream_session"), str(stamp))
 
             def _enqueue_latest() -> None:
                 if self._handler is not _handler or self._queue is None:
                     return
+                if key in self._pending_candles:
+                    self._pending_candles[key] = message
+                    self._coalesced_messages += 1
+                    return
                 if self._queue.full():
                     try:
-                        self._queue.get_nowait()
+                        oldest = self._queue.get_nowait()
+                        self._pending_candles.pop(oldest, None)
                         self._queue.task_done()
                         self._dropped_messages += 1
                     except asyncio.QueueEmpty:
                         pass
-                self._queue.put_nowait(message)
+                self._pending_candles[key] = message
+                self._queue.put_nowait(key)
 
             try:
                 loop.call_soon_threadsafe(_enqueue_latest)
@@ -589,6 +617,7 @@ class FutoptCandleRecorder:
                 pass
             self._consumer_task = None
         self._queue = None
+        self._pending_candles.clear()
 
     @property
     def subscription_ready(self) -> bool:
@@ -606,6 +635,12 @@ class FutoptCandleRecorder:
         get_assignment_status = getattr(self.realtime_pool, "get_source_assignment_status", None)
         if callable(get_assignment_status):
             assignment_status = get_assignment_status(self.source, self.symbols)
+        missing_candles = []
+        if self.active and assignment_status and "candle_channel_tickers" in assignment_status:
+            missing_candles = sorted(set(self.symbols) - set(assignment_status["candle_channel_tickers"]))
+        candle_error = None
+        if missing_candles:
+            candle_error = f"期貨即時 K 線通道缺少 {', '.join(missing_candles)}，等待恢復，期間由定時補抓更新"
         return {
             "active": self.active,
             "subscription_ready": self.subscription_ready,
@@ -616,8 +651,11 @@ class FutoptCandleRecorder:
             "queue_size": self._queue.qsize() if self._queue is not None else 0,
             "queue_capacity": self.queue_maxsize,
             "dropped_messages": self._dropped_messages,
+            "coalesced_messages": self._coalesced_messages,
+            "missing_candle_channels": missing_candles,
+            "last_stock_persisted_at": self._last_stock_persisted_at,
             "last_persisted_at": self._last_persisted_at,
-            "last_error": self._subscription_error or self._last_error,
+            "last_error": self._subscription_error or self._last_error or self._last_backfill_error or candle_error,
             "last_backfill": self._last_backfill_summary,
         }
 
@@ -638,17 +676,19 @@ class FutoptCandleRecorder:
                     interval=self.interval,
                 )
             except Exception as exc:
-                self._last_error = str(exc)
                 self.log.warning("Futopt candle recorder backfill failed for %s: %s", symbol, exc)
                 results.append({"symbol": symbol, "period": selected_period, "error": str(exc)})
                 continue
             if result:
                 total_rows += int(result.get("row_count") or 0)
                 results.append(result)
+            else:
+                results.append({"symbol": symbol, "period": selected_period, "sync_status": "empty"})
         summary = {"period": period or "auto", "interval": self.interval, "row_count": total_rows, "results": results}
         self._last_backfill_summary = summary
-        if not any(item.get("error") for item in results):
-            self._last_error = None
+        failures = [item.get("symbol") or item["requested_symbol"] for item in results
+                    if item.get("error") or item.get("session_errors")]
+        self._last_backfill_error = f"期貨 K 線部分時段補抓失敗，請檢查 {', '.join(failures)}" if failures else None
         return summary
 
     async def run(
@@ -700,8 +740,8 @@ class FutoptCandleRecorder:
                         else:
                             await self.backfill(period=period)
                     except Exception as exc:
-                        self._last_error = f"futures backfill retry pending ({type(exc).__name__})"
-                        self.log.warning("%s", self._last_error)
+                        self._last_backfill_error = f"futures backfill retry pending ({type(exc).__name__})"
+                        self.log.warning("%s", self._last_backfill_error)
 
                 await asyncio.sleep(max(5, poll_seconds))
         finally:
@@ -712,7 +752,8 @@ class FutoptCandleRecorder:
             if self._queue is None:
                 await asyncio.sleep(0)
                 continue
-            message = await self._queue.get()
+            key = await self._queue.get()
+            message = self._pending_candles.pop(key)
             try:
                 await self._process_message(message)
             except Exception as exc:
@@ -737,6 +778,17 @@ class FutoptCandleRecorder:
             return
         row = row_from_futopt_ws_candle(data)
         if not row:
+            return
+
+        if message.get("market_type") == "stock":
+            # The SDK bridge multiplexes both markets. Preserve stock bars
+            # under the correct exchange key, without attributing a stock
+            # write to the futures recorder or creating a bare-code duplicate.
+            market = data.get("market")
+            stock = (fubon_market_to_ticker(resolved_symbol, market)
+                     if market in {"TSE", "OTC"} else normalize_ticker(resolved_symbol))
+            await self.db.upsert_ohlcv_batch(stock, [row], self.interval)
+            self._last_stock_persisted_at = row["date"]
             return
 
         target_tickers: tuple[str, ...] = (resolved_symbol,)
@@ -770,12 +822,14 @@ async def sync_futopt_intraday_ohlc(
     interval: str,
 ) -> dict[str, Any] | None:
     payload = await provider.fetch_intraday_ohlc(symbol, period=period, interval=interval)
-    if not payload:
+    if not payload or not payload.get("data"):
         return None
 
     persisted = await persist_futopt_ohlc_payload(db, symbol, payload, interval=interval)
     return {
         **persisted,
+        "session_errors": payload.get("session_errors") or {},
+        "sync_status": "partial" if payload.get("session_errors") else "refreshed",
         "period": period,
         "source": "fubon_neo",
         "synced": sum(persisted["stored_counts"].values()),

@@ -113,6 +113,51 @@ async def test_futopt_candle_recorder_stores_alias_and_resolved_ws_candle():
 
 
 @pytest.mark.anyio
+async def test_stock_candle_burst_preserves_futures_bars_and_separate_health():
+    pool = FakeRealtimePool()
+    db = FakeDb()
+    recorder = FutoptCandleRecorder(provider=None, db=db, realtime_pool=pool, symbols=["TXF"], queue_maxsize=10)
+    await recorder.start_ws()
+    try:
+        first = "2026-12-21T09:00:00+08:00"
+        second = "2026-12-21T09:01:00+08:00"
+        pool.handler({"event": "data", "channel": "candles", "market_type": "futopt",
+                      "data": {"symbol": "TXFE6", "date": first, "close": 980}})
+        for volume in range(1, 101):
+            pool.handler({"event": "data", "channel": "candles", "market_type": "stock",
+                          "data": {"symbol": "8069", "market": "OTC", "date": second,
+                                   "close": 55, "volume": volume}})
+        await asyncio.sleep(0)
+        await asyncio.wait_for(recorder._queue.join(), timeout=1)
+        status = recorder.get_status()
+        assert status["dropped_messages"] == 0
+        assert status["coalesced_messages"] == 99
+        assert status["last_persisted_at"] == first
+        assert status["last_stock_persisted_at"] == second
+        assert [item["ticker"] for item in db.upserts] == ["TXF", "TXFE6", "8069.TWO"]
+        assert db.upserts[-1]["rows"][0]["volume"] == 100
+        assert not recorder._pending_candles
+    finally:
+        await recorder.stop_ws()
+
+
+@pytest.mark.anyio
+async def test_books_only_assignment_is_visible_without_stopping_recorder():
+    pool = FakeRealtimePool()
+    recorder = FutoptCandleRecorder(provider=None, db=FakeDb(), realtime_pool=pool, symbols=["TXF"])
+    await recorder.start_ws()
+    try:
+        pool.get_source_assignment_status = lambda *_: {"ready": True, "candle_channel_tickers": []}
+        status = recorder.get_status()
+        assert status["active"] and status["missing_candle_channels"] == ["TXF"]
+        assert "TXF" in status["last_error"]
+        pool.get_source_assignment_status = lambda *_: {"ready": True, "candle_channel_tickers": ["TXF"]}
+        assert recorder.get_status()["last_error"] is None
+    finally:
+        await recorder.stop_ws()
+
+
+@pytest.mark.anyio
 async def test_futopt_candle_recorder_defers_active_state_until_subscriptions_are_ready():
     realtime_pool = FakeRealtimePool(assignment_ready=False)
     recorder = FutoptCandleRecorder(

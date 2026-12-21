@@ -240,6 +240,65 @@ async def test_futopt_provider_fetches_intraday_ohlc():
 
 
 @pytest.mark.anyio
+async def test_combined_futures_history_uses_active_night_contract_after_midnight(monkeypatch):
+    manager = StubFutoptManager()
+    fetch = manager.fetch_futopt_tickers
+    monkeypatch.setattr(futopt_module, "resolve_futopt_session",
+                        lambda session: "AFTERHOURS" if session == "AUTO" else session)
+
+    async def night_only(**kwargs):
+        if kwargs["session"] == "REGULAR":
+            return {"data": []}
+        return await fetch(**kwargs)
+
+    manager.fetch_futopt_tickers = night_only
+    result = await FubonFutoptProvider(manager).fetch_intraday_ohlc("*TXFF")
+    assert result["resolved_symbol"] == "TXFE6"
+    assert {call["session"] for call in manager.candle_calls} == {"REGULAR", "AFTERHOURS"}
+    assert len(manager.candle_calls) == 2
+
+
+@pytest.mark.anyio
+async def test_missing_active_futures_roster_does_not_silently_skip_backfill():
+    manager = StubFutoptManager()
+    with pytest.raises(RuntimeError, match="近月合約名冊"):
+        await FubonFutoptProvider(manager).fetch_intraday_ohlc("TMF")
+    assert not manager.candle_calls
+
+
+@pytest.mark.anyio
+async def test_futures_history_preserves_working_session_and_only_returns_safe_error_code():
+    manager = StubFutoptManager()
+    fetch = manager.fetch_futopt_intraday_candles
+
+    async def one_failure(symbol, **kwargs):
+        if kwargs["session"] == "AFTERHOURS":
+            raise TimeoutError("private SDK token")
+        return await fetch(symbol, **kwargs)
+
+    manager.fetch_futopt_intraday_candles = one_failure
+    result = await FubonFutoptProvider(manager).fetch_intraday_ohlc("MXF")
+    assert len(result["data"]) == 2
+    assert result["session_errors"] == {"AFTERHOURS": "timeout"}
+    assert "private" not in str(result)
+
+
+@pytest.mark.anyio
+async def test_futures_history_outages_do_not_report_an_empty_success():
+    manager = StubFutoptManager()
+
+    async def unavailable(symbol, **kwargs):
+        if kwargs["session"] == "REGULAR":
+            raise ConnectionError("private SDK token")
+        return None
+
+    manager.fetch_futopt_intraday_candles = unavailable
+    with pytest.raises(RuntimeError, match="REGULAR=network, AFTERHOURS=unavailable") as exc:
+        await FubonFutoptProvider(manager).fetch_intraday_ohlc("MXF")
+    assert "private" not in str(exc.value)
+
+
+@pytest.mark.anyio
 async def test_futopt_provider_searches_option_contracts_by_partial_query():
     manager = StubFutoptManager()
     provider = FubonFutoptProvider(manager)

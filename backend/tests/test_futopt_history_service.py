@@ -249,6 +249,48 @@ def test_restart_gap_selects_smallest_supported_backfill_period(last_date, expec
 
 
 @pytest.mark.anyio
+async def test_partial_futures_backfill_remains_visible_until_both_sessions_recover():
+    class PartialProvider(FakeProvider):
+        failed = True
+
+        async def fetch_intraday_ohlc(self, *args, **kwargs):
+            payload = await super().fetch_intraday_ohlc(*args, **kwargs)
+            if self.failed:
+                payload["session_errors"] = {"AFTERHOURS": "timeout"}
+            return payload
+
+    db = FakeDb()
+    provider = PartialProvider()
+    recorder = FutoptCandleRecorder(provider=provider, db=db, realtime_pool=FakeRealtimePool(), symbols=["TMF"])
+    summary = await recorder.backfill()
+    assert summary["results"][0]["sync_status"] == "partial"
+    assert summary["results"][0]["session_errors"] == {"AFTERHOURS": "timeout"}
+    assert len(db.rows[("TMFH6", "1m")]) == 2
+    await recorder._process_message({"event": "data", "channel": "candles", "market_type": "futopt",
+                                     "data": {"symbol": "TMFH6", "date": "2026-07-22T08:47:00+08:00", "close": 103}})
+    assert "TMF" in recorder.get_status()["last_error"]
+    chart = await load_futopt_ohlc_db_first(provider, db, "TMF", period="1d", interval="1m")
+    assert chart["refresh_status"] == chart["sync_status"] == "partial"
+    assert chart["session_errors"] == {"AFTERHOURS": "timeout"}
+    provider.failed = False
+    await recorder.backfill()
+    assert recorder.get_status()["last_error"] is None
+
+
+@pytest.mark.anyio
+async def test_empty_session_result_does_not_claim_a_refresh_or_write_a_contract():
+    from unittest.mock import AsyncMock
+
+    provider = FakeProvider()
+    provider.fetch_intraday_ohlc = AsyncMock(return_value={"resolved_symbol": "TMFH6", "data": []})
+    db = FakeDb()
+    chart = await load_futopt_ohlc_db_first(provider, db, "TMF", period="1d", interval="1m")
+    assert chart["refresh_status"] == "empty"
+    assert chart["row_count"] == 1
+    assert not db.resolutions
+
+
+@pytest.mark.anyio
 async def test_recorder_auto_backfill_uses_database_watermark():
     db = FakeDb()
     recent_watermark = (datetime.now().astimezone() - timedelta(days=3)).isoformat()
