@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -156,6 +156,31 @@ def _job_observations(summary: dict, now: datetime):
 
 def _quality_observations(quality: dict, now: datetime):
     components = quality.get("components", {})
+    measured = _stamp(quality.get("generated_at"))
+    if measured and measured <= now:
+        # Count distinct inspections, never repeated reads of the cached UI.
+        for key, title, message, action in (
+            ("backups", "資料庫備份需要注意", "最新備份逾期或驗證未通過。", "請查看備份時間、檔案與自動備份工作結果。"),
+            ("paper_bots", "模擬 Bot 狀態異常", "模擬 Bot 發生錯誤或無法查詢狀態。", "請在模擬交易頁核對錯誤與續接狀態。"),
+        ):
+            status = components.get(key, {}).get("status")
+            if status in {"healthy", "warning", "error"}:
+                yield Observation(f"quality:{key}", measured, status != "healthy", title, message, action)
+
+        recorder = components.get("futures_recorder", {})
+        open_records = [row for row in recorder.get("persisted_records", []) if row.get("market_is_open")]
+        if open_records:
+            # Trading after midnight belongs to the previous evening. Suppress
+            # off-session alerts and never use market closure to clear a gap.
+            from tw_trading_calendar import calendar
+            local = measured.astimezone(ZoneInfo("Asia/Taipei"))
+            session_day = local.date() - timedelta(days=int(local.time() <= time(5)))
+            if calendar.session(session_day)["status"] == "open":
+                stale = any(row.get("is_stale") for row in open_records)
+                yield Observation("quality:futures-bars", measured, stale, "期貨分鐘線寫入落後",
+                                  "交易時段內有期貨合約的最新分鐘線過期或缺少。",
+                                  "系統會定期補抓，請核對最新寫入時間與訂閱狀態。", action="automatic")
+
     database = components.get("database", {})
     if database.get("status") in {"healthy", "error"}:
         yield Observation("quality:database", now, database["status"] == "error", "MySQL 健康檢查失敗",

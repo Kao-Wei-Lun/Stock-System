@@ -51,6 +51,22 @@ describe("SystemHealthPanel", () => {
     getOperationalStatus.mockResolvedValue({});
   });
 
+  it("separates failed paper bots from inactive or recovering bots", async () => {
+    const data = snapshot();
+    data.components.paper_bots = {
+      status: "warning", label: "有 3 個模擬 Bot 發生錯誤",
+      counts: { running: 15, error: 3, waiting: 2, inactive: 1 },
+    };
+    dashboardApi.getSystemDataQuality.mockResolvedValue(data);
+    getOperationalMetricsHistory.mockResolvedValue({ points: [] });
+    const wrapper = mount(SystemHealthPanel);
+    await flushPromises();
+    for (const label of ["模擬交易 Bot", "有 3 個模擬 Bot", "等待續接", "未啟動", "運行中"]) {
+      expect(wrapper.text()).toContain(label);
+    }
+    wrapper.unmount();
+  });
+
   it('shows archive limits, independent telemetry and actionable capacity failure', async () => {
     const data = snapshot();
     data.components.flow_storage = { status: 'error', label: '封存需處理', reason: 'archive_budget_reached',

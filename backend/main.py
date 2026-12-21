@@ -620,6 +620,7 @@ data_quality_service = DataQualityService(
     ws_manager=ws_manager,
     futopt_recorder=futopt_candle_recorder,
     futopt_enabled=FUTOPT_RECORDER_ENABLED,
+    paper_status_provider=paper_trading.get_paper_trading_autostart_status,
     backup_status_provider=get_mysql_backup_health,
     backup_evidence_provider=evidence_backup_schedule.health,
     flow_storage_provider=lambda: __import__('flow_storage').health(Path(__file__).resolve().parents[1]/'log'),

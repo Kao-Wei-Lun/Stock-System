@@ -197,6 +197,7 @@ const COMPONENT_NAMES = {
   watchlist: "觀察池行情",
   stock_report_data: "普通股日報資料",
   futures_recorder: "期貨 1 分 K",
+  paper_bots: "模擬交易 Bot",
   flow_storage: "行情封存容量",
   market_snapshot: "兩市快照驗證",
   market_intervals: "盤中成交額區間",
@@ -302,6 +303,12 @@ function componentMetrics(key, item) {
       { label: "有效行情", value: `${item.current_count || 0} / ${item.ticker_count || 0}` },
       { label: "過期／缺少", value: `${item.stale_count || 0}` },
     ],
+    paper_bots: item.counts ? [
+      { label: "運行中", value: String(item.counts.running) },
+      { label: "錯誤", value: String(item.counts.error) },
+      { label: "等待續接", value: String(item.counts.waiting) },
+      { label: "未啟動", value: String(item.counts.inactive) },
+    ] : [],
     futures_recorder: [
       { label: "記錄器啟用", value: yesNo(item.enabled) },
       { label: "佇列", value: `${item.queue_size || 0} / ${item.queue_capacity || 0}` },

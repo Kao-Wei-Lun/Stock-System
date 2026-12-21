@@ -15,6 +15,29 @@ from data_quality_service import DataQualityService
 REFERENCE = datetime(2026, 7, 22, 4, 0, tzinfo=timezone.utc)
 
 
+@pytest.mark.anyio
+async def test_paper_quality_uses_current_counts_without_account_or_exception_details():
+    current = dict(running=15, error=3, waiting=0, inactive=1)
+    report = dict(current_counts=current, state="completed_with_errors", failed_count=3, last_error="private")
+
+    async def provider():
+        return report
+
+    service = DataQualityService(None, None, None, None, paper_status_provider=provider)
+    result = await service._paper_quality()
+    assert result["status"] == "warning" and result["counts"] == current
+    assert "private" not in str(result)
+    report["state"] = "starting"
+    assert (await service._paper_quality())["status"] == "idle"
+    report["state"] = "completed_with_errors"
+    current.update(running=18, error=0)
+    assert (await service._paper_quality())["status"] == "healthy"
+    current.update(waiting=1)
+    assert (await service._paper_quality())["status"] == "idle"
+    current.clear()
+    assert (await service._paper_quality())["status"] == "warning"
+
+
 class HealthyDatabase:
     def __init__(self):
         self.bulk_calls = []

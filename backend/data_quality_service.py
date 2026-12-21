@@ -34,6 +34,7 @@ class DataQualityService:
     backup_evidence_provider: Any = None
     quote_refresh_service: Any = None
     flow_storage_provider: Any = None
+    paper_status_provider: Any = None
     _stock_cache: Any = field(default_factory=lambda: AsyncTTLCache(ttl_seconds=120, max_entries=2), init=False)
 
     async def build_snapshot(self, *, now: datetime | None = None) -> dict[str, Any]:
@@ -241,6 +242,8 @@ class DataQualityService:
                 **refresh_status,
             )
         components["futures_recorder"] = await self._futures_quality(reference)
+        if self.paper_status_provider is not None:
+            components["paper_bots"] = await self._paper_quality()
 
         for key, item in components.items():
             if item["status"] in {"warning", "error"}:
@@ -356,6 +359,27 @@ class DataQualityService:
             )
         except Exception as exc:
             return _component("error", "無法檢查觀察池行情", error=str(exc)[:300])
+
+    async def _paper_quality(self):
+        # Only aggregate current runtime counts. Historical startup failures,
+        # stopped experiments and pending recoveries are not current errors.
+        try:
+            report = await asyncio.wait_for(self.paper_status_provider(), timeout=3)
+            counts = report["current_counts"]
+            public = {k: int(counts[k]) for k in ("running", "error", "waiting", "inactive")}
+            if any(n < 0 for n in public.values()):
+                raise ValueError("invalid bot counts")
+        except Exception:
+            return _component("warning", "暫時無法核對模擬 Bot 狀態")
+        if report.get("state") in ("scheduled", "waiting_for_provider", "starting"):
+            return _component("idle", "模擬 Bot 啟動中", counts=public)
+        if public["error"]:
+            return _component("warning", f'有 {public["error"]} 個模擬 Bot 發生錯誤，請查看模擬交易頁', counts=public)
+        if public["waiting"]:
+            return _component("idle", "模擬 Bot 等待續接", counts=public)
+        if not public["running"]:
+            return _component("idle", "目前沒有運行中的模擬 Bot", counts=public)
+        return _component("healthy", "模擬 Bot 運行中", counts=public)
 
     async def _futures_quality(self, reference: datetime) -> dict[str, Any]:
         if not self.futopt_enabled:

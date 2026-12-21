@@ -17,6 +17,30 @@ from scheduler import supervised_realtime_polling_loop
 BASE = datetime(2026, 11, 30, 8, tzinfo=timezone.utc)
 
 
+@pytest.mark.anyio
+async def test_late_futures_writes_bot_and_backup_issues_need_distinct_quality_reads(tmp_path):
+    path = tmp_path / 'status.json'
+    monitor = OperationalIncidentService(path, AsyncMock())
+    at = datetime(2026, 12, 21, 18, 50, tzinfo=timezone.utc)  # 02:50 Taipei
+
+    async def observe(minute, status, trading=True):
+        stamp = at + timedelta(minutes=minute)
+        quality = {"generated_at": stamp.isoformat(), "components": {
+            "futures_recorder": {"persisted_records": [
+                {"is_stale": status == "warning", "market_is_open": trading}]},
+            "backups": {"status": status}, "paper_bots": {"status": status}}}
+        await monitor.observe({}, quality, now=stamp)
+        return read_incidents(path, now=stamp)["active"]
+
+    assert not await observe(0, "warning")
+    assert not await observe(0, "warning")
+    assert len(await observe(5, "warning")) == 3
+    assert len(await observe(10, "healthy", trading=False)) == 3
+    assert len(await observe(15, "healthy", trading=False)) == 1
+    assert len(await observe(20, "healthy")) == 1
+    assert not await observe(25, "healthy")
+
+
 def now(minute):
     return BASE + timedelta(minutes=minute)
 
