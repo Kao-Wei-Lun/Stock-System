@@ -132,6 +132,44 @@ def test_missing_new_contract_bars_preserve_old_checkpoint(tmp_path):
 SETTLEMENT_CSV = ('到期日,商品代號,商品名稱,契約月份,最後結算價\n'
                   '20261021,TX/MTX/TMF,臺股期貨,202610,20500\n'
                   '20261028,TX/MTX/TMF,臺股期貨,202610W4,21100\n')
+SETTLEMENT_ROW = {
+    'TheFinalSettlementDay': '20261216', 'Contract': 'TX/MTX/TMF',
+    'ContractName': '臺股期貨/小型臺指期貨/微型臺指期貨',
+    'ContractDeliveryMonth': '202612', 'TheFinalSettlementPrice': '36834',
+}
+AFTER_EXPIRY = datetime.fromisoformat('2026-12-22T03:00:00+08:00')
+
+
+def test_exchange_openapi_json_and_legacy_csv_agree():
+    document = '\ufeff \n' + json.dumps([
+        {**SETTLEMENT_ROW, 'Contract': 'M1F', 'TheFinalSettlementPrice': '28395'},
+        SETTLEMENT_ROW,
+        {**SETTLEMENT_ROW, 'ContractDeliveryMonth': '202612W4'},
+    ])
+    receipt = final_settlement(document, 'TMFL6', now=AFTER_EXPIRY)
+    csv = '到期日,商品代號,契約月份,最後結算價\n20261216,TX/MTX/TMF,202612,36834\n'
+    assert receipt == final_settlement(csv, 'TMFL6', now=AFTER_EXPIRY)
+    assert receipt['effective_at'] == '2026-12-16T14:30:00+08:00'
+    assert receipt['price'] == 36834
+    with pytest.raises(ValueError):
+        final_settlement(document, 'TMFL6', now=datetime.fromisoformat('2026-12-16T14:29:00+08:00'))
+
+
+@pytest.mark.parametrize('document', [
+    '[]', '[', '{}', '[null]', '[{}]', '<html>maintenance</html>',
+    json.dumps([SETTLEMENT_ROW, SETTLEMENT_ROW]),
+    json.dumps([SETTLEMENT_ROW]).replace('}', ', "TheFinalSettlementPrice": "1"}'),
+    json.dumps([{**SETTLEMENT_ROW, 'Contract': 'TX'}]),
+    json.dumps([{**SETTLEMENT_ROW, 'ContractDeliveryMonth': '202612W4'}]),
+    json.dumps([{**SETTLEMENT_ROW, 'TheFinalSettlementDay': '20261118'}]),
+    json.dumps([{**SETTLEMENT_ROW, 'TheFinalSettlementDay': '2026121'}]),
+    *(json.dumps([{**SETTLEMENT_ROW, 'TheFinalSettlementPrice': price}])
+      for price in (None, False, 0, -5, 'NaN', 'Infinity', '1_000')),
+    '到期日,商品代號,契約月份,最後結算價,最後結算價\n20261216,TX/MTX/TMF,202612,123,456',
+])
+def test_ambiguous_or_invalid_settlement_fails_closed(document):
+    with pytest.raises(ValueError):
+        final_settlement(document, 'TMFL6', now=AFTER_EXPIRY)
 
 
 @pytest.mark.parametrize('side', [OrderSide.BUY, OrderSide.SELL])
@@ -149,7 +187,11 @@ def test_expiry_settlement_is_committed_once_only_after_new_contract_warmup(tmp_
 
     def lookup(symbol):
         lookups.append(symbol)
-        return final_settlement(SETTLEMENT_CSV, symbol, now=now)
+        document = SETTLEMENT_CSV if side == OrderSide.BUY else json.dumps([{
+            **SETTLEMENT_ROW, 'TheFinalSettlementDay': '20261021',
+            'ContractDeliveryMonth': '202610', 'TheFinalSettlementPrice': 20500,
+        }])
+        return final_settlement(document, symbol, now=now)
 
     new = bot('K6')
     assert enable(new, tmp_path, settlement_lookup=lookup)

@@ -1,5 +1,6 @@
 """Official final settlement for monthly mini-index paper positions."""
 import csv
+import json
 import math
 import re
 from datetime import datetime, time
@@ -9,6 +10,40 @@ import httpx
 
 SETTLEMENT_URL = 'https://openapi.taifex.com.tw/v1/FinalSettlementPriceIndexFutures'
 TAIPEI = ZoneInfo('Asia/Taipei')
+_COLUMNS = ('到期日', '商品代號', '契約月份', '最後結算價')
+_API_COLUMNS = ('TheFinalSettlementDay', 'Contract', 'ContractDeliveryMonth', 'TheFinalSettlementPrice')
+_BAD_FORMAT = '期交所最後結算資料格式不符'
+
+
+def _unique_fields(pairs):
+    # JSON normally keeps the last duplicate field. An ambiguous price or
+    # contract identity must never be used to close a paper position.
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError(_BAD_FORMAT)
+    return row
+
+
+def _settlement_rows(text):
+    # The same official URL serves a JSON array as application/octet-stream.
+    # Detect the body, keeping the earlier exchange CSV format readable.
+    text = text.lstrip('\ufeff \r\n\t')
+    if text.startswith('['):
+        try:
+            rows = json.loads(text, object_pairs_hook=_unique_fields)
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise ValueError(_BAD_FORMAT) from exc
+        columns = _API_COLUMNS
+    else:
+        rows = csv.DictReader(text.splitlines())
+        headers = rows.fieldnames or []
+        if any(headers.count(name) != 1 for name in _COLUMNS):
+            raise ValueError(_BAD_FORMAT)
+        columns = _COLUMNS
+    for row in rows:
+        if not isinstance(row, dict) or any(type(row.get(key)) not in (str, int, float) for key in columns):
+            raise ValueError(_BAD_FORMAT)
+        yield {name: str(row[key]).strip() for name, key in zip(_COLUMNS, columns)}
 
 
 def final_settlement(csv_text, symbol, *, now=None):
@@ -22,16 +57,18 @@ def final_settlement(csv_text, symbol, *, now=None):
     candidates = [year * 100 + month for year in (now.year - 1, now.year)
                   if year % 10 == int(contract[2]) and
                   0 <= (now.year - year) * 12 + now.month - month <= 12]
-    rows = csv.DictReader(csv_text.lstrip('\ufeff').splitlines())
-    required = {'到期日', '商品代號', '契約月份', '最後結算價'}
-    if not required <= set(rows.fieldnames or []):
-        raise ValueError('期交所最後結算資料格式不符')
-    matches = [row for row in rows if row['商品代號'].strip() == 'TX/MTX/TMF'
-               and row['契約月份'].strip() in {str(value) for value in candidates}]
+    months = {str(value) for value in candidates}
+    matches = [row for row in _settlement_rows(csv_text) if row['商品代號'] == 'TX/MTX/TMF'
+               and row['契約月份'] in months]
     if len(matches) != 1:
         raise ValueError('未取得可唯一對應舊契約的期交所最後結算價')
     row = matches[0]
-    day = datetime.strptime(row['到期日'], '%Y%m%d').date()
+    if not re.fullmatch(r'[0-9]{8}', row['到期日']) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', row['最後結算價']):
+        raise ValueError(_BAD_FORMAT)
+    try:
+        day = datetime.strptime(row['到期日'], '%Y%m%d').date()
+    except ValueError as exc:
+        raise ValueError(_BAD_FORMAT) from exc
     effective = datetime.combine(day, time(14, 30), TAIPEI)
     price = float(row['最後結算價'])
     if day.strftime('%Y%m') != row['契約月份'] or effective > now or not math.isfinite(price) or price <= 0:
