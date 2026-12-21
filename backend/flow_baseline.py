@@ -38,16 +38,21 @@ class SourceTimeBaselines:
         from capital_flow import finite
         days = sorted(p for p in (self.folder/'capital_flow').glob('????-??-??')
                       if p.is_dir() and p.name < result['date'])[-20:]
+        # A busy minute can span 100 archives, beyond the persistent LRU.
+        # Finish all six market/window comparisons for one day together so
+        # the same gzip file is decoded only once, without inflating the LRU.
+        observations = {}
         for window, data in result['windows'].items():
-            samples, shares = defaultdict(list), defaultdict(list)
-            reasons = defaultdict(Counter)
             current = {r['ticker']: r for r in data['items']}
-            for market, new in data.get('market_windows', {}).items():
-                targets = {t: r for t, r in current.items() if r.get('market') == market}
-                if not targets or not new.get('end') or not new.get('actual_seconds'):
-                    continue
-                end = instant(new['end'])
-                for day in days:
+            observations[window] = (current, defaultdict(list), defaultdict(list), defaultdict(Counter))
+        for day in days:
+            for window, data in result['windows'].items():
+                current, samples, shares, reasons = observations[window]
+                for market, new in data.get('market_windows', {}).items():
+                    targets = {t: r for t, r in current.items() if r.get('market') == market}
+                    if not targets or not new.get('end') or not new.get('actual_seconds'):
+                        continue
+                    end = instant(new['end'])
                     candidates, rejected = [], Counter()
                     # Ingestion may lag a source timestamp by up to 180 seconds.
                     # Search neighbouring file names, but select by actual source
@@ -110,6 +115,7 @@ class SourceTimeBaselines:
                             old_share = before[ticker]['amount']/old_total
                             if old_share > 0:
                                 shares[ticker].append((today[ticker]['amount']/cur_total/old_share, coverage))
+        for current, samples, shares, reasons in observations.values():
             for ticker, row in current.items():
                 values = samples[ticker]
                 base = median(values) if len(values) >= MIN_DAYS else None

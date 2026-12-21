@@ -103,6 +103,46 @@ def test_historical_baselines_need_five_completed_dates(tmp_path):
     assert history['sample_count']==5 and history['ratio']==1
 
 
+def test_baseline_reads_each_neighbor_once_when_history_exceeds_cache(tmp_path, monkeypatch):
+    from collections import Counter
+    import flow_baseline
+
+    start = datetime(2026, 10, 1, 10, tzinfo=TZ)
+    reads = Counter()
+    original = flow_baseline.archive_read
+
+    def counted(path):
+        reads[path] += 1
+        return original(path)
+
+    def frame(stamp):
+        windows = {}
+        for length in ('1', '5', '15'):
+            windows[length] = {
+                'market_windows': {market: {'end': stamp.isoformat(), 'actual_seconds': int(length)*60,
+                                            'status': 'available'} for market in ('TSE', 'OTC')},
+                'items': [{'market': market, 'ticker': market, 'amount': 500,
+                           'sector': 'A', 'instrument_type': 'stock'} for market in ('TSE', 'OTC')],
+            }
+        return {'date': str(stamp.date()), 'as_of': stamp.isoformat(), 'windows': windows}
+
+    for offset in range(15):
+        day = start + timedelta(days=offset)
+        folder = tmp_path / 'capital_flow' / str(day.date())
+        folder.mkdir(parents=True)
+        for minute in range(-1, 4):
+            stamp = day + timedelta(minutes=minute)
+            (folder / f'{stamp:%H%M}.json').write_text(json.dumps(frame(stamp)), encoding='utf-8')
+    monkeypatch.setattr(flow_baseline, 'archive_read', counted)
+    result = frame(start + timedelta(days=16))
+    flow_baseline.SourceTimeBaselines(tmp_path).enrich(result)
+    assert len(reads) == 75 and max(reads.values()) == 1
+    for window in result['windows'].values():
+        for row in window['items']:
+            assert row['same_time_history']['sample_count'] == 15
+            assert row['same_time_history']['ratio'] == 1
+
+
 def test_missing_snapshot_interval_and_future_time_fail_closed(tmp_path):
     service=CapitalFlowService(tmp_path);start=datetime(2026,10,16,9,tzinfo=TZ)
     service.ingest(snapshots(start),start)
