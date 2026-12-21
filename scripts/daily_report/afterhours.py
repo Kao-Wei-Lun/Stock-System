@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.error import HTTPError
 from .brief_report_view import qualified_observation_plans
-from .evidence import breadth_summary
+from .evidence import PLAN_BLOCKER_LABELS, breadth_summary
 from .security_names import security_label, fact_line
 
 
@@ -85,11 +85,16 @@ def context_lines(context, *, name_context=None):
         lines.append(f"- 本節採用每檔最近一次訊號的盤後研究樣本，共 {count} 筆；資料截止 {context['cutoff']}。")
         for horizon,value in progress.get('price_horizons',{}).items():
             lines.append(f"- {horizon} 日價格觀察：成熟 {value['mature']} 筆，未成熟／缺資料 {value['pending_or_missing']} 筆。")
-        reasons={'minute_dataset_incomplete':'分鐘資料有缺漏','corporate_action_basis_unverified':'除權息／分割基準未確認',
-                 'daily_history_incomplete':'日 K 歷史不足','benchmark_missing':'指數比較資料不足',
-                 'baseline_features_unavailable':'原版策略對照證據不足','daily_source_contract_unverified':'日 K 單位或來源未確認'}
-        for reason,count in progress.get('blocked_reasons',{}).items():
-            lines.append(f"- 計畫待補證據：{reasons.get(reason,'其他來源證據待確認')}，{count} 份。")
+        other = 0
+        for reason, count in (progress.get('blocked_reasons') or {}).items():
+            if type(count) is not int or count <= 0:
+                continue
+            if reason in PLAN_BLOCKER_LABELS:
+                lines.append(f"- {PLAN_BLOCKER_LABELS[reason]}的計畫共 {count:,} 份。")
+            else:
+                other += count
+        if other:
+            lines.append(f"- 其他待補證據共 {other:,} 項，同一份計畫可能涉及多項。")
     for label,key in [('前次計畫狀態','prior_plan_feedback'),('次日計畫附表','watch_plans')]:
         values=context.get(key,[])
         if not values:continue

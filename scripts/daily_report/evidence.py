@@ -16,6 +16,20 @@ except ImportError:  # Standalone diagnostic loaders.
 
 RUN = ContextVar('daily_report_evidence', default=None)
 TZ = ZoneInfo('Asia/Taipei')
+PLAN_BLOCKER_LABELS = {
+    'daily_price_basis_unverified': '日 K 價格基準待核對',
+    'daily_source_unverified': '日 K 來源待核對',
+    'daily_source_contract_unverified': '日 K 單位或來源契約待核對',
+    'daily_history_incomplete': '日 K 歷史不足',
+    'minute_dataset_incomplete': '分鐘資料不齊',
+    'sector_cohort_unverified': '產業樣本待核對',
+    'benchmark_missing': '比較指數不足',
+    'baseline_features_unavailable': '策略對照證據不足',
+    'corporate_action_basis_unverified': '除權息／分割基準待核對',
+    'source_session_dataset_missing': '缺少訊號日資料集',
+    'reconstructed_dataset': '只有事後重建資料',
+    'universe_missing': '缺少當日名冊資料',
+}
 
 
 def parse_aware(value):
@@ -123,7 +137,9 @@ def minute_scope_summary(context):
     parts = []
     if total and complete is not None and complete <= total:
         parts.append(f'分鐘研究名冊 {total:,} 檔，完整 {complete:,} 檔。')
-        limits = [f'{label} {count:,} 檔' for label, count in (('部分可用', partial), ('未知', unknown)) if count]
+        not_applicable = _count(counts.get('not_applicable'))
+        limits = [f'{label} {count:,} 檔' for label, count in (
+            ('部分可用', partial), ('未知', unknown), ('不適用', not_applicable)) if count]
         if limits:
             parts.append('、'.join(limits) + '。')
     elif partial or unknown:
@@ -214,6 +230,19 @@ def chip_evidence(payload, day):
     return result
 
 
+def _turnover_limit(activity):
+    """Separate missing evidence from a measured zero turnover."""
+    if _count(activity.get('expected')):
+        return None
+    samples = _count(activity.get('sample_count'))
+    aligned = _count((activity.get('session_summary') or {}).get('valid_samples'))
+    if not samples:
+        return '截止前未取得可核對的成交額封存。'
+    if aligned == 0:
+        return f'已封存 {samples:,} 次，兩市時間對齊且有產業資料的 5 分鐘樣本為 0，請核對來源時刻與區間缺口。'
+    return f'已封存 {samples:,} 次，最近區間缺少可核對的商品分母。'
+
+
 def attach(context):
     day=context['report_date'];run=RUN.get() or begin('.',day)
     fields = ('report_date', 'analysis_cutoff', 'scheduled_cutoff', 'cutoff_basis',
@@ -242,7 +271,10 @@ def attach(context):
     breadth=intraday.get('market_breadth') or {}
     add('市場廣度',breadth.get('valid_count'),breadth.get('universe_count'),breadth.get('status','unavailable'),'有效報價與應交易名冊分開',breadth.get('data_cutoff'))
     activity=context.get('capital_activity') or {}
-    add('盤中成交額',activity.get('valid'),activity.get('expected'),activity.get('status','unavailable'),'成交額非淨流入；混合商品來源涵蓋數與普通股摘要分開',activity.get('as_of'))
+    limit = _turnover_limit(activity)
+    add('盤中成交額', activity.get('valid'), activity.get('expected'),
+        'unavailable' if limit else activity.get('status', 'unavailable'),
+        (limit or '涵蓋數包含混合商品，產業摘要只列普通股。') + '成交額只反映交易活躍度。', activity.get('as_of'))
     market=context.get('market_context') or {}
     add('現貨／宏觀',None,None,'fetched' if market.get('updated_at') else 'unavailable','晚於截止或缺時間的資料不作歷史判斷',market.get('updated_at'))
     context['source_completeness']=sources
@@ -278,6 +310,10 @@ def lines(context):
     rows=['### 資料來源完整度','', '| 資料 | 有效／應有 | 狀態 | 截止與限制 |','|---|---:|---|---|']
     for s in context.get('source_completeness',[]):
         status = '已取得，範圍待核對' if s['status'] == 'available' and s['expected'] is None else labels.get(s['status'],'待確認')
+        if s['name'] == '盤中成交額' and not _count(s['expected']):
+            reason = _turnover_limit(context.get('capital_activity') or {})
+            rows.append(f"| 盤中成交額 | 無可用分母 | 未取得 | {s.get('cutoff') or '未提供'}，{reason} |")
+            continue
         rows.append(f"| {s['name']} | {s['valid'] if s['valid'] is not None else '未知'}／{s['expected'] if s['expected'] is not None else '未知'} | {status} | {s.get('cutoff') or '未提供'}，{s['reason']} |")
     contract=context.get('evidence_contract') or {}
     rows += ['', f"- 分析截止：{contract.get('analysis_cutoff','未提供')}；版本：{contract.get('run_id','未建立')}。"]
@@ -305,7 +341,9 @@ def lines(context):
     rows += ['', '- 固定天數價格上漲比例不是成交勝率；缺資料及未成熟訊號不列入成功／失敗分母。','']
     activity=context.get('capital_activity') or {}
     rows += ['### 股票產業成交活躍度','',f"- 截止 {activity.get('as_of','未取得')}；封存採樣 {activity.get('sample_count',0)} 次；最近 5 分鐘區間。"]
-    if activity.get('closing_status')!='close_observed':rows.append('- 尚未取得可用的收盤區間；以下僅為最後可用盤中摘要，不代表完整收盤成交分布。')
+    if not activity.get('sectors'):
+        rows.append('- 缺少合格的普通股產業區間，無法判讀成交熱度。')
+    elif activity.get('closing_status')!='close_observed':rows.append('- 尚未取得可用的收盤區間；以下僅為最後可用盤中摘要，不代表完整收盤成交分布。')
     for r in activity.get('sectors',[])[:10]:
         if r.get('instrument_type')!='stock':continue
         def number(value):return f'{value:.2f}' if isinstance(value,(int,float)) else '未提供'
@@ -323,7 +361,7 @@ def lines(context):
             top=row.get('maximum_top1_pct');top_text=f'{top:.1f}%' if isinstance(top,(int,float)) else '未提供'
             rows.append(f"- {row['sector']}：觀測期間時間加權成交占比 {row['weighted_share_pct']:.2f}%；有效 {row['observed_minutes']:.2f} 分鐘；觀測到的最大單股集中度最高 {top_text}。")
         rows.append(f"- {session['notice']}")
-    else:rows.append('- 全天連續採樣不足，保留最後可用區間，不能推算全天輪動。')
+    else:rows.append('- 全天連續採樣不足，無法推算全天輪動。')
     abnormal=activity.get('abnormal_activity') or {}
     for row in abnormal.get('events',[])[:30]:
         change=row.get('observed_price_change_pct');change_text=f'{change:+.2f}%' if isinstance(change,(int,float)) else '未提供'

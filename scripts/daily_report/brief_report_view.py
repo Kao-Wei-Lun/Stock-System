@@ -7,7 +7,7 @@ from html import escape, unescape
 import re
 from zoneinfo import ZoneInfo
 
-from .evidence import breadth_summary, minute_scope_summary, research_progress_summary
+from .evidence import PLAN_BLOCKER_LABELS, breadth_summary, minute_scope_summary, research_progress_summary
 from .security_names import security_label
 from .trade_plans import valid_long_thresholds
 
@@ -141,18 +141,10 @@ def _watch_summary(context):
     progress = (context.get("afterhours_research_context") or {}).get("observation_progress") or {}
     research = research_progress_summary(context)
     if research:
-        reasons = {
-            "daily_price_basis_unverified": "日 K 價格基準待核對",
-            "minute_dataset_incomplete": "分鐘資料不齊",
-            "sector_cohort_unverified": "產業樣本待核對",
-            "daily_source_unverified": "日 K 來源待核對",
-            "benchmark_missing": "比較指數不足",
-            "baseline_features_unavailable": "策略對照證據不足",
-        }
         blocked = [
-            (_count(value) or 0, reasons[key])
+            (_count(value) or 0, PLAN_BLOCKER_LABELS[key])
             for key, value in (progress.get("blocked_reasons") or {}).items()
-            if key in reasons
+            if key in PLAN_BLOCKER_LABELS
         ]
         leading = [name for count, name in sorted(blocked, reverse=True) if count > 0][:2]
         if leading:

@@ -11,7 +11,7 @@ import re
 
 from .brief_report_view import qualified_observation_plans
 from .evidence import (
-    TZ, breadth_summary, comparable_closing_breadth, index_reference_summary,
+    PLAN_BLOCKER_LABELS, TZ, breadth_summary, comparable_closing_breadth, index_reference_summary,
     minute_scope_summary, parse_aware, research_progress_summary,
 )
 from .rendering import inline_markdown_to_html, is_markdown_table_separator, split_markdown_table_row
@@ -278,13 +278,8 @@ def _plans(context, research) -> str:
     research_summary = research_progress_summary(context)
     if research_summary:
         content.append(f'<p>{escape(research_summary)}</p>')
-        blockers = {'daily_price_basis_unverified': '日 K 價格基準待核對',
-                    'minute_dataset_incomplete': '分鐘資料不完整',
-                    'sector_cohort_unverified': '產業樣本待核對',
-                    'daily_source_unverified': '日 K 來源待核對',
-                    'baseline_features_unavailable': '對照策略證據不足', 'benchmark_missing': '指數比較缺資料'}
-        counted = [(blockers[key], count) for key, count in (progress.get('blocked_reasons') or {}).items()
-                   if key in blockers and type(count) is int and count > 0]
+        counted = [(PLAN_BLOCKER_LABELS[key], count) for key, count in (progress.get('blocked_reasons') or {}).items()
+                   if key in PLAN_BLOCKER_LABELS and type(count) is int and count > 0]
         top = sorted(counted, key=lambda item: item[1], reverse=True)[:2]
         if top:
             reasons = '、'.join(f'{label} {_count(count)} 份' for label, count in top)

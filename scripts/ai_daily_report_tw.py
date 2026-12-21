@@ -818,7 +818,7 @@ def _display_ticker(record: dict) -> str:
         display = str(payload.get("display_ticker") or "").strip()
         if display:
             return display
-    return str(record.get("ticker") or "—")
+    return str(record.get("display_ticker") or record.get("ticker") or "—")
 
 
 def _record_published_at(record: dict, *, report_date: str) -> str:
@@ -847,6 +847,8 @@ def _news_article_payloads_from_records(records: list[dict], *, report_date: str
             continue
         seen.add(key)
         payload = dict(record.get("payload") or {})
+        if record.get("available_at"):
+            payload["available_at"] = record["available_at"]
         if record.get("query") and "query" not in payload:
             payload["query"] = record.get("query")
         display_ticker = str(record.get("display_ticker") or "").strip()
@@ -869,6 +871,10 @@ def _news_article_payloads_from_records(records: list[dict], *, report_date: str
 
 
 def _store_news_records(base_url: str, records: list[dict], *, report_date: str) -> int:
+    # A date-only import has a legacy noon placeholder. Do not persist it as
+    # verified evidence for a later read of the same report.
+    if report_evidence.RUN.get():
+        records = [row for row in records if report_evidence.parse_aware(row.get('published_at'))]
     articles = _news_article_payloads_from_records(records, report_date=report_date)
     if not articles:
         return 0
@@ -894,13 +900,14 @@ def _article_to_news_record(article: dict) -> dict:
     published_at = str(article.get("published_at") or "")
     payload = article.get("payload") if isinstance(article.get("payload"), dict) else {}
     return {
-        "ticker": payload.get("display_ticker") or article.get("ticker") or "—",
+        "ticker": article.get("ticker") or payload.get("display_ticker") or "—",
         "type": "新聞",
         "date": published_at[:10] if published_at else "—",
         "title": article.get("title") or "",
         "source": article.get("source") or article.get("summary") or "news",
         "url": article.get("url") or "",
         "published_at": published_at,
+        "available_at": article.get("available_at") or payload.get("available_at"),
         "payload": payload,
     }
 
@@ -944,6 +951,26 @@ def _dedupe_news_records(records: list[dict], *, limit: int | None = None) -> li
         if limit is not None and len(rows) >= limit:
             break
     return rows
+
+
+def _report_news(records: list[dict], candidates: list[dict]) -> list[dict]:
+    """Rank the cutoff-checked pool before truncating or collapsing duplicate titles."""
+    names = {row['ticker']: row.get('name') for row in candidates if row.get('ticker')}
+
+    def priority(record):
+        ticker = str(record.get('ticker') or '').strip()
+        direct = ticker in names and _is_relevant_news_title(ticker, names[ticker], record.get('title'))
+        published = report_evidence.parse_aware(record.get('published_at'))
+        return direct, published or datetime.min.replace(tzinfo=timezone.utc)
+
+    # Scope filtering in the final Markdown also applies to the frozen count.
+    eligible = []
+    for row in records:
+        fields = (_display_ticker(row), row.get('type'), row.get('title'), row.get('source'), row.get('url'))
+        if stock_only_markdown(' '.join(_table_cell(value) for value in fields)).strip():
+            eligible.append(row)
+    ordered = sorted(eligible, key=priority, reverse=True)
+    return _dedupe_news_records(ordered, limit=40)
 
 
 def _news_category(record: dict) -> str:
@@ -1103,6 +1130,10 @@ def _news_event_digest(
     )
     news_items = [item for item in (news_payload.get("items") or []) if isinstance(item, dict)]
     event_items = [item for item in (event_payload.get("items") or []) if isinstance(item, dict)]
+    run = report_evidence.RUN.get()
+    if run:
+        news_items = report_evidence.before_cutoff(news_items, run['analysis_cutoff'])
+        event_items = report_evidence.before_cutoff(event_items, run['analysis_cutoff'])
 
     fragments: list[str] = []
     records: list[dict] = []
@@ -1116,7 +1147,10 @@ def _news_event_digest(
         records.append(
             {
                 "ticker": ticker,
+                "display_ticker": f"{ticker} {name}".strip(),
                 "type": "新聞",
+                "published_at": item.get("published_at"),
+                "available_at": item.get("available_at"),
                 "date": published or "—",
                 "title": title,
                 "source": source,
@@ -1131,6 +1165,8 @@ def _news_event_digest(
             ticker=ticker,
             display_ticker=f"{ticker} {name}".strip(),
         )
+        if run:
+            google_records = report_evidence.before_cutoff(google_records, run['analysis_cutoff'])
         for record in google_records[:2]:
             title = record.get("title")
             if not title:
@@ -1146,7 +1182,10 @@ def _news_event_digest(
         records.append(
             {
                 "ticker": ticker,
+                "display_ticker": f"{ticker} {name}".strip(),
                 "type": "事件",
+                "published_at": item.get("published_at"),
+                "available_at": item.get("available_at"),
                 "date": event_date or "—",
                 "title": title,
                 "source": item.get("source") or "calendar",
@@ -2269,11 +2308,11 @@ def _build_codex_analysis_context(
         max_tickers=max_tickers,
     )
     ai_news_records = _enrich_ai_candidate_news(base_url, ticker_pool, report_date=report_date)
-    combined_news_records = _dedupe_news_records(news_records + ai_news_records, limit=None)
+    combined_news_records = news_records + ai_news_records + market_news
     if report_evidence.RUN.get():
         cutoff=report_evidence.RUN.get()['analysis_cutoff']
         combined_news_records=report_evidence.before_cutoff(combined_news_records,cutoff)
-        market_news=report_evidence.before_cutoff(market_news,cutoff)
+    news_events = _report_news(combined_news_records, ticker_pool)
     graded_by_ticker = {str(item.get("ticker") or "").upper().strip(): item for item in graded_candidates}
     candidates_for_ai: list[dict] = []
     for item in ticker_pool:
@@ -2334,11 +2373,11 @@ def _build_codex_analysis_context(
         "news_packet": _news_packet_for_ai(
             candidates=ticker_pool,
             sector_rows=sector_rows,
-            news_records=combined_news_records,
-            market_news=market_news,
+            news_records=news_events,
+            market_news=[],
             limit=40,
         ),
-        "news_events": _dedupe_news_records(market_news + combined_news_records, limit=40),
+        "news_events": news_events,
     }
 
 
@@ -4095,10 +4134,7 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     )
     generated_market_news = _market_news_records(electronic_theme_rows + theme_rows + sector_rows, report_date=report_date)
     _store_news_records(base_url, generated_market_news, report_date=report_date)
-    market_news = _dedupe_news_records(
-        _fetch_db_news_records(base_url, report_date=report_date, limit=24) + generated_market_news,
-        limit=24,
-    )
+    market_news = _fetch_db_news_records(base_url, report_date=report_date, limit=24) + generated_market_news
     cutoff=report_evidence.RUN.get()['analysis_cutoff']
     news_records=report_evidence.before_cutoff(news_records,cutoff)
     market_news=report_evidence.before_cutoff(market_news,cutoff)
@@ -4384,13 +4420,15 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     lines.extend(_candidate_table_lines("## 8) ETF/基金/REIT 候選（Top 10）", selected_etfs))
 
     lines.append("## 9) 新聞與事件雷達")
-    all_news_records = _dedupe_news_records(market_news + news_records, limit=28)
+    # Candidate enrichment can add records after the initial market query.
+    # Read the frozen list used by the evidence table and the analysis packet.
+    all_news_records = codex_context.get("news_events") or []
     lines.append("| 標的 | 類型 | 日期 | 標題/事件 | 來源 | 連結 |")
     lines.append("|---|---|---|---|---|---|")
     if not all_news_records:
         lines.append("| — | — | — | （今日無可用新聞/事件資料；仍以價格、量能、籌碼確認為主） | — | — |")
     else:
-        for record in all_news_records[:28]:
+        for record in all_news_records:
             url = str(record.get("url") or "")
             link = f"[來源]({url})" if url else "—"
             lines.append(

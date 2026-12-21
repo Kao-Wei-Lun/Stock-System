@@ -45,6 +45,84 @@ def test_complete_daily_prices_do_not_hide_minute_failure():
     assert any(r['source']=='分鐘確認' for r in result['repair_queue'])
 
 
+def test_missing_turnover_and_partial_minute_coverage_are_explained():
+    from scripts.daily_report.afterhours import context_lines
+
+    research = {'schema_version':'afterhours_research_context_v1', 'data_revision':'frozen',
+                'cutoff':'2026-12-18T19:30:00+08:00', 'report_date':'2026-12-18',
+                'quality_summary':{'universe_count':2992, 'counts':{
+                    'complete':39, 'partial':1267, 'unknown':1685, 'not_applicable':1}},
+                'observation_progress':{'notice':'研究樣本', 'blocked_reasons':{
+                    'daily_price_basis_unverified':32, 'daily_source_unverified':8,
+                    'sector_cohort_unverified':27, 'other_1':4, 'other_2':3}}}
+    context = e.attach({'report_date':'2026-12-18', 'afterhours_research_context':research,
+                        'capital_activity':{'sample_count':275, 'valid':0, 'expected':0,
+                                            'session_summary':{'valid_samples':0}}})
+    assert '不適用 1 檔' in e.minute_scope_summary(context)
+    output = '\n'.join(context_lines(research))
+    assert '日 K 價格基準待核對的計畫共 32 份' in output
+    assert '日 K 來源待核對的計畫共 8 份' in output
+    assert '產業樣本待核對的計畫共 27 份' in output
+    assert output.count('其他待補證據共 7 項') == 1
+    source = next(row for row in e.lines(context) if row.startswith('| 盤中成交額'))
+    assert '0／0' not in source and '已封存 275 次' in source and '區間缺口' in source
+    context['capital_activity'].update(expected=100, valid=0, status='partial')
+    assert '| 盤中成交額 | 0／100 | 部分可用' in '\n'.join(e.lines(e.attach(context)))
+
+
+def test_candidate_news_uses_frozen_enrichment_after_time_and_scope_checks(monkeypatch, tmp_path):
+    from scripts import ai_daily_report_tw as report
+    from scripts.daily_report.full_report_view import render_full_report
+
+    day = '2026-12-18'
+    candidate = {'ticker':'6794.TW', 'name':'向榮生技'}
+    article = {'ticker':candidate['ticker'], 'display_ticker':'6794.TW 向榮生技', 'type':'新聞',
+               'date':'2026-12-17', 'published_at':'2026-12-17T11:00:00+08:00',
+               'title':'向榮生技 (6794) 提交申請', 'source':'媒體', 'url':'https://example.com/filing'}
+    extras = [article, {**article, 'title':'向榮生技延後公告', 'available_at':'2026-12-18T19:31:00+08:00'},
+              {**article, 'title':'向榮生技期貨市場'}, {**article, 'title':'模擬交易結果'}]
+    market = [{**article, 'ticker':'MARKET', 'display_ticker':'市場', 'title':f'市場摘要 {i}',
+               'published_at':'2026-12-18T10:00:00+08:00'} for i in range(45)]
+    monkeypatch.setattr(report, '_report_log_dir', lambda: tmp_path)
+    monkeypatch.setattr(report, '_http_json', lambda *a, **k: {})
+    monkeypatch.setattr(report, '_market_news_records', lambda *a, **k: market)
+    monkeypatch.setattr(report, '_ai_context_ticker_pool', lambda **k: [candidate])
+    monkeypatch.setattr(report, '_fetch_recent_daily_rows', lambda *a, **k: [])
+    monkeypatch.setattr(report, '_enrich_ai_candidate_news', lambda *a, **k: extras)
+    monkeypatch.setenv('DAILY_REPORT_AI_ANALYSIS_ENABLED', 'false')
+    markdown = report.build_report(base_url='http://example.invalid', report_date=day)
+    context = json.loads((tmp_path / f'codex_report_context_{day}.json').read_text(encoding='utf-8'))
+    events = context['news_events']
+    assert len(events) == 40 and events[0]['title'] == article['title']
+    assert all(row['title'] in markdown for row in events)
+    assert not any(row['title'] in markdown for row in extras[1:])
+    html = render_full_report(markdown, title='日報', context=context)
+    visible = html.split('aria-label="新聞與事件摘要">')[1].split('</table>')[0]
+    assert article['title'] in visible and '媒體報導' in visible
+
+
+def test_ticker_news_keeps_real_time_and_rejects_a_late_source_before_dedup(monkeypatch):
+    from scripts import ai_daily_report_tw as report
+
+    row = {'title':'向榮生技發布公告', 'published_at':'2026-12-18T11:00:00+08:00',
+           'available_at':'2026-12-18T13:12:00+08:00'}
+    def fetch(url, **kwargs):
+        if '/news/' in url:
+            return {'items':[{**row, 'available_at':'2026-12-18T20:00:00+08:00'}, row]}
+        return {'items':[]}
+    monkeypatch.setattr(report, '_fetch_optional_json', fetch)
+    token = report.report_evidence.RUN.set({'analysis_cutoff':'2026-12-18T19:30:00+08:00'})
+    try:
+        digest, records = report._news_event_digest('http://test', '6794.TW', name='向榮生技')
+        assert digest.count(row['title']) == len(records) == 1
+        article, = report._news_article_payloads_from_records(records, report_date='2026-12-18')
+        stored = report._article_to_news_record(article)
+        assert stored['ticker'] == '6794.TW' and report._display_ticker(stored) == '6794.TW 向榮生技'
+        assert stored['published_at'] == row['published_at'] and stored['available_at'] == row['available_at']
+    finally:
+        report.report_evidence.RUN.reset(token)
+
+
 def test_report_chip_enrichment_accepts_explicit_null_accumulation_profile(monkeypatch,tmp_path):
     from scripts import ai_daily_report_tw as report
     evidence=report.report_evidence
