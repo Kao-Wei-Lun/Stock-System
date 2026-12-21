@@ -85,29 +85,68 @@ async def repair(ingestion,ticker,day,*,dry_run=True,refresh_source=False,now=No
         return {**audit,'evidence_ref':str(path.relative_to(ingestion.folder))}
 
 
-async def resume_verified(ingestion,day,*,dry_run=True,limit=20,now=None):
-    """Resume only known contract failures; never reclaim uncertain live ownership."""
+def eligible_source_retry(job,reason,now):
+    """Explicit, once-only retry of a confirmed failed job, never an unknown request."""
+    from stock_minute_ingestion import jobs_for
+
+    result=job.get('last_result') or {}
+    if (job.get('purpose') not in ('archive','history') or not job.get('universe_id') or job.get('source_retry')
+            or result.get('reason_code')!=reason or result.get('state')!='blocked'
+            or job.get('date','')>=str(now.date()) or job.get('request_days',{}).get(str(now.date()))):
+        return False
+    failed_request=(
+        (reason=='provider_error' and result.get('error_type')=='RuntimeError' and result.get('http_status') is None)
+        or (reason=='not_found_unknown' and result.get('http_status')==404)
+    )
+    if not failed_request:
+        return False
+    try:
+        expected=jobs_for([job['ticker']],job['date'],job['date'],purpose=job['purpose'])
+    except (ValueError,TypeError,KeyError):
+        return False
+    return bool(expected) and job.get('job_key')==expected[0]['job_key']
+
+
+async def resume_verified(ingestion,day,*,dry_run=True,limit=20,now=None,reason_code='source_contract_unverified'):
+    """Default to contract recovery. Provider failures require a separate explicit request."""
     now=now or datetime.now(TZ)
     if date.fromisoformat(day)>=now.date() or calendar.session(day)['status']!='open':raise MinuteDataError('completed_prior_session_required')
     if not 1<=limit<=20:raise MinuteDataError('repair_batch_limit')
+    source_retry=reason_code!='source_contract_unverified'
+    if reason_code not in ('source_contract_unverified','provider_error','not_found_unknown'):
+        raise MinuteDataError('repair_reason_unsupported')
     candidates=[]
+    manifests={}
     for offset in range(0,5000,100):
         jobs=await ingestion.db.list_minute_jobs(state='blocked',day=day,limit=100,offset=offset)
         for job in jobs:
-            if (job.get('last_result') or {}).get('reason_code')!='source_contract_unverified':continue
+            if (job.get('last_result') or {}).get('reason_code')!=reason_code:continue
+            if source_retry:
+                if not eligible_source_retry(job,reason_code,now):
+                    continue
+                uid=job['universe_id']
+                if uid not in manifests:
+                    manifest=await ingestion.db.get_minute_manifest('minute_universe_manifests',uid)
+                    if not manifest or manifest.get('date')!=day or digest(manifest)!=uid:
+                        manifests[uid]=set()
+                    else:
+                        manifests[uid]={member['ticker'] for member in manifest['members']}
+                if job['ticker'] not in manifests[uid]:
+                    continue
             c=ingestion.contract_for(job['ticker'])
             if c.get('verified') and c.get('evidence_ref') and c.get('timestamp_label') in ('start','end') and c.get('volume_unit') in ('lots','shares'):
                 candidates.append({'ticker':job['ticker'],'job_key':job['job_key'],'attempts':job['attempts']})
             if len(candidates)==limit:break
         if len(candidates)==limit or len(jobs)<100:break
-    result={'date':day,'dry_run':dry_run,'items':candidates,'eligible_count':len(candidates),'resumed':0,'blocked':[],
-            'notice':'每批最多20個既有來源契約阻擋工作；保留嘗試次數，交由原排程在盤後派送。'}
+    result={'date':day,'dry_run':dry_run,'reason_code':reason_code,'items':candidates,
+            'eligible_count':len(candidates),'resumed':0,'blocked':[],
+            'notice':'每批最多 20 件，保留原工作及嘗試次數，交由盤後排程派送。來源失敗工作每件限補試一次。'}
     if dry_run:return result
     if ingestion.lock.locked():raise MinuteDataError('collector_busy')
     async with ingestion.lock:
         for job in candidates:
             try:
-                changed=await ingestion.db.resume_minute_job(job['job_key'],now.isoformat())
+                changed=await ingestion.db.resume_minute_job(job['job_key'],now.isoformat(),expected_reason=reason_code)
                 result['resumed']+=bool(changed)
             except ValueError:
                 result['blocked'].append({'ticker':job['ticker'],'reason':'request_ownership_unresolved'})

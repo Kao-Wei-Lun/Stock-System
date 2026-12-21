@@ -9,7 +9,7 @@ import uuid
 from time import monotonic
 from stock_bar_time import TZ
 from stock_minute_dataset import observations, digest, select_observations
-from stock_minute_history import minute_failure, MinuteDataError
+from stock_minute_history import history_pool_available, minute_failure, MinuteDataError
 from stock_minute_coverage import VERSION as QUALITY_VERSION
 from tw_trading_calendar import calendar
 from archive_inventory import archive_files
@@ -112,14 +112,36 @@ class MinuteIngestion:
         # but never classify those legacy rows as research-ready evidence.
         return count if contract.get('verified') and contract.get('evidence_ref') and contract.get('timestamp_label') in ('start','end') else None
 
-    async def enqueue(self, tickers, start, end, *, purpose='history', universe_id=None, dry_run=True, now=None):
+    async def enqueue(self, tickers, start, end, *, purpose='history', universe_id=None, dry_run=True, now=None,
+                      priority_tickers=()):
         now=now or datetime.now(TZ)
         if date.fromisoformat(str(end))>now.date():raise MinuteDataError('invalid_request_range')
         jobs=jobs_for(tickers,start,end,purpose=purpose,universe_id=universe_id)
         if not dry_run:
-            for value in jobs:await self.db.enqueue_minute_job(value,now.isoformat())
+            for value in jobs:
+                # Dispatch order is not part of the immutable job identity. A
+                # restart must reuse the same archive jobs even if ranks change.
+                if purpose=='archive' and value['ticker'] in priority_tickers:
+                    value['priority']=0
+                await self.db.enqueue_minute_job(value,now.isoformat())
         return {'dry_run':dry_run,'estimated_requests':len(jobs),'minimum_spacing_seconds':1.1,
                 'minimum_spacing_duration_seconds':round(len(jobs)*1.1,1),'jobs':[j['job_key'] for j in jobs]}
+
+    async def _seed_archive(self, manifest, now):
+        from stock_research_pipeline import discovery_candidates, read_discovery
+
+        day=manifest['date']
+        tickers=[r['ticker'] for r in manifest['members'] if r['instrument_type'] in SUPPORTED]
+        # The predeclared first 20 are also needed by the next-session report.
+        # Only reorder the frozen roster. No second requests or late additions.
+        try:
+            signals=await asyncio.to_thread(read_discovery,self.folder,day,now)
+            candidates=discovery_candidates(signals)
+        except ValueError:
+            candidates=[]
+        await self.enqueue(tickers,day,day,purpose='archive',universe_id=digest(manifest),
+                           dry_run=False,now=now,priority_tickers=set(candidates))
+        self._seeded_dates.add(day)
 
     async def archive_today(self, now):
         if now.time().replace(tzinfo=None)<time(16,35) or calendar.session(now.date())['status']!='open':return
@@ -127,10 +149,8 @@ class MinuteIngestion:
         if day in self._seeded_dates:return
         existing=await self.db.list_minute_manifests('minute_universe_manifests',day,limit=1)
         if existing:
-            value=existing[0]
-            await self.enqueue([r['ticker'] for r in value['members'] if r['instrument_type'] in SUPPORTED],day,day,
-                               purpose='archive',universe_id=digest(value),dry_run=False,now=now)
-            self._seeded_dates.add(day);return
+            await self._seed_archive(existing[0],now)
+            return
         from capital_flow import instrument
         rows=await self.db.list_tw_equity_universe(active_only=True,include_etf=True,markets=['TSE','OTC'])
         if not rows:return
@@ -146,12 +166,10 @@ class MinuteIngestion:
         # share the exact same JSON representation on the real database.
         from fastapi.encoders import jsonable_encoder
         value=jsonable_encoder(value)
-        uid=digest(value)
         # Freeze roster before seeding children. A crash resumes this SAME roster
         # and stable per-symbol/day job keys, not a freshly selected winner set.
         await self.db.save_minute_manifest('minute_universe_manifests',value,day=day,version=VERSION)
-        await self.enqueue([r['ticker'] for r in members if r['instrument_type'] in SUPPORTED],day,day,purpose='archive',universe_id=uid,dry_run=False,now=now)
-        self._seeded_dates.add(day)
+        await self._seed_archive(value,now)
 
     async def _assess_job(self, job, manifest):
         from minute_eligibility import assess_session
@@ -179,6 +197,12 @@ class MinuteIngestion:
             await self.archive_today(now)
             if self.budget and (self.budget.factor!=1 or self.budget.cooldown_seconds>0):
                 self.last_status={'version':VERSION,'state':'blocked','reason_code':'quota_guard'};return 0
+            # Claiming while every manager is cooling down burns attempts on
+            # the next ticker without sending that ticker's request.
+            if not history_pool_available(self.provider):
+                self.last_status={'version':VERSION,'state':'waiting','at':now.isoformat(),
+                                  'reason_code':'history_pool_unavailable'}
+                return 0
             if self.budget and hasattr(self.budget,'activity'):
                 activity=self.budget.activity()
                 if activity['queued_requests'] or activity['inflight_requests']:
@@ -248,7 +272,9 @@ class MinuteIngestion:
                 result.update(source_hash=source_hash,source_evidence_ref=source_ref,counts=quality['counts'],
                               reused_local_evidence=reused)
                 unchanged=bool(source_hash and source_hash==(job.get('last_result') or {}).get('source_hash'))
-                if result['state']=='partial' and unchanged:
+                if result['state']=='partial' and job.get('source_retry'):
+                    result['reason_code']='source_retry_unresolved'
+                elif result['state']=='partial' and unchanged:
                     # Repeating the same response cannot repair absent source bars.
                     # This stops downloads, NOT the unresolved quality assessment.
                     result['reason_code']='source_unchanged_unresolved'
@@ -264,7 +290,10 @@ class MinuteIngestion:
                     # failure. Retry the local copy, keeping its receipt time.
                     error={'reason_code':'source_response_unpublished','source_attempt':attempt,
                            'source_evidence_ref':source_ref,'publication_error':error['reason_code']}
-                retry=error['reason_code'] in ('source_not_final','not_found_unknown','provider_timeout','connection_failed','rate_limited','source_response_unpublished') and job['attempts']<=3
+                retry=error['reason_code'] in ('source_not_final','not_found_unknown','provider_timeout','connection_failed',
+                                              'rate_limited','history_pool_unavailable','source_response_unpublished') and job['attempts']<=3
+                if job.get('source_retry') and not archived:
+                    retry=False
                 result={'state':'retry_wait' if retry else 'blocked',**error}
                 if retry:result['next_retry_at']=(datetime.now(TZ)+timedelta(minutes=(10,30,60)[job['attempts']-1])).isoformat()
             finally:

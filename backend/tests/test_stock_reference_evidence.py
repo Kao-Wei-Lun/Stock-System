@@ -80,3 +80,23 @@ def test_standard_cost_is_dated_and_discloses_assumptions():
     cost=next(iter(values.values()));assert checked_cost(cost,'2026-10-27')['lot_shares']==1000
     assert '未套個人折扣' in cost['assumptions']
     with pytest.raises(ValueError):checked_cost(cost,'2027-01-01')
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('ticker,symbol,market',[('^TWII','IX0001','TSE'),('^TWOII','IX0043','OTC')])
+async def test_dated_index_reference_is_market_specific_and_uses_original_availability(tmp_path,ticker,symbol,market):
+    from stock_plan_service import daily_plan_sessions,verified_daily_series
+    now=datetime(2026,12,18,17,tzinfo=TZ)
+    dates=daily_plan_sessions(now.date())
+    rows=[dict(date=day,open=100,high=101,low=99,close=100,volume=1200) for day in dates]
+    provider=SimpleNamespace(budget=SimpleNamespace(factor=1,cooldown_seconds=0,activity=lambda:{}),
+        fetch_stock_historical_candles=AsyncMock(return_value=dict(symbol=symbol,market=market,data=rows)))
+    evidence=StockReferenceEvidence(tmp_path,provider)
+    received=await evidence.collect_daily(ticker,dates,now)
+    assert evidence.daily_record_exists(ticker,dates)
+    provider.fetch_stock_historical_candles.assert_awaited_once_with(symbol,from_date=dates[0],to_date=dates[-1],
+        timeframe='D',adjusted=False,sort='asc')
+    assert not evidence.daily_rows(ticker,dates,'2026-12-18T13:00:00+08:00')
+    assert verified_daily_series(evidence.daily_rows(ticker,dates,received),dates)
+    with pytest.raises(ValueError,match='invalid_daily_reference'):
+        evidence.daily_rows('^INVALID',dates,received)

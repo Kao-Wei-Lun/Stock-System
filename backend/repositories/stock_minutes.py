@@ -51,9 +51,11 @@ class StockMinutesMixin:
                   AND (state IN ('running','cancel_requested')
                        OR (state='blocked' AND lease_owner IS NOT NULL
                            AND JSON_EXTRACT(payload_json,'$.last_result') IS NULL))""",(sqltime(now),sqltime(now)))
+            # Give every member a first pass before repeating sparse responses
+            # from the same priority. Preserve retry times and per-day budgets.
             job=await self._fetchone('''SELECT * FROM minute_ingestion_jobs
                 WHERE state IN ('queued','retry_wait') AND (next_retry_at IS NULL OR next_retry_at<=%s)
-                AND priority<=%s ORDER BY priority,created_at,job_key LIMIT 1 FOR UPDATE SKIP LOCKED''',
+                AND priority<=%s ORDER BY priority,attempts,created_at,job_key LIMIT 1 FOR UPDATE SKIP LOCKED''',
                 (sqltime(now),3 if allow_history else 2))
             if not job:return None
             if job['priority']==3:
@@ -205,15 +207,28 @@ class StockMinutesMixin:
         last=await self._fetchone("SELECT MAX(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.date'))) AS day FROM minute_ingestion_jobs WHERE state='succeeded'")
         return {'counts':{r['state']:int(r['count']) for r in rows},'oldest_pending':min((str(r['oldest']) for r in rows if r['state'] in ('queued','retry_wait','blocked')),default=None),'last_succeeded_date':last['day'] if last else None}
 
-    async def resume_minute_job(self,key,now):
+    async def resume_minute_job(self,key,now,*,expected_reason=None):
         async with self.transaction():
             row=await self._fetchone('SELECT * FROM minute_ingestion_jobs WHERE job_key=%s FOR UPDATE',(key,))
             if not row:raise ValueError('job_not_found')
             value=unpack(row);reason=(value.get('last_result') or {}).get('reason_code')
-            if row['lease_owner'] or row['state'] not in ('blocked','partial','cancelled') or reason in ('request_lifecycle_unknown',):raise ValueError('request_ownership_unresolved')
+            if (row['lease_owner'] or row['state'] not in ('blocked','partial','cancelled')
+                    or reason=='request_lifecycle_unknown'
+                    or (expected_reason and (row['state']!='blocked' or reason!=expected_reason))):
+                raise ValueError('request_ownership_unresolved')
+            priority=row['priority']
+            if expected_reason in ('provider_error','not_found_unknown'):
+                from stock_minute_repair import eligible_source_retry
+                if not eligible_source_retry(value,expected_reason,aware(now)):
+                    raise ValueError('source_retry_unavailable')
+                # Retain the original failure, keep history within its own
+                # quota, and route old archives behind today's coverage.
+                value['source_retry']={'queued_at':now,'prior_result':value['last_result'],'priority':priority}
+                priority=max(priority,2)
+                value['priority']=priority
             value.setdefault('resume_log',[]).append(now)
             # Attempts remain cumulative; retries cannot reset the daily budget.
-            await self._execute("UPDATE minute_ingestion_jobs SET state='queued',next_retry_at=NULL,updated_at=%s,payload_json=%s WHERE job_key=%s",(sqltime(now),encoded(value),key))
+            await self._execute("UPDATE minute_ingestion_jobs SET state='queued',priority=%s,next_retry_at=NULL,updated_at=%s,payload_json=%s WHERE job_key=%s",(priority,sqltime(now),encoded(value),key))
             return True
 
     async def reconcile_repaired_minute_job(self, ticker, day, result, now):

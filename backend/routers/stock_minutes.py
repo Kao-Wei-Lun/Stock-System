@@ -143,6 +143,7 @@ class ResumeVerified(BaseModel):
     date:date
     dry_run:bool=True
     limit:int=Field(default=20,ge=1,le=20)
+    reason_code:Literal['source_contract_unverified','provider_error','not_found_unknown']='source_contract_unverified'
 
 
 class ReconcileRepair(BaseModel):
@@ -161,7 +162,8 @@ async def reconcile_repair_job(payload:ReconcileRepair):
 @router.post('/resume-verified')
 async def resume_verified_jobs(payload:ResumeVerified):
     from stock_minute_repair import resume_verified
-    try:return await resume_verified(minute_ingestion,str(payload.date),dry_run=payload.dry_run,limit=payload.limit)
+    try:return await resume_verified(minute_ingestion,str(payload.date),dry_run=payload.dry_run,
+                                     limit=payload.limit,reason_code=payload.reason_code)
     except ValueError as exc:raise HTTPException(409,getattr(exc,'reason_code','resume_failed')) from exc
 
 

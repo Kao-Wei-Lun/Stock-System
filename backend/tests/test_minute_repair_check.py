@@ -110,3 +110,73 @@ async def test_resume_filters_failure_reason_and_preserves_ownership_guard(tmp_p
     assert result['resumed']==1 and len(result['blocked'])==1
     assert [c.args[0] for c in s.db.resume_minute_job.call_args_list]==['0','2']
     s.provider.fetch_stock_historical_candles.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('purpose,reason,error_type,status',[
+    ('archive','provider_error','RuntimeError',None), ('history','not_found_unknown','FugleAPIError',404),
+])
+async def test_one_source_retry_requires_explicit_reason_and_matching_frozen_roster(tmp_path,purpose,reason,error_type,status):
+    from stock_minute_dataset import digest
+    from stock_minute_ingestion import jobs_for
+    from stock_minute_repair import resume_verified
+
+    service,_,_=fixture(tmp_path)
+    now=datetime.fromisoformat('2026-12-21T12:00:00+08:00')
+    day='2026-12-01'
+    roster={'date':day,'members':[{'ticker':'2330.TW'}]}
+    item=jobs_for(['2330.TW'],day,day,purpose=purpose,universe_id=digest(roster))[0]
+    item.update(attempts=4,last_result=dict(state='blocked',reason_code=reason,error_type=error_type,http_status=status))
+    service.db.list_minute_jobs=AsyncMock(return_value=[
+        {**item,'source_retry':{'prior_result':item['last_result']}},
+        {**item,'last_result':{**item['last_result'],'http_status':401}},
+        {**item,'job_key':'damaged'},
+        {**item,'request_days':{'2026-12-21':1}},
+        item,
+    ])
+    service.db.get_minute_manifest=AsyncMock(return_value=roster)
+    service.db.resume_minute_job=AsyncMock(return_value=True)
+    assert (await resume_verified(service,day,now=now))['eligible_count']==0
+    preview=await resume_verified(service,day,now=now,reason_code=reason)
+    assert preview['eligible_count']==1 and preview['items'][0]['job_key']==item['job_key']
+    service.db.resume_minute_job.assert_not_awaited()
+    result=await resume_verified(service,day,now=now,reason_code=reason,dry_run=False)
+    service.db.resume_minute_job.assert_awaited_once_with(item['job_key'],now.isoformat(),expected_reason=reason)
+    assert result['resumed']==1
+    service.provider.fetch_stock_historical_candles.assert_not_awaited()
+    service.db.get_minute_manifest.return_value={**roster,'date':'2026-12-02'}
+    assert (await resume_verified(service,day,now=now,reason_code=reason))['eligible_count']==0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('purpose,priority',[('archive',2),('history',3)])
+async def test_resume_checks_reason_and_lease_under_database_lock(purpose,priority):
+    from contextlib import asynccontextmanager
+    from repositories.stock_minutes import StockMinutesMixin
+    from stock_minute_ingestion import jobs_for
+    now='2026-12-22T02:00:00+08:00'
+    job=jobs_for(['2330.TW'],'2026-12-01','2026-12-01',purpose=purpose,universe_id='dated')[0]
+    job['last_result']={'state':'blocked','reason_code':'provider_error','error_type':'RuntimeError'}
+    row={'state':'blocked','lease_owner':'live','priority':job['priority'],'payload_json':json.dumps(job)}
+    @asynccontextmanager
+    async def transaction():
+        yield
+    db=StockMinutesMixin()
+    db.transaction=transaction
+    db._fetchone=AsyncMock(return_value=row)
+    db._execute=AsyncMock()
+    with pytest.raises(ValueError,match='ownership'):
+        await db.resume_minute_job(job['job_key'],now,expected_reason='provider_error')
+    row['lease_owner']=None
+    with pytest.raises(ValueError,match='ownership'):
+        await db.resume_minute_job(job['job_key'],now,expected_reason='not_found_unknown')
+    db._execute.assert_not_awaited()
+    assert await db.resume_minute_job(job['job_key'],now,expected_reason='provider_error')
+    assert 'FOR UPDATE' in db._fetchone.await_args.args[0]
+    assigned,_,payload,key=db._execute.await_args.args[1]
+    assert assigned==priority and key==job['job_key']
+    assert json.loads(payload)['source_retry']['prior_result']==job['last_result']
+    row['payload_json']=payload
+    with pytest.raises(ValueError,match='retry_unavailable'):
+        await db.resume_minute_job(key,now,expected_reason='provider_error')
+    db._execute.assert_awaited_once()

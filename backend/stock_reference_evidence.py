@@ -15,10 +15,14 @@ class StockReferenceEvidence:
         self.daily_lock=asyncio.Lock()
 
     def _daily_path(self,ticker,dates):
-        if (not re.fullmatch(r'[0-9]{4}\.(TW|TWO)',ticker) or len(dates)!=23
+        stock=bool(re.fullmatch(r'[0-9]{4}\.(TW|TWO)',ticker))
+        if ((not stock and ticker not in ('^TWII','^TWOII')) or len(dates)!=23
             or dates!=sorted(set(dates)) or not all(re.fullmatch(r'\d{4}-\d{2}-\d{2}',d) for d in dates)):
             raise ValueError('invalid_daily_reference')
         return self.folder/'daily_unadjusted'/dates[-1]/(ticker+'.json')
+
+    def daily_record_exists(self,ticker,dates):
+        return self._daily_path(ticker,dates).exists()
 
     def daily_rows(self,ticker,dates,cutoff):
         """Read a validated, separately stored, explicitly unadjusted series."""
@@ -37,23 +41,24 @@ class StockReferenceEvidence:
         """One bounded research request; chart and report prices stay untouched."""
         from daily_data_quality import valid_daily_tickers
         from fubon_data_fetcher import _rows_from_fubon_candles
+        from fubon_symbols import fubon_index_ticker_to_symbol
         from history_diagnostics import history_context
-        from stock_minute_history import minute_failure
+        from stock_minute_history import history_pool_available, minute_failure
 
         path=self._daily_path(ticker,dates)
         if path.exists() or self.daily_lock.locked():
             return
         async with self.daily_lock:
             budget=getattr(self.provider,'budget',None)
-            if (not budget or budget.factor!=1 or budget.cooldown_seconds>0 or
+            if (not budget or budget.factor!=1 or budget.cooldown_seconds>0 or not history_pool_available(self.provider) or
                 any(budget.activity().get(key,0) for key in ('queued_requests','inflight_requests'))):
                 return
             requested={'ticker':ticker,'status':'requested','requested_at':now.isoformat()}
             await asyncio.to_thread(save_json,path,requested)
             try:
-                symbol=ticker.split('.')[0]
-                market='OTC' if ticker.endswith('.TWO') else 'TSE'
-                with history_context(caller='stock_plan_daily_reference',timeout_seconds=12):
+                symbol=fubon_index_ticker_to_symbol(ticker) or ticker.split('.')[0]
+                market='OTC' if ticker.endswith('.TWO') or ticker=='^TWOII' else 'TSE'
+                with history_context(caller='history_backfill',timeout_seconds=12):
                     payload=await asyncio.wait_for(self.provider.fetch_stock_historical_candles(
                         symbol,from_date=dates[0],to_date=dates[-1],timeframe='D',adjusted=False,sort='asc',
                     ),timeout=12)

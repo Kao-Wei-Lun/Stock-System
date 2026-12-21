@@ -18,6 +18,28 @@ def test_windows_and_stable_jobs(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_unavailable_history_sessions_do_not_consume_next_job(tmp_path):
+    from stock_minute_history import minute_failure
+    db=SimpleNamespace(minute_history_requests=AsyncMock(return_value=0),
+                       claim_minute_job=AsyncMock(return_value=None))
+    accounts=[]
+    provider=SimpleNamespace(status=lambda: {'accounts':accounts})
+    worker=MinuteIngestion(db,provider,tmp_path)
+    worker.archive_today=AsyncMock()
+    now=datetime(2026,12,21,16,54,tzinfo=TZ)
+    await worker.tick(now)
+    accounts.append({'cooldown_seconds':60.0})
+    await worker.tick(now)
+    assert worker.last_status['reason_code']=='history_pool_unavailable'
+    db.claim_minute_job.assert_not_awaited()
+    accounts.append({'cooldown_seconds':0})
+    await worker.tick(now)
+    db.claim_minute_job.assert_awaited_once()
+    assert minute_failure(RuntimeError('Fubon history accounts unavailable or cooling down'))['reason_code']=='history_pool_unavailable'
+    assert minute_failure(RuntimeError('unknown'))['reason_code']=='provider_error'
+
+
+@pytest.mark.anyio
 async def test_dry_run_and_market_hours_never_download(tmp_path):
     db=SimpleNamespace(enqueue_minute_job=AsyncMock())
     provider=SimpleNamespace(fetch_stock_historical_candles=AsyncMock())
@@ -48,6 +70,35 @@ async def test_archive_roster_normalizes_real_mysql_dates_before_hashing(tmp_pat
     encoded(manifest)
     await service.archive_today(stamp)
     db.enqueue_minute_job.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_watchlist_first_pass_preserves_roster_and_job_identity(tmp_path):
+    import json
+    import stock_minute_ingestion as module
+    from stock_minute_dataset import digest
+
+    day='2026-12-18'
+    stamp=datetime(2026,12,18,16,35,tzinfo=TZ)
+    roster={'date':day,'members':[{'ticker':t,'instrument_type':'stock'} for t in ('2330.TW','2317.TW','1402.TW')]}
+    db=SimpleNamespace(list_minute_manifests=AsyncMock(return_value=[roster]),enqueue_minute_job=AsyncMock())
+    service=module.MinuteIngestion(db,None,tmp_path)
+    folder=tmp_path/'market_discovery'
+    folder.mkdir()
+    path=folder/f'signals_{day}.json'
+    discovery=dict(date=day,status='available',as_of=day+'T13:25:00+08:00',
+                   items=[{'ticker':t} for t in ('2330.TW','2330.TW','0000.TW')])
+    path.write_text(json.dumps(discovery))
+    await service.archive_today(stamp)
+    jobs=[call.args[0] for call in db.enqueue_minute_job.await_args_list]
+    assert {j['ticker']:j['priority'] for j in jobs}=={'2330.TW':0,'2317.TW':1,'1402.TW':1}
+    assert all(j['universe_id']==digest(roster) for j in jobs)
+    db.enqueue_minute_job.reset_mock()
+    path.write_text(json.dumps({**discovery,'as_of':day+'T18:00:00+08:00'}))
+    await module.MinuteIngestion(db,None,tmp_path).archive_today(stamp)
+    resumed=[call.args[0] for call in db.enqueue_minute_job.await_args_list]
+    assert [j['job_key'] for j in jobs]==[j['job_key'] for j in resumed]
+    assert all(j['priority']==1 for j in resumed)
 
 
 @pytest.mark.anyio
@@ -124,3 +175,12 @@ async def test_sparse_success_is_retried_and_429_is_safe(tmp_path,monkeypatch):
     await s.tick(Clock.now())
     result=db.finish_minute_job.call_args.args[2]
     assert result['reason_code']=='rate_limited' and 'secret' not in str(result)
+    # A manually authorized old source failure is a single extra request.
+    job.update(attempts=2,source_retry={'queued_at':'2026-10-27T17:55:00+08:00'})
+    await s.tick(Clock.now())
+    manual=db.finish_minute_job.call_args.args[2]
+    assert manual['state']=='blocked' and 'next_retry_at' not in manual
+    provider.fetch_stock_historical_candles.side_effect=None
+    await s.tick(Clock.now())
+    manual=db.finish_minute_job.call_args.args[2]
+    assert manual['state']=='partial' and manual['reason_code']=='source_retry_unresolved'

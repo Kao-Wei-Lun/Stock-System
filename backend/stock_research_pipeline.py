@@ -4,12 +4,35 @@ from collections import Counter
 from datetime import datetime, timedelta, time
 import json
 from pathlib import Path
+import re
 from stock_bar_time import TZ
 from stock_minute_dataset import aware, digest
 from stock_strategy_registry import registry, VERSION
 from stock_dataset_service import freeze_day
 from opportunity_queue import save_json
 from tw_trading_calendar import calendar
+
+
+def read_discovery(folder,source,now):
+    path=Path(folder)/'market_discovery'/f'signals_{source}.json'
+    try:
+        signals=json.loads(path.read_text(encoding='utf-8'))
+    except (ValueError,OSError) as exc:
+        raise ValueError('candidate_source_missing') from exc
+    try:
+        if (signals.get('date')!=source or signals.get('status')!='available' or aware(signals['as_of'])>now
+                or not isinstance(signals.get('items'),list)
+                or any(not isinstance(row,dict) or not isinstance(row.get('ticker',''),str) for row in signals['items'])):
+            raise ValueError
+    except (KeyError,TypeError,ValueError,AttributeError) as exc:
+        raise ValueError('candidate_source_unavailable') from exc
+    return signals
+
+
+def discovery_candidates(signals):
+    # Deduplicate in original discovery order. Admission and archive scheduling
+    # must agree on the same fixed cap, independent of any subsequent returns.
+    return list(dict.fromkeys(row['ticker'] for row in signals['items'] if row.get('ticker')))[:20]
 
 
 class ResearchPipeline:
@@ -59,20 +82,24 @@ class ResearchPipeline:
             return await self.save(state)
 
     async def prepare(self,state,source,target,now):
-        path=self.folder/'market_discovery'/f'signals_{source}.json'
-        try:signals=json.loads(await asyncio.to_thread(path.read_text,encoding='utf-8'))
-        except (ValueError,OSError):state['reason']='candidate_source_missing';return
-        if signals.get('date')!=source or signals.get('status')!='available' or aware(signals['as_of'])>now:
-            state['reason']='candidate_source_unavailable';return
-        # Preserve the dated discovery order, deduplicate, and never pick by future returns.
-        candidates=list(dict.fromkeys(r['ticker'] for r in signals.get('items',[]) if r.get('ticker')))[:20]
+        try:
+            signals=await asyncio.to_thread(read_discovery,self.folder,source,now)
+        except ValueError as exc:
+            state['reason']=str(exc)
+            return
+        candidates=discovery_candidates(signals)
         names={r['ticker']:r.get('name') or r['ticker'] for r in signals.get('items',[]) if r.get('ticker')}
         state.update(candidate_count=len(candidates),candidate_source_hash=digest(signals),reason='evidence_pending' if candidates else 'no_candidates')
         existing=await asyncio.to_thread(self.plans.store.list,target_session=target,limit=200)
         # Unvisited candidates go first; repeated failures must not starve later rows.
         checked={r['ticker']:r['checked_at'] for r in state['items']}
         candidates.sort(key=lambda ticker:checked.get(ticker,''))
+        from stock_plan_service import daily_plan_sessions, benchmark_ticker
+        from stock_minute_ingestion import dispatch_allowed
+        dates=daily_plan_sessions(datetime.fromisoformat(source).date())
+        reference=getattr(getattr(self.plans,'ingestion',None),'reference',None)
         work=0
+        reference_budget=2
         for ticker in candidates:
             previous=[r for r in state['items'] if r['ticker']==ticker]
             if len(previous)==len(registry()) and all(r.get('status') in ('frozen','cancelled') for r in previous):continue
@@ -80,17 +107,23 @@ class ResearchPipeline:
             if work>=2:break  # At most eight drafts and two raw daily references per tick.
             work+=1
             state['items']=[r for r in state['items'] if r['ticker']!=ticker]
+            draft_at=now
+            # Independent daily references must not wait for a complete minute
+            # session. The plan still requires all original admission checks.
+            if (reference and len(dates)==23 and dispatch_allowed(now,1)
+                    and re.fullmatch(r'[0-9]{4}\.TW(?:O)?',ticker)):
+                for symbol in (benchmark_ticker(ticker),ticker):
+                    if not reference_budget:
+                        break
+                    if await asyncio.to_thread(reference.daily_record_exists,symbol,dates):
+                        continue
+                    reference_budget-=1
+                    available_at=await reference.collect_daily(symbol,dates,now)
+                    if available_at:
+                        draft_at=max(draft_at,available_at)
             try:dataset=await freeze_day(self.db,ticker,source,now)
             except ValueError as exc:
                 state['items'].append(dict(ticker=ticker,name=names[ticker],status='blocked',reason=str(exc),checked_at=now.isoformat()));continue
-            draft_at=now
-            reference=getattr(getattr(self.plans,'ingestion',None),'reference',None)
-            if reference and dataset.get('quality') and all(q['status']=='complete' for q in dataset['quality']):
-                from stock_plan_service import daily_plan_sessions
-                dates=daily_plan_sessions(datetime.fromisoformat(source).date())
-                if len(dates)==23:
-                    available_at=await reference.collect_daily(ticker,dates,now)
-                    if available_at:draft_at=max(now,available_at)
             for rule in registry():
                 identity=rule['strategy_id'];old=next((p for p in existing if p['ticker']==ticker and p['strategy_id']==identity
                     and (p.get('origin')=='pipeline_v1' or p.get('freeze_event') or p.get('latest_event',{}).get('lifecycle_status')=='cancelled')),None)

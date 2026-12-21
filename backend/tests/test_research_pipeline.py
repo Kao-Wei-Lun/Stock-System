@@ -130,3 +130,46 @@ def test_next_morning_plan_uses_finished_source_day_and_reuses_review(tmp_path,m
         assert review.call_count==1
         assert review.call_args.args[2].isoformat()=='2026-10-28T23:59:59.999999+08:00'
     asyncio.run(scenario())
+
+
+def test_partial_minutes_do_not_block_dated_daily_collection_or_relax_freeze(tmp_path,monkeypatch):
+    import stock_research_pipeline as module
+    async def scenario():
+        pipeline=fixture(tmp_path,monkeypatch,verified=False)
+        incomplete={'dataset_id':'dataset','quality':[{'status':'partial'}]}
+        monkeypatch.setattr(module,'freeze_day',AsyncMock(return_value=incomplete))
+        now=datetime.fromisoformat('2026-10-29T17:00:00+08:00')
+        reference=SimpleNamespace(daily_record_exists=lambda *_:False,collect_daily=AsyncMock(return_value=now))
+        pipeline.plans.ingestion=SimpleNamespace(reference=reference)
+        result=await pipeline.tick(now)
+        assert [c.args[0] for c in reference.collect_daily.await_args_list]==['^TWII','2330.TW']
+        assert result['counts']=={'blocked':8} and not pipeline.plans.store.list(active=True)
+        await pipeline.tick(datetime.fromisoformat('2026-10-30T08:35:00+08:00'))
+        assert reference.collect_daily.await_count==2
+    asyncio.run(scenario())
+
+
+def test_chart_cache_cannot_replace_verified_benchmark_in_research(tmp_path,monkeypatch):
+    from stock_plan_service import StockPlanService,daily_plan_sessions
+    from unittest.mock import Mock
+    async def scenario():
+        monkeypatch.setattr('stock_research_settings.enabled',lambda _:True)
+        now=datetime.fromisoformat('2026-12-18T18:00:00+08:00')
+        dates=daily_plan_sessions(now.date())
+        rows=[dict(date=d,open=100,high=101,low=99,close=100,volume=1200,source='fubon_neo',
+                   price_basis='unadjusted') for d in dates]
+        index=[{**r,'source':'yahoo_finance','price_basis':None} for r in rows]
+        data={'selected':[{'ticker':'4916.TW','bar_start':dates[-1]+'T09:00:00+08:00'}],
+              'cutoff':now.isoformat(),'quality':[{'status':'partial'}],'mode':'as_observed','universe_id':'u'}
+        roster={'members':[{'ticker':'4916.TW','instrument_type':'stock'}]}
+        db=SimpleNamespace(get_minute_manifest=AsyncMock(side_effect=lambda table,key:data if key=='d' else roster),
+            get_recent_ohlcv_rows=AsyncMock(side_effect=lambda ticker,**kwargs:index if ticker=='^TWII' else rows))
+        reference=SimpleNamespace(daily_rows=Mock(return_value=rows),corporate_status=Mock(return_value={}))
+        monkeypatch.setattr('afterhours_review.daily_review',Mock(return_value={'comparison':[],'data_revision':'r'}))
+        service=StockPlanService(db,tmp_path,SimpleNamespace(contract_for=lambda _: {},reference=reference))
+        plan=await service.draft('4916.TW','trend_pullback_recovery',dates[-1],'2026-12-21',['d'],now=now)
+        reference.daily_rows.assert_called_once_with('^TWII',dates,now)
+        assert 'daily_price_basis_unverified' not in plan['evidence_reasons']
+        assert 'minute_dataset_incomplete' in plan['evidence_reasons']
+        assert plan['features']['close']==100 and plan['evidence_status']=='unavailable'
+    asyncio.run(scenario())

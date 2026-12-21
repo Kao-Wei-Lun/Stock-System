@@ -49,6 +49,14 @@ def verified_price_basis(rows):
     return bool(rows) and all(r.get('price_basis')=='unadjusted' and r.get('source')=='fubon_neo' for r in rows)
 
 
+def benchmark_ticker(ticker):
+    return '^TWOII' if ticker.endswith('.TWO') else '^TWII'
+
+
+def verified_daily_series(rows,dates):
+    return verified_price_basis(rows) and [str(row['date'])[:10] for row in rows]==dates
+
+
 class StockPlanService:
     def __init__(self,db,folder,ingestion):
         self.db,self.folder,self.ingestion=db,Path(folder),ingestion
@@ -82,13 +90,17 @@ class StockPlanService:
             reasons.append('source_session_dataset_missing')
         dates=daily_plan_sessions(source_day)
         daily_query={'limit':23,'end_date':str(source_day),'known_before':now.timestamp()}
-        benchmark='^TWOII' if ticker.endswith('.TWO') else '^TWII'
+        benchmark=benchmark_ticker(ticker)
         rows,index=await asyncio.gather(self.db.get_recent_ohlcv_rows(ticker,**daily_query),
                                       self.db.get_recent_ohlcv_rows(benchmark,**daily_query))
         reference=getattr(self.ingestion,'reference',None)
-        if reference and len(dates)==23 and not verified_price_basis(rows):
-            raw_rows=await asyncio.to_thread(reference.daily_rows,ticker,dates,now)
-            if raw_rows:rows=raw_rows
+        if reference and len(dates)==23:
+            # Charts can refresh a benchmark from another vendor. Keep the
+            # dated, unadjusted research evidence independent of that cache.
+            if not verified_daily_series(rows,dates):
+                rows=await asyncio.to_thread(reference.daily_rows,ticker,dates,now) or rows
+            if not verified_daily_series(index,dates):
+                index=await asyncio.to_thread(reference.daily_rows,benchmark,dates,now) or index
         from fastapi.encoders import jsonable_encoder
         rows,index=jsonable_encoder(rows),jsonable_encoder(index)
         features={}

@@ -37,8 +37,24 @@ def historical_availability(day, *, now=None, sessions=None):
             'route':'historical/candles','earliest_date':'2023-05-23','documentation':SOURCE}
 
 
+def history_pool_available(provider):
+    """Check the existing pool only. Never wake up a session for background work."""
+    status=getattr(provider,'status',None)
+    if not callable(status):
+        return getattr(provider,'connected',None) is not False
+    snapshot=status()
+    if not isinstance(snapshot,dict) or 'accounts' not in snapshot:
+        return True
+    return any(account.get('cooldown_seconds',0)<=0 for account in snapshot['accounts'])
+
+
 def minute_failure(error):
     detail = failure_details(error)
+    if isinstance(error,RuntimeError) and str(error) in (
+        'Fubon history accounts unavailable or cooling down',
+        'Fubon history response temporarily unavailable',
+    ):
+        return {'reason_code':'history_pool_unavailable','error_type':type(error).__name__,'http_status':None}
     reason = getattr(error, 'reason_code', None) or {
         'not_found': 'not_found_unknown', 'rate_limited': 'rate_limited',
         'authentication': 'auth_unavailable', 'configuration': 'auth_unavailable',
