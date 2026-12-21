@@ -165,6 +165,12 @@ class StockFlowStream:
         if ticker not in self.desired and not (ticker in self._probe_tickers and channel=='aggregates'):return
         if channel not in ('aggregates','trades','books'):return
         if self._instrument_types.get(ticker,'stock') in EXTRA_TYPES and channel!='aggregates':return
+        # Other features may receive the same symbol on a different connection.
+        # Mixing those sessions resets both pressure windows on every switch.
+        matches = getattr(self.pool, 'matches_stock_assignment', None)
+        if ticker in self.desired and matches and not matches(ticker, message.get('account_id'), channel):
+            self.counters['other_assignment'] += 1
+            return
         if ticker not in self.desired:
             tick=monotonic()
             if self.queue.qsize()>=self.queue.maxsize//2 or tick-self._last_probe_seen.get(ticker,-9999)<1:
@@ -179,10 +185,27 @@ class StockFlowStream:
         ticker=str(raw.get('symbol',''))+('.TW' if market=='TSE' else '.TWO')
         received=instant(received_at)
         stamp_text=fubon_timestamp_to_iso(raw.get('lastUpdated') or raw.get('time'))
-        if not stamp_text:self.counters['invalid_time']+=1;return
+        if not stamp_text:
+            self.counters['invalid_time'] += 1
+            self.counters['invalid_timestamp'] += 1
+            return
         stamp=instant(stamp_text)
-        if stamp.date()!=received.date() or stamp>received+timedelta(seconds=1) or not time(9)<=stamp.time().replace(tzinfo=None)<=time(13,30):
-            self.counters['invalid_time']+=1;return
+        if stamp.date() != received.date():
+            reason = 'wrong_session_date'
+        elif not time(9) <= stamp.time().replace(tzinfo=None) <= time(13,30):
+            reason = 'outside_session'
+        elif stamp > received + timedelta(seconds=1):
+            reason = 'future_event'
+            self._health['last_future_event'] = {
+                'received_at': received.isoformat(),
+                'ahead_seconds': round((stamp - received).total_seconds(), 3),
+            }
+        else:
+            reason = None
+        if reason:
+            self.counters['invalid_time'] += 1
+            self.counters[reason] += 1
+            return
         session=f"{self.run_id}:{message.get('account_id')}:{message.get('stream_session','unknown')}:{stamp.date()}:{generation}"
         if ticker not in self.desired:
             kind=self._probe_tickers.get(ticker)
@@ -314,11 +337,42 @@ class StockFlowStream:
         for row in batch:grouped.setdefault(row['event_time'][:13].replace(':',''),[]).append(row)
         for key,rows in grouped.items():
             path=self.folder/'flow_stream_events'/key[:10]/(key+'.jsonl.gz');path.parent.mkdir(parents=True,exist_ok=True)
-            with gzip.open(path,'at',encoding='utf-8') as f:
+            with gzip.open(path,'at',encoding='utf-8',compresslevel=1) as f:
                 for row in rows:f.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n')
+
+    def _record_pressure_health(self, snapshot):
+        at = instant(snapshot['as_of'])
+        previous = self._health.get('pressure', {})
+        previous_at = previous.get('as_of')
+        continuous = previous_at and 0 <= (at - instant(previous_at)).total_seconds() <= 90
+        rows = snapshot['items']
+        usable = {}
+        empty_since = {}
+        for period in ('1', '5'):
+            usable[period] = sum(row.get('windows', {}).get(period, {}).get('pressure', {}).get('status')
+                                 == 'available' for row in rows)
+            if rows and not usable[period]:
+                start = previous.get('empty_since', {}).get(period) if continuous else None
+                empty_since[period] = start or at.isoformat()
+        self._health['pressure'] = {
+            'as_of': at.isoformat(), 'desired': len(rows), 'available': usable, 'empty_since': empty_since,
+            'dropped': self.counters['dropped'], 'archive_lost': self.counters['archive_lost'],
+            'future_events': self.counters['future_event'],
+        }
+
+    async def _flush_events(self, pending):
+        try:
+            await run_io('flow-stream', self._archive, pending)
+            self._health['archive_error'] = None
+            self._health['archive_success_at'] = datetime.now().astimezone().isoformat()
+        except Exception as exc:
+            self._health['archive_error'] = type(exc).__name__
+            self.counters['archive_lost'] += len(pending)
+            self._drop_generation += 1
 
     async def run(self):
         if self.pool:self.pool.register_message_handler(self._handler)
+        writer = None
         try:
             while True:
                 batch=[]
@@ -329,15 +383,17 @@ class StockFlowStream:
                     try:self.process(message,received,generation)
                     except (ValueError,TypeError,KeyError):self.counters['invalid_message']+=1
                 if self.pending and (monotonic()-self._last_flush>=1 or len(self.pending)>=5000):
-                    pending=self.pending;self.pending=[]
-                    try:
-                        await run_io('flow-stream', self._archive, pending)
-                        self._health['archive_error']=None;self._health['archive_success_at']=datetime.now().astimezone().isoformat()
-                    except Exception as exc:
-                        self._health['archive_error']=type(exc).__name__;self.counters['archive_lost']+=len(pending);self._drop_generation+=1
-                    self._last_flush=monotonic()
+                    # Exactly one append in flight, plus one bounded pending batch.
+                    # Keep consuming messages during normal disk latency.
+                    if writer and len(self.pending) >= 5000:
+                        await asyncio.shield(writer)
+                    if not writer or writer.done():
+                        writer = asyncio.create_task(self._flush_events(self.pending))
+                        self.pending = []
+                        self._last_flush = monotonic()
                 if monotonic()-self._last_publish>=2:
                     self.latest=self.view()
+                    self._record_pressure_health(self.latest)
                     try:
                         await run_io('flow-stream', save_json, self.folder/'flow_stream'/'latest.json', self.latest)
                         self._health.pop('publication_error', None)
@@ -356,6 +412,8 @@ class StockFlowStream:
                 await asyncio.sleep(.02 if batch else .2)
         finally:
             if self.pool:self.pool.unregister_message_handler(self._handler)
+            if writer:
+                await asyncio.shield(writer)
             while not self.queue.empty():
                 try:
                     message,received,generation=self.queue.get_nowait();self.process(message,received,generation)

@@ -156,6 +156,21 @@ async def test_ack_timeout_has_explicit_reason_and_cancel_rolls_back_channels():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("mode,active,inactive", [("Normal", "aggregates", "trades"), ("Speed", "trades", "aggregates")])
+async def test_stock_stream_must_match_current_account_and_subscribed_channel(mode, active, inactive):
+    manager = FakeManager(1, ws_mode=mode)
+    pool = FubonRealtimeSubscriptionPool(manager)
+    pool._managers = {1: manager}
+    await pool.set_source_tickers("test", ["2330.TW", "TXFA7"])
+    assert pool.matches_stock_assignment("2330.TW", 1, active)
+    assert pool.matches_stock_assignment("2330.TW", 1, "books")
+    assert not pool.matches_stock_assignment("2330.TW", 1, inactive)
+    assert not pool.matches_stock_assignment("2330.TW", 2, active)
+    assert not pool.matches_stock_assignment("TXFA7", 1, active)
+    assert not pool.matches_stock_assignment("2317.TW", 1, active)
+
+
+@pytest.mark.anyio
 async def test_confirmed_delivery_and_freshness_are_distinct():
     stamp=datetime(2026,11,16,2,tzinfo=timezone.utc)
     manager=FakeManager(1);pool=FubonRealtimeSubscriptionPool(manager,utcnow=lambda:stamp)
@@ -766,6 +781,51 @@ async def test_transient_account_reconnect_uses_negative_backoff(monkeypatch):
     assert first["next_retry_at"] is not None
     assert second["deferred"] is True
     assert pool._reconnect_account_once.await_count == 1
+
+
+@pytest.mark.anyio
+async def test_futures_recorder_can_promote_speed_without_losing_books_if_ack_fails():
+    speed = FakeManager(1, ws_mode="Speed")
+    normal = WatchdogManager(2, futopt_state="degraded")
+    pool = FubonRealtimeSubscriptionPool(speed)
+    pool._managers = {1: speed, 2: normal}
+    await pool.set_source_tickers("futopt_recorder", ["TXFA7"])
+    assert pool._assignments["TXFA7"].account_id == 1
+    assert not pool.get_source_assignment_status("futopt_recorder")["candle_channel_tickers"]
+
+    await pool._ensure_assignment("TXFA7")
+    assert not speed.unsubscribed and not normal.subscribed
+    normal.reconnect_status["futopt"]["state"] = "disconnected"
+    subscribe = normal.subscribe_futopt_async
+    normal.subscribe_futopt_async = AsyncMock(side_effect=TimeoutError())
+    await pool._ensure_assignment("TXFA7")
+    assert normal.subscribe_futopt_async.await_count == 1
+    assert pool._assignments["TXFA7"].account_id == 1
+    assert not speed.unsubscribed
+
+    normal.subscribe_futopt_async = subscribe
+    await pool._ensure_assignment("TXFA7")
+    normal.reconnect_status["futopt"]["state"] = "connected"
+    assert pool._assignments["TXFA7"].account_id == 2
+    assert len(speed.unsubscribed) == 2
+    assert len(pool._physical_subscriptions) == 1
+    pool.record_ws_message("TXFA7", "books", account_id=2)
+    status = pool.get_source_assignment_status("futopt_recorder")
+    assert status["candle_channel_tickers"] == ["TXFA7"]
+    assert not status["fresh_candle_tickers"]
+    pool.record_ws_message("TXFA7", "candles", account_id=2)
+    assert pool.get_source_assignment_status("futopt_recorder")["fresh_candle_tickers"] == ["TXFA7"]
+
+
+@pytest.mark.anyio
+async def test_new_futures_assignment_prefers_idle_normal_to_connected_speed():
+    speed = FakeManager(1, ws_mode="Speed")
+    normal = WatchdogManager(2, futopt_state="disconnected")
+    pool = FubonRealtimeSubscriptionPool(speed)
+    pool._managers = {1: speed, 2: normal}
+    await pool.set_source_tickers("futopt_recorder", ["TXFA7"])
+    assert pool._assignments["TXFA7"].account_id == 2
+    assert any(call[2] == "candles" for call in normal.subscribed)
 
 
 @pytest.mark.anyio

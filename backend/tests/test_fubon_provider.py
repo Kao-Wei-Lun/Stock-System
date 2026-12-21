@@ -496,7 +496,10 @@ def test_stale_session_callbacks_do_not_mutate_current_state_or_request_recovery
     manager.register_message_handler(received.append)
     stale_generation = manager._ws_generation
 
+    manager._ws_state["futopt"].update(state="degraded", last_message_at="old")
     manager._reset_runtime_state()
+    assert manager.get_reconnect_status()["futopt"]["state"] == "disconnected"
+    assert manager.get_reconnect_status()["futopt"]["last_message_at"] is None
     manager.connected = True
     manager._ws_state["stock"]["state"] = "connected"
     current_generation = manager._ws_generation

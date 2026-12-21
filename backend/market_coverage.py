@@ -89,6 +89,7 @@ def build_coverage(flow, breadth, stream, now):
         'collection':breadth.get('collection',{}),
         'source_errors':breadth.get('source_errors',[]),
         'flow_source_errors':flow.get('source_errors',[]),
+        'flow_source_rejections':flow.get('source_rejections',{}),
         'coverage_metric':'observable_quote_v2',
         'stream':{'as_of':stream.get('as_of'),
                   'desired':len(subscriptions['desired_tickers']) if 'desired_tickers' in subscriptions else None,

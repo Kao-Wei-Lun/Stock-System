@@ -17,8 +17,13 @@ _FACTORS = {'share':1, 'lot_1000':1000}
 
 
 def _payload(cutoff, basis, items, *, as_of=None, reason=None):
+    ready = {period: sum(row.get('windows', {}).get(period, {}).get('pressure', {}).get('status') == 'available'
+                         for row in items) for period in ('1', '5')}
+    usable = any(ready.values())
+    if items and not usable and not reason:
+        reason = '追蹤標的尚無通過區間與買賣側別驗證的資料。'
     return {'version':VERSION, 'basis':basis, 'cutoff':cutoff.isoformat(),
-            'as_of':as_of, 'status':'available' if items else 'unavailable',
+            'as_of':as_of, 'status':'available' if usable else 'unavailable', 'pressure_available':ready,
             'items':items, 'reason':reason}
 
 
@@ -46,7 +51,9 @@ def _observed(folder, cutoff):
             data = read_json(path)
             stamp = instant(data['as_of'])
             if data['version']==VERSION and stamp<=cutoff:
-                return {**data,'cutoff':cutoff.isoformat()}
+                # Older archives marked a non-empty subscription list as available.
+                return {**data, **_payload(cutoff, 'as_observed', data['items'], as_of=data['as_of'],
+                                           reason=data.get('reason'))}
     return _payload(cutoff,'as_observed',[],reason='此時段沒有即時判讀封存，可查詢事後重建。')
 
 

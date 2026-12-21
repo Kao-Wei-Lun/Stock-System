@@ -1029,6 +1029,9 @@ class FubonSDKManager:
 
     def _reset_runtime_state(self) -> None:
         self._ws_generation += 1
+        # A new SDK generation has unopened sockets, even when its predecessor
+        # failed. Stale connection flags must not steer fresh assignments.
+        self._ws_state = {market: self._new_ws_state() for market in ("stock", "futopt")}
         self._sdk = None
         self._active_account_id = None
         self._ws_mode = "Speed"

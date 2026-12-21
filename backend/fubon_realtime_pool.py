@@ -509,11 +509,15 @@ class FubonRealtimeSubscriptionPool:
             if self._assignment_channel_is_healthy(self._assignments[ticker])
         )
         received=[];fresh=[]
+        candle_tickers = []
+        fresh_candle_tickers = []
         for ticker in healthy:
             assignment=self._assignments[ticker]
+            if "candles" in assignment.channels:
+                candle_tickers.append(ticker)
             confirmed=self._assignment_confirmed_at.get(ticker)
             channels=(self._ws_diagnostics.get(ticker) or {}).get('channels',{})
-            for item in channels.values():
+            for channel, item in channels.items():
                 stamp=item.get('last_seen_at')
                 # Old-session messages or another account's alias are not
                 # evidence of delivery for the current confirmed subscription.
@@ -521,7 +525,10 @@ class FubonRealtimeSubscriptionPool:
                 if item.get('source_ticker')!=assignment.resolved_ticker:continue
                 received.append(ticker)
                 age=self._age_seconds(stamp,self._utcnow())
-                if age is not None and age<=self._full_quote_stale_seconds:fresh.append(ticker)
+                if age is not None and age<=self._full_quote_stale_seconds:
+                    fresh.append(ticker)
+                    if channel == "candles" and "candles" in assignment.channels:
+                        fresh_candle_tickers.append(ticker)
         return {
             "source": normalized_source,
             "desired_tickers": sorted(desired),
@@ -532,6 +539,8 @@ class FubonRealtimeSubscriptionPool:
             "fresh_tickers":sorted(set(fresh)),
             "awaiting_data_tickers":sorted(set(healthy)-set(received)),
             "data_ready":bool(desired) and len(set(fresh))==len(desired),
+            "candle_channel_tickers": candle_tickers,
+            "fresh_candle_tickers": fresh_candle_tickers,
             "freshness_seconds":self._full_quote_stale_seconds,
             "data_notice":"訂閱確認與實際訊息分開；沒有新訊息可能是疏量成交，不單憑此反覆重連。收到訊息不代表區間側別完整。",
             "missing_tickers": sorted(desired - set(assigned)),
@@ -557,6 +566,16 @@ class FubonRealtimeSubscriptionPool:
         normalized_source = str(source or "").strip().lower() or WS_SOURCE
         self._source_tickers.get(normalized_source, set()).discard(normalized)
         self._schedule_task(normalized, self._refresh_ticker_assignment(normalized))
+
+    def matches_stock_assignment(self, ticker: str, account_id: int, channel: str) -> bool:
+        """Only the current stock assignment may update a per-symbol stream."""
+        assignment = self._assignments.get(ticker)
+        return bool(
+            assignment
+            and assignment.market_type == "stock"
+            and assignment.account_id == account_id
+            and channel in assignment.channels
+        )
 
     def resolve_broadcast_tickers(self, ticker: str) -> tuple[str, ...]:
         normalized = normalize_ticker(ticker)
@@ -1321,15 +1340,28 @@ class FubonRealtimeSubscriptionPool:
         if not target:return
         # Network waits are serialized per account, never under the global
         # assignment lock. Distinct accounts can restore independent tickers.
+        keep_speed = False
         async with self._assignment_lock:
             if not self._has_any_source(normalized):return
             existing=self._assignments.get(normalized)
             if existing:
                 manager=self._managers.get(existing.account_id)
                 if manager and manager.connected and self._assignment_matches_target(existing,target) and self._assignment_satisfies_preference(normalized,existing):return
-                self._remove_assignment_locked(normalized)
+                # Keep live books and trades while negotiating a replacement
+                # candle channel on an already authenticated Normal session.
+                keep_speed = (
+                    existing.market_type == "futopt"
+                    and "candles" not in existing.channels
+                    and self._assignment_matches_target(existing, target)
+                    and self._assignment_channel_is_healthy(existing)
+                )
+                if not keep_speed:
+                    self._remove_assignment_locked(normalized)
         errors=[]
         candidates=self._candidate_managers(normalized,target=target)
+        if keep_speed:
+            candidates = [(account_id, manager) for account_id, manager in candidates
+                          if self._can_provide_futures_candles(manager)]
         # Preserve preference among idle accounts; a busy account must not
         # monopolize restoration while another eligible session is idle.
         candidates.sort(key=lambda pair:self._account_assignment_locks.get(pair[0],asyncio.Lock()).locked())
@@ -1353,6 +1385,8 @@ class FubonRealtimeSubscriptionPool:
                 # No await between ACK validation and publication. A removed
                 # ticker must release its lease instead of being resurrected.
                 if self._session_epochs[account_id]!=epoch or self._managers.get(account_id) is not manager or not manager.connected:continue
+                if keep_speed and self._assignments.get(normalized) is existing:
+                    self._remove_assignment_locked(normalized)
                 self._assignments[normalized]=assignment
                 self._assignment_confirmed_at[normalized]=self._utcnow().isoformat()
                 self._resolved_to_requested[target['resolved_ticker']].add(normalized)
@@ -1361,7 +1395,8 @@ class FubonRealtimeSubscriptionPool:
                 self._subscription_failures.pop(normalized,None)
             await self._prime_assignment_quote(manager,assignment)
             return
-        await self._notify_shortage(normalized,errors)
+        if normalized not in self._assignments:
+            await self._notify_shortage(normalized,errors)
 
     @staticmethod
     def _assignment_matches_target(
@@ -1507,6 +1542,16 @@ class FubonRealtimeSubscriptionPool:
             and not bool(channel.get("pending"))
         )
 
+    def _can_provide_futures_candles(self, manager: FubonSDKManager) -> bool:
+        if manager.ws_mode != "Normal":
+            return False
+        channel = self._manager_channel_status(manager, "futopt")
+        # An unused socket on the current SDK can be opened by the existing
+        # subscriber. Failed sockets remain under the recovery policy.
+        return not channel.get("pending") and channel.get("state", "disconnected") in {
+            "connected", "disconnected"
+        }
+
     def _candidate_managers(
         self,
         ticker: str,
@@ -1535,9 +1580,12 @@ class FubonRealtimeSubscriptionPool:
                 # aggregates. A healthy logged-in but unopened socket can be
                 # started by _subscribe_target_on_manager; do not forever prefer
                 # an already-open Speed connection in this specific cohort.
-                0 if ticker in self._source_tickers.get('stock-capital-flow-normal',set())
-                     and item[1].ws_mode=='Normal'
-                     and str(self._manager_channel_status(item[1],'stock').get('state') or 'disconnected') in ('connected','disconnected') else 1,
+                0 if ((target or {}).get("market_type") == "futopt"
+                      and preferred_modes[0] == "Normal"
+                      and self._can_provide_futures_candles(item[1]))
+                     or (ticker in self._source_tickers.get('stock-capital-flow-normal',set())
+                         and item[1].ws_mode=='Normal'
+                         and str(self._manager_channel_status(item[1],'stock').get('state') or 'disconnected') in ('connected','disconnected')) else 1,
                 0
                 if str(
                     self._manager_channel_status(

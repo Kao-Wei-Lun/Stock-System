@@ -6,6 +6,18 @@ from flow_pressure_review import record_pressure, review_pressure
 from test_flow_stream import START, message, stream
 
 
+def test_legacy_waiting_rows_are_not_usable_pressure(tmp_path):
+    from opportunity_queue import save_json
+    from flow_pressure_review import VERSION
+    path = tmp_path / 'flow_stream' / 'pressure' / str(START.date()) / '0900.json'
+    save_json(path, {'version': VERSION, 'status': 'available', 'as_of': START.isoformat(),
+                     'items': [{'ticker': '2330.TW', 'status': 'awaiting_subscription', 'windows': {}}]})
+    result = review_pressure(tmp_path, START, 'as_observed')
+    assert result['status'] == 'unavailable'
+    assert result['pressure_available'] == {'1': 0, '5': 0}
+    assert result['items'][0]['ticker'] == '2330.TW'
+
+
 def test_reconstruction_never_crosses_cutoff_or_subscription_segment(tmp_path):
     service = stream(tmp_path)
     for second in (0,60,120,240,300,301):

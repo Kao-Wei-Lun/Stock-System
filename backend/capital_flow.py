@@ -49,6 +49,29 @@ def frame_time(payload):
     return instant(f"{payload['date']}T{text[:2]}:{text[2:4]}:{text[4:6]}+08:00")
 
 
+def snapshot_rejection(payload, market, now):
+    """Check the provider clock against receipt time, without shifting either."""
+    if not isinstance(payload, dict):
+        return 'missing_snapshot'
+    if payload.get('market') != market:
+        return 'wrong_market'
+    try:
+        stamp = frame_time(payload)
+    except (KeyError, TypeError, ValueError):
+        return 'invalid_timestamp'
+    if stamp.date() != now.date():
+        return 'wrong_session_date'
+    if not time(9) <= stamp.time() <= time(13, 35):
+        return 'outside_session'
+    if stamp > now:
+        return 'future_snapshot'
+    if (now - stamp).total_seconds() > 180:
+        return 'expired_snapshot'
+    if not isinstance(payload.get('data'), list):
+        return 'invalid_rows'
+    return None
+
+
 def window_delta(frames, minutes):
     if not frames:return {'status':'unavailable','items':[],'reason':'尚無行情快照'}
     end=frames[-1];stamp=instant(end['event_time']);target=stamp-timedelta(minutes=minutes)
@@ -144,19 +167,28 @@ class CapitalFlowService:
         check_storage(self.folder)
         now=instant(now);day=str(now.date());members={r['ticker']:r for r in universe or []}
         errors=[]; captured={}
+        rejected = {}
         for market,payload in snapshots.items():
+            reason = snapshot_rejection(payload, market, now)
+            if reason:
+                errors.append(market)
+                rejected[market] = {'reason': reason}
+                if reason in ('future_snapshot', 'expired_snapshot'):
+                    rejected[market]['source_minus_local_seconds'] = round((frame_time(payload)-now).total_seconds(), 3)
+                continue
             try:
                 stamp=frame_time(payload)
-                if payload.get('market')!=market or str(stamp.date())!=day or not time(9)<=stamp.time().replace(tzinfo=None)<=time(13,35) or not 0<=(now-stamp).total_seconds()<=180:
-                    raise ValueError('invalid_snapshot_time')
                 rows={};duplicates=set()
                 for raw in payload.get('data',[]):
+                    if not isinstance(raw, dict):
+                        raise ValueError('invalid_row')
                     ticker=raw.get('ticker')
                     if not ticker:continue
                     if ticker in rows:duplicates.add(ticker);continue
                     meta={**raw,**members.get(ticker,{})}
                     rows[ticker]={'ticker':ticker,'name':raw.get('name'),'market':market,'instrument_type':instrument(meta),
                         'sector':meta.get('sector') or '未分類','trade_value':raw.get('trade_value'),'price':raw.get('price'),
+                        'trade_volume':raw.get('volume'),
                         'is_trial':raw.get('is_trial'), 'classification_source':'名冊／代碼與名稱規則', 'classification_effective_date':None}
                 for ticker in duplicates:rows.pop(ticker,None)
                 frame={'date':day,'market':market,'source':'fubon_snapshot','event_time':stamp.isoformat(),'available_at':now.isoformat(),
@@ -166,8 +198,10 @@ class CapitalFlowService:
                 if archive_exists(path):frame=archive_read(path)
                 else:save_json(path,frame)
                 captured[market]=frame
-            except (ValueError,TypeError,KeyError):errors.append(market)
-        return {'frames':captured, 'errors':errors, 'as_of':now.isoformat()}
+            except (ValueError,TypeError,KeyError):
+                errors.append(market)
+                rejected[market] = {'reason': 'invalid_frame'}
+        return {'frames':captured, 'errors':errors, 'rejections':rejected, 'as_of':now.isoformat()}
 
     def ingest(self, snapshots, now, universe=(), *, captured=None):
         now=instant(now);day=str(now.date())
@@ -213,6 +247,7 @@ class CapitalFlowService:
                 'cross_market_aligned':aligned}
         result={'version':VERSION,'classification_version':CLASSIFICATION_VERSION,'date':day,'as_of':now.isoformat(),'source_cutoffs':{m:f[-1]['event_time'] for m,f in healthy.items()},
                 'status':'available' if windows['1']['status']=='available' else 'partial', 'windows':windows,'source_errors':errors,'notice':NOTICE}
+        result['source_rejections'] = captured.get('rejections', {})
         self._baselines(result)
         self.latest=result
         from flow_review import archive_frame

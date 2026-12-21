@@ -234,6 +234,9 @@ class OpportunityService:
             errors.append({'component': 'provider', 'error_type': 'NotConfigured'})
         eligibility = {}
         as_of = now or datetime.now(TZ)
+        # Freeze side evidence before eligibility, disk I/O and baseline analysis.
+        # A later live view can contain trades after the market sampling cutoff.
+        stream = self.flow_stream.view(as_of) if self.flow_stream and self.capital_flow else {}
         if self.pipeline_mode and results[0] is not None:
             try:
                 cache=self._eligibility_cache
@@ -253,13 +256,17 @@ class OpportunityService:
         captured = None
         if self.capital_flow is not None:
             captured = await run_io('flow-capture', self.capital_flow.capture, dict(zip(('TSE','OTC'),results[1:])), as_of, results[0])
+            self._health['snapshot_validation'] = {
+                'as_of': as_of.isoformat(), 'rejections': captured.get('rejections', {}),
+                'accepted': sorted(captured['frames']),
+            }
         result = build_market_breadth(results[0], dict(zip(('TSE', 'OTC'), results[1:])), as_of)
         result['dated_eligibility'] = eligibility
         result['source_errors'] = errors
         result['collection'] = {'requested_at': requested_at.isoformat(), 'received_at': receipts,
                                 'duration_seconds': round(monotonic()-started, 3)}
         if self.capital_flow is not None:
-            work=(captured, as_of, result, results[0], dict(zip(('TSE','OTC'),results[1:])))
+            work=(captured, as_of, result, results[0], dict(zip(('TSE','OTC'),results[1:])), stream)
             if self.pipeline_mode and now is None:
                 # One active analysis + one latest pending revision, never an
                 # unbounded queue. Every raw capture was durably saved above.
@@ -274,14 +281,17 @@ class OpportunityService:
         return result
 
     async def _analyse_flow(self, work):
-        captured, as_of, breadth, universe, snapshots = work
+        captured, as_of, breadth, universe, snapshots, stream = work
         from market_coverage import build_coverage, save_coverage
         result=await run_io('flow-write', self.capital_flow.ingest, {}, as_of, captured=captured)
-        coverage=build_coverage(result,breadth,self.flow_stream.view(as_of) if self.flow_stream else {},as_of)
+        coverage=build_coverage(result,breadth,stream,as_of)
         await run_io('flow-write',save_coverage,self.log_dir,coverage)
         await self._analyse_discovery(universe,snapshots,as_of)
-        self._health['flow_analysis']={'status':'available','as_of':as_of.isoformat(),
-                                      'coalesced':self._flow_coalesced}
+        self._health['flow_analysis'] = {
+            'status': 'rejected' if result['source_errors'] else 'available',
+            'as_of': as_of.isoformat(), 'coalesced': self._flow_coalesced,
+            'valid_by_window': {w: part['valid'] for w, part in result['windows'].items()},
+        }
 
     async def _analyse_discovery(self, universe, snapshots, as_of):
         from market_discovery import discover, save_discovery

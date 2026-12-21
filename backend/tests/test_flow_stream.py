@@ -116,6 +116,38 @@ def test_queue_capacity_and_immediate_drop_visibility(tmp_path):
     assert s.view(START)['items'][0]['windows']['1']['status']=='gap'
 
 
+def test_interleaved_unassigned_books_do_not_destroy_a_pressure_window(tmp_path):
+    from types import SimpleNamespace
+    pool = SimpleNamespace(
+        matches_stock_assignment=lambda ticker, account, channel: account == 1 and channel in ('aggregates', 'books'),
+        get_source_assignment_status=lambda _: {},
+    )
+    consumer = StockFlowStream(tmp_path, pool=pool)
+    consumer.desired = frozenset(['2330.TW'])
+    for second in (0, 60, 300):
+        at = START + timedelta(seconds=second)
+        consumer.enqueue(message(second, 'aggregates'))
+        consumer.enqueue({**message(second, 'books'), 'account_id': 2})
+        assert consumer.queue.qsize() == 1
+        payload, _, generation = consumer.queue.get_nowait()
+        consumer.process(payload, at, generation)
+    assert consumer.counters['other_assignment'] == 3
+    snapshot = consumer.view(at)
+    consumer._record_pressure_health(snapshot)
+    assert consumer._health['pressure']['available'] == {'1': 0, '5': 1}
+    assert consumer._health['pressure']['empty_since'] == {'1': at.isoformat()}
+
+
+def test_future_event_has_a_separate_clock_diagnostic_and_cannot_start_a_window(tmp_path):
+    consumer = stream(tmp_path)
+    consumer.process(message(10), START)
+    consumer.process(message(0, time=None), START)
+    assert consumer.counters['invalid_time'] == 2
+    assert consumer.counters['future_event'] == consumer.counters['invalid_timestamp'] == 1
+    assert consumer._health['last_future_event']['ahead_seconds'] == 10
+    assert not consumer.states
+
+
 def test_busy_books_archive_every_second_and_expire(tmp_path):
     s=stream(tmp_path)
     for tenth in range(31):

@@ -151,6 +151,7 @@ def test_missing_snapshot_interval_and_future_time_fail_closed(tmp_path):
     assert result['windows']['5']['market_windows']['TSE']['status']=='gap'
     result=service.ingest(snapshots(end+timedelta(minutes=2)),end)
     assert result['source_errors']==['TSE','OTC']
+    assert result['source_rejections']['OTC']=={'reason':'future_snapshot','source_minus_local_seconds':120}
     assert result['windows']['5']['status']=='unavailable'
     assert result['windows']['5']['reason_code']=='source_unavailable'
 
@@ -162,6 +163,7 @@ def test_one_market_failure_preserves_healthy_market(tmp_path):
     values=snapshots(end,400);values['OTC']=None
     result=service.ingest(values,end)
     assert result['source_errors']==['OTC']
+    assert result['source_rejections']=={'OTC':{'reason':'missing_snapshot'}}
     assert result['windows']['1']['status']=='partial'
     assert [r['ticker'] for r in result['windows']['1']['items']]==['2330.TW']
     assert result['windows']['1']['cross_market_aligned'] is False
