@@ -13,6 +13,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from futopt_session import DAY_SESSION_CLOSE, is_futopt_opening_day, is_futopt_trading_time
 
 WATCHLIST_STALE_AFTER_SECONDS = 4 * 24 * 60 * 60
 INTRADAY_STALE_AFTER_SECONDS = 30 * 60
@@ -30,7 +31,9 @@ class MarketSessionProfile:
 
 def market_session_profile(ticker: str) -> MarketSessionProfile:
     symbol = str(ticker or "").strip().upper()
-    if symbol.startswith("*") or symbol in {"TXF", "MXF", "TMF", "EXF", "FXF"}:
+    # Apply the same Taiwan schedule to near-month aliases and their
+    # physical futures contracts, without treating arbitrary US codes as futures.
+    if symbol.startswith("*") or re.fullmatch(r"(?:TXF|MXF|TMF|EXF|FXF)(?:[A-L][0-9])?", symbol):
         return MarketSessionProfile("taiwan_futures", "Asia/Taipei", time(8, 45), time(13, 45))
     if symbol.endswith((".TW", ".TWO")) or symbol in {"^TWII", "^TWOII"}:
         return MarketSessionProfile("taiwan", "Asia/Taipei", time(9, 0), time(13, 30))
@@ -147,14 +150,13 @@ def _expected_completed_session(reference: datetime, profile: MarketSessionProfi
     if profile.name == "always_open":
         return local_now.date(), True
     if profile.name == "taiwan_futures":
-        local_time = local_now.time()
-        day_session = local_now.weekday() < 5 and time(8, 45) <= local_time <= time(13, 45)
-        evening_session = local_now.weekday() < 5 and local_time >= time(15, 0)
-        overnight_session = local_now.weekday() in {1, 2, 3, 4, 5} and local_time <= time(5, 0)
-        is_open = day_session or evening_session or overnight_session
-        if is_open or (local_now.weekday() < 5 and local_time >= time(13, 45)):
-            return local_now.date(), is_open
-        return _previous_weekday(local_now.date()), is_open
+        if is_futopt_trading_time(local_now):
+            return local_now.date(), True
+        # Closed sessions must not age a valid quote over a long holiday.
+        day = local_now.date() - timedelta(days=int(local_now.time() < DAY_SESSION_CLOSE))
+        while not is_futopt_opening_day(day):
+            day -= timedelta(days=1)
+        return day, False
     weekday = local_now.weekday() < 5
     is_open = weekday and any(start <= local_now.time() <= end for start, end in _profile_sessions(profile))
     if weekday and local_now.time() >= profile.close_time:

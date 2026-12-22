@@ -7,6 +7,42 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from futopt_history_service import FutoptCandleRecorder, is_futopt_trading_time
+from market_freshness import market_aware_freshness, market_session_state
+
+
+@pytest.mark.parametrize("stamp, opened", [
+    ("2026-12-19T05:00:00+08:00", True),
+    ("2026-12-19T08:45:00+08:00", False),
+    ("2026-12-20T15:00:00+08:00", False),
+    ("2026-12-21T04:59:00+08:00", False),
+    ("2026-12-21T08:45:00+08:00", True),
+    ("2026-12-24T20:59:00Z", True),
+    ("2026-12-25T08:45:00+08:00", False),
+    ("2026-12-25T15:00:00+08:00", False),
+    ("2026-12-26T04:59:00+08:00", False),
+    ("2026-10-23T11:00:00+08:00", False),
+    ("2027-01-01T04:59:00+08:00", True),
+    ("2027-01-01T15:00:00+08:00", False),
+    ("2027-02-02T04:59:00+08:00", True),
+    ("2027-02-02T15:00:00+08:00", False),
+    ("2027-02-11T08:45:00+08:00", True),
+    ("2027-12-31T09:00:00+08:00", False),
+])
+def test_recorder_and_freshness_share_the_opening_day(stamp, opened):
+    instant = datetime.fromisoformat(stamp)
+    assert is_futopt_trading_time(instant) is opened
+    assert market_session_state("TMF", now=instant)["market_is_open"] is opened
+    assert market_session_state("TXFA7", now=instant)["market_is_open"] is opened
+    assert market_session_state("TMFA7", now=instant)["market_is_open"] is opened
+
+
+def test_lunar_holiday_does_not_stale_the_last_night_candle():
+    last = "2027-02-02T04:59:00+08:00"
+    current = market_aware_freshness(last, ticker="TXF", now=datetime.fromisoformat("2027-02-10T16:00:00+08:00"))
+    assert current["expected_session_date"] == "2027-02-01"
+    assert current["is_stale"] is False
+    reopened = market_aware_freshness(last, ticker="TXF", now=datetime.fromisoformat("2027-02-11T09:01:00+08:00"))
+    assert reopened["is_stale"] is True
 
 
 class FakeRealtimePool:
