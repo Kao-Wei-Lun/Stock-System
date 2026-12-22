@@ -198,6 +198,7 @@ class FubonSDKManager:
         self.stock_candle_budget = StockCandleBudget()
         self._shutting_down = False
         self._pending_subscription_acks: Dict[str, list[asyncio.Future[str]]] = {}
+        self._abandoned_subscriptions: set[str] = set()
         self._ws_reconnect_timers: Dict[str, threading.Timer] = {}
         self._ws_reconnect_lock = threading.Lock()
         self._ws_reconnect_attempts: Dict[str, int] = {"stock": 0, "futopt": 0}
@@ -1017,15 +1018,31 @@ class FubonSDKManager:
             operation="futopt intraday candles",
         )
 
-    def shutdown(self) -> None:
+    def _detach_session(self):
+        targets = (self._ws_stock, self._ws_futopt, self._sdk)
         self._shutting_down = True
         self.connected = False
         self._cancel_all_reconnect_timers()
         self._message_handlers.clear()
-        self._best_effort_shutdown(self._ws_stock)
-        self._best_effort_shutdown(self._ws_futopt)
-        self._best_effort_shutdown(self._sdk)
         self._reset_runtime_state()
+        return targets
+
+    def shutdown(self) -> None:
+        for target in self._detach_session():
+            self._best_effort_shutdown(target)
+
+    async def shutdown_async(self) -> None:
+        # Keep generation changes on the owning loop. Socket close / SDK
+        # logout may block while a peer is unresponsive during recovery.
+        targets = self._detach_session()
+
+        def close_detached():
+            for target in targets:
+                self._best_effort_shutdown(target)
+
+        # There is at most one reconnect task per account. Cleanup cannot
+        # be rejected by admission limits on the new-login worker queue.
+        await asyncio.to_thread(close_detached)
 
     def _reset_runtime_state(self) -> None:
         self._ws_generation += 1
@@ -1044,6 +1061,7 @@ class FubonSDKManager:
         self._subscription_payloads = {}
         self._subscription_id_to_key = {}
         self._pending_subscription_acks = {}
+        self._abandoned_subscriptions.clear()
         self._cancel_all_reconnect_timers()
         self._ws_reconnect_attempts = {"stock": 0, "futopt": 0}
         self._ws_reconnect_last_error = {"stock": None, "futopt": None}
@@ -1438,6 +1456,7 @@ class FubonSDKManager:
             if previous_id:
                 self._subscription_id_to_key.pop(previous_id, None)
 
+        self._abandoned_subscriptions.discard(key)
         payload = {"channel": channel, "symbol": symbol}
         if market_type == "futopt" and after_hours:
             payload["afterHours"] = True
@@ -1464,10 +1483,12 @@ class FubonSDKManager:
         if not target:
             return None
         key = self._subscription_key(market_type, symbol, channel, after_hours=after_hours)
-        if key in self._subscriptions and not force:
+        # A local key is only a placeholder while the remote ACK is pending.
+        if key in self._subscriptions and self._subscriptions[key] != key and not force:
             return self._subscriptions[key]
 
         loop = asyncio.get_running_loop()
+        generation = self._ws_generation
         ack_future: asyncio.Future[str] = loop.create_future()
         pending = self._pending_subscription_acks.setdefault(key, [])
         pending.append(ack_future)
@@ -1487,7 +1508,8 @@ class FubonSDKManager:
                     ack_future.set_result(channel_id)
             return await asyncio.wait_for(ack_future, timeout=max(float(timeout or 0), 0.1))
         except (Exception, asyncio.CancelledError):
-            if channel_id:
+            if (channel_id and generation == self._ws_generation
+                    and not any(waiter is not ack_future and not waiter.done() for waiter in pending)):
                 self._unsubscribe(target, market_type, symbol, channel, after_hours=after_hours)
             raise
         finally:
@@ -1503,6 +1525,8 @@ class FubonSDKManager:
         after_hours: bool = False,
     ) -> None:
         key = self._subscription_key(market_type, symbol, channel, after_hours=after_hours)
+        if self._subscriptions.get(key) == key:
+            self._abandoned_subscriptions.add(key)
         channel_id = self._subscriptions.pop(key, None)
         self._subscription_payloads.pop(key, None)
         if channel_id:
@@ -1533,6 +1557,16 @@ class FubonSDKManager:
                 continue
             key = self._resolve_subscription_key_for_ack(market_type, str(symbol), str(channel), item)
             if event == "subscribed":
+                if key in self._abandoned_subscriptions:
+                    # Never resurrect a timed-out lease when another socket
+                    # may already own the contract. Release its remote ID.
+                    if channel_id:
+                        target = self._ws_futopt if market_type == "futopt" else self._ws_stock
+                        try:
+                            self._call_ws_method(target, "unsubscribe", {"id": channel_id})
+                        except Exception as exc:
+                            log.warning("Late ACK cleanup failed (%s)", type(exc).__name__)
+                    continue
                 self._subscription_payloads.setdefault(key, {"channel": channel, "symbol": symbol})
                 if key.endswith(":afterhours"):
                     self._subscription_payloads[key]["afterHours"] = True
@@ -1544,8 +1578,12 @@ class FubonSDKManager:
                 continue
 
             resolved_key = self._subscription_id_to_key.pop(channel_id, None) if channel_id else None
-            self._subscriptions.pop(resolved_key or key, None)
-            self._subscription_payloads.pop(resolved_key or key, None)
+            lease_key = resolved_key or key
+            if channel_id and self._subscriptions.get(lease_key) != channel_id:
+                # A delayed unsubscribe reply belongs to an older lease.
+                continue
+            self._subscriptions.pop(lease_key, None)
+            self._subscription_payloads.pop(lease_key, None)
 
     def _update_pending_subscription_acks(self, message: dict) -> None:
         event = str(message.get("event") or "").strip().lower()
@@ -1653,6 +1691,9 @@ class FubonSDKManager:
                 return key
         for key in candidates:
             if key in self._subscriptions or key in self._subscription_payloads:
+                return key
+        for key in candidates:
+            if key in self._abandoned_subscriptions:
                 return key
         return candidates[0]
 

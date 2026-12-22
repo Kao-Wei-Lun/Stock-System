@@ -86,6 +86,9 @@ class FubonRealtimeSubscriptionPool:
         self._futures_assignment_locks = WeakValueDictionary()
         self._account_assignment_locks = {}
         self._subscription_failures = {}
+        # Key by physical target so aliases share a retry budget, while a
+        # stalled stock ACK cannot delay an independent futures subscription.
+        self._ack_backoff: dict[tuple, tuple[int, float, int]] = {}
         self._session_epochs = defaultdict(int)
         self._assignment_confirmed_at = {}
         self._pending_tasks: dict[str, asyncio.Task] = {}
@@ -878,7 +881,11 @@ class FubonRealtimeSubscriptionPool:
                     }
                     for ticker in affected_tickers:
                         self._remove_assignment_locked(ticker, unsubscribe=False)
-                manager.shutdown()
+                close = getattr(manager, "shutdown_async", None)
+                if callable(close):
+                    await close()
+                else:
+                    manager.shutdown()
 
                 success = await manager._init_with_account(account, repo)
                 self._attach_bridge_handler(account_id, manager)
@@ -1042,7 +1049,8 @@ class FubonRealtimeSubscriptionPool:
         # still has capacity and avoids rebuilding an SDK session unnecessarily.
         for ticker in missing:
             await self._ensure_assignment(ticker)
-        missing = sorted(ticker for ticker in desired if ticker not in self._assignments)
+        missing = sorted(ticker for ticker in desired
+                         if self._has_any_source(ticker) and ticker not in self._assignments)
         if not missing:
             return [
                 {
@@ -1141,6 +1149,18 @@ class FubonRealtimeSubscriptionPool:
             # means subscription capacity or an unsupported symbol. Rebuilding
             # that SDK session would disrupt healthy streams without helping.
             if state == "connected":
+                continue
+            # A channel can be unopened because it has never been needed.
+            # A missing stock subscription alone is not a session failure.
+            if (state == "disconnected" and not channel.get("last_disconnect_at")
+                    and not channel.get("last_error_category")):
+                continue
+            # Do not tear down a healthy channel in the other market on
+            # speculation. Actual disconnects with desired subscriptions
+            # are independently handled by recover_stalled_ws_channels.
+            other = "futopt" if market_type == "stock" else "stock"
+            peer = self._manager_channel_status(manager, other)
+            if peer.get("state") == "connected" and peer.get("desired_subscription_count"):
                 continue
             candidates.append((int(account_id), manager, 0))
         if not candidates:
@@ -1369,7 +1389,7 @@ class FubonRealtimeSubscriptionPool:
     async def _assign_target(self, normalized, target):
         # Network waits are serialized per account, never under the global
         # assignment lock. Distinct accounts can restore independent tickers.
-        keep_speed = False
+        keep_existing = False
         async with self._assignment_lock:
             if not self._has_any_source(normalized):return
             existing=self._assignments.get(normalized)
@@ -1378,19 +1398,23 @@ class FubonRealtimeSubscriptionPool:
                 if manager and manager.connected and self._assignment_matches_target(existing,target) and self._assignment_satisfies_preference(normalized,existing):return
                 # Keep live books and trades while negotiating a replacement
                 # candle channel on an already authenticated Normal session.
-                keep_speed = (
-                    existing.market_type == "futopt"
-                    and "candles" not in existing.channels
-                    and self._assignment_matches_target(existing, target)
+                keep_existing = (
+                    self._assignment_matches_target(existing, target)
                     and self._assignment_channel_is_healthy(existing)
                 )
-                if not keep_speed:
+                if not keep_existing:
                     self._remove_assignment_locked(normalized)
         errors=[]
         candidates=self._candidate_managers(normalized,target=target)
-        if keep_speed:
-            candidates = [(account_id, manager) for account_id, manager in candidates
-                          if self._can_provide_futures_candles(manager)]
+        if keep_existing:
+            preferred = self._preferred_ws_modes_for_ticker(normalized)[0]
+            candidates = [
+                (aid, candidate) for aid, candidate in candidates
+                if aid != existing.account_id and (
+                    self._can_provide_futures_candles(candidate)
+                    if existing.market_type == "futopt" else candidate.ws_mode == preferred
+                )
+            ]
         # Preserve an existing contract lease even when its account is busy
         # with unrelated stock work. Normal must precede Speed for a recorder.
         prefer_normal = target["market_type"] == "futopt" and any(
@@ -1415,10 +1439,27 @@ class FubonRealtimeSubscriptionPool:
                 if not self._has_any_source(normalized):return
                 if self._managers.get(account_id) is not manager or not manager.connected:continue
                 epoch=self._session_epochs[account_id]
+                lease = self._physical_subscription_key(
+                    account_id, target["market_type"], target["symbol"],
+                    bool(target.get("after_hours")), self._channels_for(manager, target["market_type"]),
+                )
+                attempts, until, failed_epoch = self._ack_backoff.get(lease, (0, 0, epoch))
+                if failed_epoch != epoch:
+                    attempts = 0
+                elif until > time.monotonic() and not self._physical_subscriptions.get(lease):
+                    errors.append("ack_backoff")
+                    continue
                 try:
                     channels=await self._subscribe_target_on_manager(account_id,manager,target)
                 except Exception as exc:
                     category='ack_timeout' if isinstance(exc,TimeoutError) else classify_fubon_error(exc)
+                    if category == "ack_timeout":
+                        # Multiple periodic tasks retry the same leases. A timeout
+                        # must not create a burst of identical network requests.
+                        if len(self._ack_backoff) >= 1024:
+                            self._ack_backoff.pop(next(iter(self._ack_backoff)))
+                        delay = min(120, 10 * 2 ** min(attempts, 4))
+                        self._ack_backoff[lease] = (attempts + 1, time.monotonic() + delay, epoch)
                     self._subscription_failures[normalized]={'reason':category,'exception_type':type(exc).__name__,
                         'checked_at':self._utcnow().isoformat()}
                     log.warning('Fubon realtime subscription failed category=%s exception_type=%s',category,type(exc).__name__)
@@ -1429,7 +1470,8 @@ class FubonRealtimeSubscriptionPool:
                 # No await between ACK validation and publication. A removed
                 # ticker must release its lease instead of being resurrected.
                 if self._session_epochs[account_id]!=epoch or self._managers.get(account_id) is not manager or not manager.connected:continue
-                if keep_speed and self._assignments.get(normalized) is existing:
+                self._ack_backoff.pop(lease, None)
+                if keep_existing and self._assignments.get(normalized) is existing:
                     self._remove_assignment_locked(normalized)
                 self._assignments[normalized]=assignment
                 self._assignment_confirmed_at[normalized]=self._utcnow().isoformat()

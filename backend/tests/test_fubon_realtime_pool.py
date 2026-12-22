@@ -9,6 +9,41 @@ from fubon_realtime_pool import FubonRealtimeSubscriptionPool, RealtimeAssignmen
 import repositories.fubon_accounts as fubon_accounts_repository
 
 
+def _expire_ack_backoff(pool):
+    assert pool._ack_backoff
+    for key, (attempts, _, epoch) in pool._ack_backoff.items():
+        pool._ack_backoff[key] = (attempts, 0.0, epoch)
+
+
+@pytest.mark.anyio
+async def test_stalled_stock_preserves_futures_and_does_not_rebuild_unopened_socket():
+    manager = WatchdogManager(1, stock_state="disconnected", stock_desired=0,
+                              futopt_state="connected", futopt_desired=3)
+    pool = FubonRealtimeSubscriptionPool(manager)
+    pool._managers = {1: manager}
+    manager.subscribe_stock_async = AsyncMock(side_effect=TimeoutError())
+    await pool.ensure_source_tickers("stock-capital-flow", ["2330.TW"])
+    pool.reconnect_account = AsyncMock()
+    for _ in range(3):
+        await pool.recover_stalled_ws_channels()
+    assert manager.subscribe_stock_async.await_count == 1
+    assert not pool._assignments
+    pool.reconnect_account.assert_not_awaited()
+    manager.reconnect_status["stock"]["state"] = "degraded"
+    assert pool._select_orphan_recovery_manager("stock") is None
+    await pool.ensure_source_tickers("futopt_recorder", ["TXFA7"])
+    assert pool._assignments["TXFA7"].account_id == 1
+    _expire_ack_backoff(pool)
+    await pool._ensure_assignment("2330.TW")
+    assert manager.subscribe_stock_async.await_count == 2
+    assert next(iter(pool._ack_backoff.values()))[0] == 2
+    manager.subscribe_stock_async = AsyncMock(return_value="restored")
+    manager.reconnect_status["stock"]["state"] = "connected"
+    pool._session_epochs[1] += 1
+    await pool._ensure_assignment("2330.TW")
+    assert not pool._ack_backoff and "2330.TW" in pool._assignments
+
+
 class FakeManager:
     def __init__(self, account_id, ws_mode="Normal"):
         self.active_account_id = account_id
@@ -803,7 +838,10 @@ async def test_futures_recorder_can_promote_speed_without_losing_books_if_ack_fa
     assert pool._assignments["TXFA7"].account_id == 1
     assert not speed.unsubscribed
 
+    await pool._ensure_assignment("TXFA7")
+    assert normal.subscribe_futopt_async.await_count == 1
     normal.subscribe_futopt_async = subscribe
+    _expire_ack_backoff(pool)
     await pool._ensure_assignment("TXFA7")
     normal.reconnect_status["futopt"]["state"] = "connected"
     assert pool._assignments["TXFA7"].account_id == 2
@@ -886,6 +924,7 @@ async def test_recorder_promotes_all_speed_aliases_only_after_complete_ack(monke
 
     now += timedelta(seconds=1)
     normal.subscribe_futopt_async = subscribe
+    _expire_ack_backoff(pool)
     await pool._ensure_assignment("TMF")
     assert len(speed.unsubscribed) == 2
     assert list(pool._physical_subscriptions.values()) == [3]

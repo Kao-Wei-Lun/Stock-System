@@ -187,6 +187,47 @@ def test_trial_futures_messages_do_not_reach_market_data_consumers(market_type, 
     assert manager.get_reconnect_status()[market_type]["last_message_at"] is not None
 
 
+@pytest.mark.anyio
+async def test_placeholder_cannot_confirm_subscription_and_late_ack_is_released():
+    manager = FubonSDKManager()
+    manager._ws_stock = FakeWebSocket()
+    manager.connected = True
+    pending = asyncio.create_task(manager.subscribe_stock_async("2330", "books", timeout=0.1))
+    await asyncio.sleep(0)
+    second = asyncio.create_task(manager.subscribe_stock_async("2330", "books", timeout=0.1))
+    await asyncio.sleep(0)
+    assert not second.done()
+    result = await asyncio.gather(pending, second, return_exceptions=True)
+    assert all(isinstance(exc, TimeoutError) for exc in result)
+    assert len(manager._ws_stock.calls) == 1
+    data = {"symbol": "2330", "channel": "books", "id": "expired"}
+    manager._dispatch_ws_message("stock", {"event": "subscribed", "data": data})
+    assert manager._ws_stock.calls[-1] == ("unsubscribe", {"id": "expired"})
+    assert not manager._subscriptions and not manager._subscription_payloads
+    current = asyncio.create_task(manager.subscribe_stock_async("2330", "books"))
+    await asyncio.sleep(0)
+    manager._dispatch_ws_message("stock", {"event": "subscribed", "data": {**data, "id": "new"}})
+    manager._dispatch_ws_message("stock", {"event": "unsubscribed", "data": data})
+    assert await current == "new"
+    assert manager._subscriptions["stock:2330:books"] == "new"
+
+
+@pytest.mark.anyio
+async def test_reconnect_detaches_previous_generation_before_closing_off_loop():
+    import threading
+    manager = FubonSDKManager()
+    old = manager._ws_generation
+    manager.connected = True
+    observations = []
+    class Socket:
+        def disconnect(self):
+            observations.append((threading.get_ident(), manager.connected, manager._ws_generation))
+    manager._ws_stock = Socket()
+    await manager.shutdown_async()
+    assert observations == [(observations[0][0], False, old + 1)]
+    assert observations[0][0] != threading.get_ident()
+
+
 def test_subscribe_stock_async_waits_for_subscribed_event():
     manager = FubonSDKManager()
     manager._ws_stock = FakeWebSocket()
