@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 from cache import AsyncTTLCache
 
@@ -36,6 +37,14 @@ FUTOPT_PERIOD_OFFSETS = {
     "6mo": timedelta(days=186),
 }
 FUTOPT_SEARCH_CONTRACT_TYPES = ("I", "S", "E", "C", "R", "B")
+
+
+class FutoptRosterUnavailable(RuntimeError):
+    """A failed lookup is not evidence that a monthly contract does not exist."""
+
+    def __init__(self, category):
+        self.category = category
+        super().__init__(f"期貨近月合約名冊暫不可用（{category}）")
 
 
 def _coerce_float(value: Any) -> Optional[float]:
@@ -161,7 +170,29 @@ class FubonFutoptProvider:
         self._manager = manager
         self._margin_manager_provider = margin_manager_provider
         self._contract_cache: dict[tuple[str, str, str, str | None], tuple[float, list[dict]]] = {}
+        self._history_cooldown_until = 0.0
         self._public_margin_table = AsyncTTLCache(ttl_seconds=900, max_entries=1)
+
+    def history_block_reason(self) -> str | None:
+        """Preflight only. Never login, reconnect or issue a request here."""
+        if time.monotonic() < self._history_cooldown_until:
+            return "rate_limited"
+        getter = getattr(self._manager, "get_rest_futopt", None)
+        if callable(getter) and getter() is None:
+            return "client_unavailable"
+        return None
+
+    def _observe_error(self, error: Exception) -> str:
+        category = failure_details(error)["error_category"]
+        if category == "rate_limited":
+            headers = getattr(getattr(error, "response", None), "headers", {}) or {}
+            value = str(headers.get("Retry-After") or headers.get("retry-after") or "").strip()
+            try:
+                delay = float(value) if value.isdecimal() else parsedate_to_datetime(value).timestamp() - time.time()
+            except (ValueError, TypeError, OverflowError, OSError):
+                delay = 60.0
+            self._history_cooldown_until = max(self._history_cooldown_until, time.monotonic() + max(60.0, delay))
+        return category
 
     def configure_margin_manager_provider(self, provider) -> None:
         self._margin_manager_provider = provider
@@ -178,7 +209,7 @@ class FubonFutoptProvider:
             return self._manager
         return None
 
-    async def resolve_contract(self, symbol: str, *, session: str = "REGULAR") -> Optional[dict]:
+    async def resolve_contract(self, symbol: str, *, session: str = "REGULAR", strict: bool = False) -> Optional[dict]:
         normalized_symbol = normalize_ticker(symbol)
         query = normalize_futopt_symbol_query(normalized_symbol)
         resolved_session = resolve_futopt_session(session)
@@ -194,7 +225,7 @@ class FubonFutoptProvider:
         if not is_futopt_base_alias(query):
             return None
 
-        contracts = await self._load_contracts(query, session=resolved_session)
+        contracts = await self._load_contracts(query, session=resolved_session, strict=strict)
         if not contracts:
             return None
 
@@ -332,7 +363,9 @@ class FubonFutoptProvider:
         # websocket. After midnight the next regular roster can still be empty,
         # and during a roll it can point to a different contract.
         resolve_session = "AUTO" if session.upper() == "ALL" else session
-        resolved = await self.resolve_contract(symbol, session=resolve_session)
+        if time.monotonic() < self._history_cooldown_until:
+            raise FutoptRosterUnavailable("rate_limited")
+        resolved = await self.resolve_contract(symbol, session=resolve_session, strict=True)
         if not resolved:
             if is_futopt_base_alias(symbol):
                 raise RuntimeError(f"期貨近月合約名冊沒有 {symbol} 的有效對應")
@@ -355,7 +388,7 @@ class FubonFutoptProvider:
                 if isinstance(reply, asyncio.CancelledError):
                     raise reply
                 if isinstance(reply, Exception):
-                    session_errors[part] = failure_details(reply)["error_category"]
+                    session_errors[part] = self._observe_error(reply)
                 elif not isinstance(reply, dict) or not isinstance(reply.get("data"), list):
                     session_errors[part] = "unavailable"
                 else:
@@ -365,11 +398,15 @@ class FubonFutoptProvider:
                 raise RuntimeError(f"Fubon futures candles unavailable ({failures})")
             rows = _filter_rows_by_period(sorted(all_rows, key=lambda row: row["date"]), period)
         else:
-            response = await self._manager.fetch_futopt_intraday_candles(
-                resolved["resolved_symbol"],
-                timeframe=timeframe,
-                session=session,
-            )
+            try:
+                response = await self._manager.fetch_futopt_intraday_candles(
+                    resolved["resolved_symbol"],
+                    timeframe=timeframe,
+                    session=session,
+                )
+            except Exception as exc:
+                self._observe_error(exc)
+                raise
             rows = _filter_rows_by_period(_rows_from_futopt_candles(response), period)
 
         return {
@@ -461,8 +498,9 @@ class FubonFutoptProvider:
         )
         return sorted_items[: max(1, min(int(limit or 20), 50))]
 
-    async def _load_contracts(self, base_symbol: str, *, session: str) -> list[dict]:
+    async def _load_contracts(self, base_symbol: str, *, session: str, strict: bool = False) -> list[dict]:
         contracts: list[dict] = []
+        failure = None
         for contract_type in ("I", "E"):
             try:
                 contracts_for_type = await self._fetch_cached_tickers(
@@ -472,16 +510,21 @@ class FubonFutoptProvider:
                     contractType=contract_type,
                 )
             except Exception as exc:
-                log.warning("Fubon futopt tickers fetch failed for %s/%s: %s", base_symbol, contract_type, exc)
+                failure = exc.category if isinstance(exc, FutoptRosterUnavailable) else failure_details(exc)["error_category"]
+                log.warning("Fubon futopt tickers fetch failed for %s/%s: %s", base_symbol, contract_type, failure)
+                if failure in ("rate_limited", "client_unavailable") or (strict and not contracts):
+                    break
                 continue
 
             for item in contracts_for_type:
                 if not isinstance(item, dict):
                     continue
                 symbol = str(item.get("symbol") or "").upper()
-                if symbol.startswith(base_symbol):
+                if symbol.startswith(base_symbol) and len(symbol) == len(base_symbol) + 2 and is_exact_futopt_contract(symbol):
                     contracts.append(item)
 
+        if strict and failure and (not contracts or failure in ("client_unavailable", "rate_limited")):
+            raise FutoptRosterUnavailable(failure)
         return list({str(item.get("symbol") or "").upper(): item for item in contracts}.values())
 
     async def _fetch_cached_tickers(
@@ -499,17 +542,29 @@ class FubonFutoptProvider:
         if cached and now - cached[0] < FUTOPT_CACHE_TTL_SECONDS:
             return list(cached[1])
 
-        payload = await self._manager.fetch_futopt_tickers(
-            type=type,
-            exchange=exchange,
-            session=session,
-            contractType=contractType,
-            product=product,
-        )
+        if time.monotonic() < self._history_cooldown_until:
+            raise FutoptRosterUnavailable("rate_limited")
+        try:
+            payload = await self._manager.fetch_futopt_tickers(
+                type=type,
+                exchange=exchange,
+                session=session,
+                contractType=contractType,
+                product=product,
+            )
+        except Exception as exc:
+            if self._observe_error(exc) == "rate_limited":
+                raise FutoptRosterUnavailable("rate_limited") from exc
+            raise
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise FutoptRosterUnavailable(self.history_block_reason() or "invalid_response")
         items = [
             item
-            for item in (payload.get("data") or [] if isinstance(payload, dict) else [])
-            if isinstance(item, dict)
+            for item in payload["data"]
+            if isinstance(item, dict) and isinstance(item.get("symbol"), str) and item["symbol"].strip()
         ]
-        self._contract_cache[cache_key] = (now, items)
+        # Never let an SDK rebuild poison later resolutions for the whole TTL.
+        if (items and len(items) == len(payload["data"])
+                and any(is_exact_futopt_contract(item["symbol"]) for item in items)):
+            self._contract_cache[cache_key] = (now, items)
         return list(items)

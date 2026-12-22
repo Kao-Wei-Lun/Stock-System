@@ -662,11 +662,27 @@ class FutoptCandleRecorder:
     async def backfill(self, *, period: str | None = "1d") -> dict[str, Any]:
         results = []
         total_rows = 0
+        check = getattr(self.provider, "history_block_reason", None)
+        deferred = {}
         for symbol in self.symbols:
             selected_period = period
             if selected_period is None:
                 latest = await self.db.get_latest_ohlcv(symbol, self.interval)
                 selected_period = latest_row_to_futopt_period(latest)
+            # A stock-channel rebuild can briefly remove the shared futures
+            # client. Only recheck readiness, once per batch, before dispatch.
+            # Never repeat a sent request, an ambiguous result or a 429.
+            blocked = check() if callable(check) else None
+            if blocked == "client_unavailable" and not deferred:
+                deferred = {"reason": blocked, "symbol": symbol, "wait_seconds": 12}
+                await asyncio.sleep(deferred["wait_seconds"])
+                blocked = check()
+                deferred["recovered"] = not blocked
+            if blocked in ("client_unavailable", "rate_limited"):
+                results.append({"symbol": symbol, "period": selected_period, "sync_status": "deferred",
+                                "dispatched": False, "error_category": blocked,
+                                "error": "期貨行情限流冷卻中" if blocked == "rate_limited" else "期貨行情服務尚未就緒"})
+                continue
             try:
                 result = await sync_futopt_intraday_ohlc(
                     self.provider,
@@ -685,6 +701,8 @@ class FutoptCandleRecorder:
             else:
                 results.append({"symbol": symbol, "period": selected_period, "sync_status": "empty"})
         summary = {"period": period or "auto", "interval": self.interval, "row_count": total_rows, "results": results}
+        if deferred:
+            summary["preflight_recheck"] = deferred
         self._last_backfill_summary = summary
         failures = [item.get("symbol") or item["requested_symbol"] for item in results
                     if item.get("error") or item.get("session_errors")]

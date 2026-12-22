@@ -291,6 +291,44 @@ async def test_empty_session_result_does_not_claim_a_refresh_or_write_a_contract
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("after", [None, "client_unavailable", "rate_limited"])
+async def test_offline_backfill_only_rechecks_unissued_batch_once(monkeypatch, after):
+    from unittest.mock import AsyncMock, Mock
+    provider = FakeProvider()
+    provider.history_block_reason = Mock(side_effect=["client_unavailable", after, after])
+    recorder = FutoptCandleRecorder(provider=provider, db=FakeDb(), realtime_pool=FakeRealtimePool())
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    summary = await recorder.backfill()
+    wait.assert_awaited_once_with(12)
+    assert summary["preflight_recheck"]["recovered"] is (after is None)
+    if after:
+        assert not provider.calls
+        assert [r["error_category"] for r in summary["results"]] == [after, after]
+        assert all(not r["dispatched"] for r in summary["results"])
+        assert recorder.get_status()["last_error"]
+    else:
+        assert [r["symbol"] for r in provider.calls] == ["TXF", "TMF"]
+        assert not recorder.get_status()["last_error"]
+
+
+@pytest.mark.anyio
+async def test_sent_failure_and_rate_limit_never_qualify_for_recheck(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    provider = FakeProvider()
+    provider.history_block_reason = Mock(side_effect=[None, "rate_limited"])
+    provider.fetch_intraday_ohlc = AsyncMock(side_effect=TimeoutError("ambiguous dispatch"))
+    recorder = FutoptCandleRecorder(provider=provider, db=FakeDb(), realtime_pool=FakeRealtimePool())
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    summary = await recorder.backfill()
+    wait.assert_not_awaited()
+    provider.fetch_intraday_ohlc.assert_awaited_once()
+    assert "preflight_recheck" not in summary
+    assert summary["results"][1]["error_category"] == "rate_limited"
+
+
+@pytest.mark.anyio
 async def test_recorder_auto_backfill_uses_database_watermark():
     db = FakeDb()
     recent_watermark = (datetime.now().astimezone() - timedelta(days=3)).isoformat()

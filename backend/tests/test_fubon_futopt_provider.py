@@ -267,6 +267,95 @@ async def test_missing_active_futures_roster_does_not_silently_skip_backfill():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("invalid", [None, {}, {"data": []}, {"data": [None, {}]},
+                                     {"data": [{"symbol": "TXF"}]}, {"data": "broken"}])
+async def test_missing_metadata_never_poisons_next_alias_resolution(invalid):
+    manager = StubFutoptManager()
+    provider = FubonFutoptProvider(manager)
+    original = manager.fetch_futopt_tickers
+
+    async def fail(**kwargs):
+        return invalid
+
+    manager.fetch_futopt_tickers = fail
+    with pytest.raises(RuntimeError, match="近月合約名冊"):
+        await provider.fetch_intraday_ohlc("TXF")
+    assert not manager.candle_calls
+    assert not provider._contract_cache
+    manager.fetch_futopt_tickers = original
+    assert (await provider.resolve_contract("TXF"))["resolved_symbol"] == "TXFE6"
+    assert (await provider.resolve_contract("MXF"))["resolved_symbol"] == "MXFE6"
+    assert len(manager.ticker_calls) == 2
+
+
+@pytest.mark.anyio
+async def test_failed_roster_retains_safe_reason_and_does_not_issue_candle_request():
+    manager = StubFutoptManager()
+    provider = FubonFutoptProvider(manager)
+
+    async def fail(**kwargs):
+        raise TimeoutError("sensitive provider detail")
+
+    manager.fetch_futopt_tickers = fail
+    with pytest.raises(RuntimeError, match="timeout") as caught:
+        await provider.fetch_intraday_ohlc("TXF")
+    assert "sensitive" not in str(caught.value)
+    assert not manager.candle_calls
+    assert not provider._contract_cache
+
+
+@pytest.mark.anyio
+async def test_rate_limit_blocks_other_aliases_and_exact_contract_until_retry_after(monkeypatch):
+    from types import SimpleNamespace
+    manager = StubFutoptManager()
+    provider = FubonFutoptProvider(manager)
+    now = [200.0]
+    monkeypatch.setattr(futopt_module, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0]))
+    manager.get_rest_futopt = lambda: None
+    assert provider.history_block_reason() == "client_unavailable"
+    manager.get_rest_futopt = lambda: object()
+
+    async def limited(**kwargs):
+        manager.ticker_calls.append(kwargs)
+        exc = RuntimeError("sensitive")
+        exc.response = SimpleNamespace(status_code=429, headers={"Retry-After": "180"})
+        raise exc
+
+    manager.fetch_futopt_tickers = limited
+    with pytest.raises(RuntimeError, match="rate_limited"):
+        await provider.fetch_intraday_ohlc("TXF")
+    now[0] += 179
+    assert provider.history_block_reason() == "rate_limited"
+    for symbol in ("TMF", "TXFE6"):
+        with pytest.raises(RuntimeError, match="rate_limited"):
+            await provider.fetch_intraday_ohlc(symbol)
+    assert len(manager.ticker_calls) == 1 and not manager.candle_calls
+    now[0] += 1
+    assert provider.history_block_reason() is None
+
+
+@pytest.mark.anyio
+async def test_partial_candle_rate_limit_preserves_completed_sessions_and_stops_next_symbol():
+    manager = StubFutoptManager()
+    provider = FubonFutoptProvider(manager)
+    fetch = manager.fetch_futopt_intraday_candles
+
+    async def partial(symbol, **kwargs):
+        if kwargs["session"] == "AFTERHOURS":
+            raise RuntimeError("HTTP 429")
+        return await fetch(symbol, **kwargs)
+
+    manager.fetch_futopt_intraday_candles = partial
+    payload = await provider.fetch_intraday_ohlc("TXF")
+    assert payload["session_errors"] == {"AFTERHOURS": "rate_limited"}
+    assert payload["data"]
+    assert provider.history_block_reason() == "rate_limited"
+    with pytest.raises(RuntimeError, match="rate_limited"):
+        await provider.fetch_intraday_ohlc("MXF")
+    assert len(manager.candle_calls) == 1
+
+
+@pytest.mark.anyio
 async def test_futures_history_preserves_working_session_and_only_returns_safe_error_code():
     manager = StubFutoptManager()
     fetch = manager.fetch_futopt_intraday_candles
