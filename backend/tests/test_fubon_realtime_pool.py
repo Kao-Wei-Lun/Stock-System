@@ -535,6 +535,39 @@ def test_realtime_pool_records_ws_message_diagnostics():
 
 
 @pytest.mark.anyio
+async def test_channel_freshness_checks_original_time_and_reports_queue_delay():
+    now = datetime(2026, 12, 22, 5, 28, 51, tzinfo=timezone.utc)
+    manager = FakeManager(1)
+    pool = FubonRealtimeSubscriptionPool(manager, full_quote_stale_seconds=20, utcnow=lambda: now)
+    pool._managers = {1: manager}
+    await pool.set_source_tickers("futopt_recorder", ["TMFA7"])
+
+    def record(channel, seconds):
+        pool.record_ws_message("TMFA7", channel, market_type="futopt", account_id=1,
+                               source_at=(now-timedelta(seconds=seconds)).isoformat(),
+                               dispatch_lag_seconds=0.5)
+
+    record("quote", 133)
+    record("books", 165)
+    record("candles", 111)
+    state = pool.get_source_assignment_status("futopt_recorder")
+    assert state["received_tickers"] == ["TMFA7"]
+    assert state["fresh_tickers"] == state["fresh_candle_tickers"] == []
+    assert not pool.supports_full_ws_quotes_for_ticker("TMFA7")
+    diagnostic = pool.get_ws_diagnostics()["TMFA7"]
+    assert diagnostic["is_fresh"] is False
+    assert diagnostic["channels"]["books"]["source_to_receipt_seconds"] == 164.5
+    record("books", 0.8)
+    assert not pool.get_source_assignment_status("futopt_recorder")["fresh_candle_tickers"]
+    record("candles", 51)
+    assert pool.get_source_assignment_status("futopt_recorder")["fresh_candle_tickers"] == ["TMFA7"]
+    record("quote", -10)
+    assert not pool.supports_full_ws_quotes_for_ticker("TMFA7")
+    pool.record_ws_message("TMFA7", "quote", account_id=1, dispatch_lag_seconds=0)
+    assert not pool.supports_full_ws_quotes_for_ticker("TMFA7")
+
+
+@pytest.mark.anyio
 async def test_full_ws_quote_support_requires_recent_quote_message():
     now = datetime(2026, 7, 22, 1, 0, tzinfo=timezone.utc)
     clock = {"now": now}

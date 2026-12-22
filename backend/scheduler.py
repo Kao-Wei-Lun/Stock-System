@@ -951,12 +951,18 @@ async def fubon_ws_listener_loop(
                 recorder = getattr(fubon_manager, "record_ws_message", None)
                 if callable(recorder):
                     diagnostic_channel = "quote" if channel in {"aggregates", "trades"} else channel
+                    # Do not mark a delayed exchange event as current solely
+                    # because a local consumer just drained it from the queue.
+                    event_stamp = (raw.get("date") if channel == "candles"
+                                   else raw.get("lastUpdated") or raw.get("time"))
                     recorder(
                         ticker,
                         diagnostic_channel,
                         market_type=market_type,
                         account_id=message.get("account_id"),
                         target_tickers=tuple(target_tickers),
+                        source_at=fubon_timestamp_to_iso(event_stamp),
+                        dispatch_lag_seconds=max(0.0, time.perf_counter() - received_at),
                     )
 
                 if channel == "aggregates":

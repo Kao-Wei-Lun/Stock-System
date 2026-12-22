@@ -528,8 +528,7 @@ class FubonRealtimeSubscriptionPool:
                 if not confirmed or not stamp or stamp<confirmed or item.get('account_id')!=assignment.account_id:continue
                 if item.get('source_ticker')!=assignment.resolved_ticker:continue
                 received.append(ticker)
-                age=self._age_seconds(stamp,self._utcnow())
-                if age is not None and age<=self._full_quote_stale_seconds:
+                if self._channel_fresh(channel, item, self._utcnow()):
                     fresh.append(ticker)
                     if channel == "candles" and "candles" in assignment.channels:
                         fresh_candle_tickers.append(ticker)
@@ -595,13 +594,22 @@ class FubonRealtimeSubscriptionPool:
         market_type: str | None = None,
         account_id: int | None = None,
         target_tickers: tuple[str, ...] | list[str] | set[str] = (),
+        source_at: str | None = None,
+        dispatch_lag_seconds: float | None = None,
     ) -> None:
         normalized = normalize_ticker(ticker)
         normalized_channel = str(channel or "").strip().lower()
         if not normalized or not normalized_channel:
             return
 
-        now = self._utcnow().isoformat()
+        processed = self._utcnow()
+        now = processed.isoformat()
+        source_lag = None
+        if source_at:
+            try:
+                source_lag = (processed - datetime.fromisoformat(source_at)).total_seconds()
+            except (TypeError, ValueError):
+                pass
         keys = {normalized}
         for item in target_tickers:
             target = normalize_ticker(item)
@@ -633,8 +641,28 @@ class FubonRealtimeSubscriptionPool:
             channel_state["market_type"] = market_type
             channel_state["account_id"] = account_id
             channel_state["source_ticker"] = normalized
+            channel_state["source_at"] = source_at
+            channel_state["dispatch_lag_seconds"] = dispatch_lag_seconds
+            channel_state["source_to_receipt_seconds"] = (
+                source_lag - (dispatch_lag_seconds or 0) if source_lag is not None else None
+            )
             diagnostic["last_seen_at"] = now
             diagnostic["last_channel"] = normalized_channel
+
+    def _channel_fresh(self, channel, state, now) -> bool:
+        age = self._age_seconds(state.get("last_seen_at"), now)
+        if age is None or age > self._full_quote_stale_seconds:
+            return False
+        dispatch = state.get("dispatch_lag_seconds")
+        receipt = state.get("source_to_receipt_seconds")
+        if receipt is None:
+            # Legacy callers supplied receipt time only. Current live feeds
+            # always pass a queue delay, even if the source stamp is invalid.
+            return dispatch is None and not state.get("source_at")
+        # One-minute candles are stamped at the START of the minute. A
+        # revision can be current for that bar but must itself be recent.
+        span = 60 if channel == "candles" else 0
+        return -1 <= receipt and receipt + (dispatch or 0) + age <= span + self._full_quote_stale_seconds
 
     def get_ws_diagnostics(self) -> dict[str, dict[str, Any]]:
         now = self._utcnow()
@@ -646,14 +674,13 @@ class FubonRealtimeSubscriptionPool:
                 channels[channel] = {
                     **channel_payload,
                     "age_seconds": age_seconds,
-                    "is_fresh": age_seconds is not None and age_seconds <= self._full_quote_stale_seconds,
+                    "is_fresh": self._channel_fresh(channel, channel_payload, now),
                 }
             last_seen_age_seconds = self._age_seconds(payload.get("last_seen_at"), now)
             result[ticker] = {
                 **payload,
                 "age_seconds": last_seen_age_seconds,
-                "is_fresh": last_seen_age_seconds is not None
-                and last_seen_age_seconds <= self._full_quote_stale_seconds,
+                "is_fresh": any(item["is_fresh"] for item in channels.values()),
                 "channels": channels,
             }
         return result
@@ -673,8 +700,7 @@ class FubonRealtimeSubscriptionPool:
     def _has_fresh_quote_channel(self, ticker: str) -> bool:
         diagnostic = self._ws_diagnostics.get(normalize_ticker(ticker)) or {}
         quote_state = (diagnostic.get("channels") or {}).get("quote") or {}
-        age_seconds = self._age_seconds(quote_state.get("last_seen_at"), self._utcnow())
-        return age_seconds is not None and age_seconds <= self._full_quote_stale_seconds
+        return self._channel_fresh("quote", quote_state, self._utcnow())
 
     def supports_full_ws_quotes_for_ticker(self, ticker: str) -> bool:
         assignment = self._assignments.get(normalize_ticker(ticker))
