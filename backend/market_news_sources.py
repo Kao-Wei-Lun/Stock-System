@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import httpx
 from bs4 import BeautifulSoup
 from company_evidence import SOURCES, roc_date
+from futopt_session import resolve_futopt_session
 from dol_bls_calendar import URL as DOL_BLS, documents as dol_documents, read_pdf as read_dol_pdf
 from market_importance import revenue_evidence
 from omb_calendar import INDEX as OMB_INDEX, documents as omb_documents, read_pdf as read_omb_pdf
@@ -319,11 +320,14 @@ def register_market_sources(service, evidence, futures):
         return rows
     async def expiry():
         items = []
+        # Use one live session for all three families. The next regular
+        # roster can still be empty after midnight while futures trade.
+        session = resolve_futopt_session('AUTO')
         for family in ('TXF', 'MXF', 'TMF'):
             # Public search silently drops provider errors; use the strict cached
             # metadata method so a disconnected provider cannot mean no expiry.
             contracts = await futures._fetch_cached_tickers(type='FUTURE', exchange='TAIFEX',
-                session='REGULAR', contractType='I', product=family)
+                session=session, contractType='I', product=family)
             if not contracts:
                 raise RuntimeError('contract_metadata_unavailable')
             for r in contracts:

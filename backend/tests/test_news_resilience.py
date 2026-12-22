@@ -6,6 +6,31 @@ import market_news_sources as sources
 
 
 @pytest.mark.anyio
+async def test_expiry_night_session_retry_respects_backoff_then_returns_to_normal_interval(tmp_path, monkeypatch):
+    from market_news_service import MarketNewsService
+    from types import SimpleNamespace
+    now = datetime.now(timezone.utc)
+    service = MarketNewsService(tmp_path / 'archive.sqlite')
+    async def contracts(**kwargs):
+        assert kwargs['session'] == 'AFTERHOURS'
+        return [{'symbol': kwargs['product'] + 'A7', 'endDate': '2027-01-20'}]
+    lookup = AsyncMock(side_effect=contracts)
+    monkeypatch.setattr(sources, 'resolve_futopt_session', lambda s: 'AFTERHOURS')
+    sources.register_market_sources(service, None, SimpleNamespace(_fetch_cached_tickers=lookup))
+    key = 'taifex_expiry'
+    service.collectors = {key: service.collectors[key]}
+    status = {'checked_at': (now - timedelta(minutes=4)).isoformat(), 'status': 'failed'}
+    service.store.set_source(key, {**status, 'retry_at': (now + timedelta(minutes=1)).isoformat()})
+    await service.refresh()
+    assert lookup.await_count == 0
+    service.store.set_source(key, {**status, 'retry_at': (now - timedelta(minutes=1)).isoformat()})
+    result = await service.refresh()
+    assert result['run_counts']['fetched'] == 3
+    await service.refresh()
+    assert lookup.await_count == 3
+
+
+@pytest.mark.anyio
 async def test_yahoo_uses_named_client_only_on_published_rss_endpoint(monkeypatch):
     async def serve(request):
         named = request.headers['user-agent'].startswith('Stock-System ')

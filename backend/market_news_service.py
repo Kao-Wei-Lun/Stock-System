@@ -91,7 +91,11 @@ class MarketNewsService:
                                and not error_detail.get('retry_after_supplied'))
             if old.get('retry_at') and old['retry_at'] > utc(now) and not stale_not_found:
                 continue
-            gap = 60 if force or stale_not_found else max(60, config['interval_seconds'])
+            # Contract metadata can vanish temporarily at a session change.
+            # Its successful six-hour cadence must not mask a due retry.
+            retry_expiry = (source == 'taifex_expiry' and old.get('status') == 'failed'
+                            and old.get('retry_at') and old['retry_at'] <= utc(now))
+            gap = 60 if force or stale_not_found or retry_expiry else max(60, config['interval_seconds'])
             if old.get('checked_at') and (now - datetime.fromisoformat(old['checked_at'])).total_seconds() < gap:
                 continue
             state = {**old, 'checked_at': utc(now), 'status': 'refreshing'}
