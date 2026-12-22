@@ -321,3 +321,44 @@ def test_resolved_contract_bot_ignores_other_contract_months() -> None:
 
     assert bot.get_state()["bar_count"] == 0
     assert len(bot.strategy._tmf_recent_bars) == 0
+
+
+def test_same_minute_marks_keep_live_prices_without_rewriting_full_checkpoints(monkeypatch):
+    bot = PaperTradingBot(bot_id=1, tx_symbol="TXFA7", tmf_symbol="TMFA7")
+    bot.start(None)
+    saves = []
+    monkeypatch.setattr(bot, "save_checkpoint", lambda: saves.append(bot._bar_count))
+    for symbol in ("TXFA7", "TMFA7"):
+        for price in range(20000, 20050):
+            bot._on_ws_message({
+                "market_type": "futopt", "event": "data", "channel": "candles",
+                "data": {"date": "2026-12-22T10:02:00+08:00", "symbol": symbol,
+                         "open": 20000, "high": price, "low": 20000, "close": price, "volume": 5},
+            })
+    assert saves == [0, 1]
+    assert bot.account.reference_price == 20049
+    assert bot._latest_realtime_bar.close == 20049
+    bot.stop()
+    assert saves == [0, 1, 1]
+
+
+def test_intra_minute_risk_extremes_still_trigger_checkpoint(monkeypatch):
+    bot = PaperTradingBot(bot_id=1, tx_symbol="TXFA7", tmf_symbol="TMFA7")
+    bot.start(None)
+    saved = []
+    monkeypatch.setattr(bot, "save_checkpoint", lambda: saved.append(bot.account.max_drawdown_pct))
+    payload = dict(date="2026-12-22T10:02:00+08:00", open=20000, high=20000, low=20000, close=20000)
+    bot.process_candle("TMFA7", payload)
+    bot.account.cash -= 100
+    bot.process_candle("TMFA7", payload)
+    assert len(saved) == 2 and saved[1] > saved[0]
+
+
+def test_stock_and_book_updates_do_not_wait_for_paper_state(monkeypatch):
+    bot = PaperTradingBot(bot_id=1)
+    bot.start(None)
+    entered = []
+    monkeypatch.setattr(bot, "_process_ws_message", entered.append)
+    bot._on_ws_message({"event": "data", "market_type": "stock", "channel": "candles"})
+    bot._on_ws_message({"event": "data", "market_type": "futopt", "channel": "books"})
+    assert entered == []

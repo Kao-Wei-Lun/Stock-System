@@ -381,6 +381,7 @@ class PaperTradingBot:
         is_tx = self._matches_configured_symbol(normalized_symbol, self.tx_symbol, ("TXF", "TX"))
         is_tmf = self._matches_configured_symbol(normalized_symbol, self.tmf_symbol, ("TMF",))
 
+        checkpoint_before = self._checkpoint_progress(normalized_symbol)
         if is_tx:
             self._process_tx_candle(bar, is_partial=is_partial)
             # TMF 虛擬商品（或微台指）若無獨立 WS 報價，可直接以 TXF 報價做為 TMF 價格
@@ -399,8 +400,17 @@ class PaperTradingBot:
         elif is_tmf:
             self._process_tmf_candle(bar, is_partial=is_partial)
 
-        if not is_partial:
+        # Each websocket update can revise the same minute. Persist every
+        # strategy advance, exposure gap and risk extreme, but do not fsync
+        # the whole simulation on the SDK thread for a mark-only update.
+        if not is_partial and checkpoint_before != self._checkpoint_progress(normalized_symbol):
             self.save_checkpoint()
+
+    def _checkpoint_progress(self, symbol: str) -> tuple:
+        return (
+            self.status, self._bar_count, self._last_processed_tx_minute.get(symbol),
+            self.account.peak_equity, self.account.max_drawdown_pct,
+        )
 
     def _is_relevant_symbol(self, symbol: str) -> bool:
         normalized_symbol = symbol.upper()
@@ -494,8 +504,15 @@ class PaperTradingBot:
 
     # ─── Private ──────────────────────────────────────────────
 
-    @serialized_state
     def _on_ws_message(self, message: dict) -> None:
+        # Drop unrelated traffic before taking the simulation lock. Otherwise
+        # a futures checkpoint also stalls the stock socket and its ACKs.
+        if message.get("market_type") == "stock" or message.get("channel") == "books":
+            return
+        self._process_ws_message(message)
+
+    @serialized_state
+    def _process_ws_message(self, message: dict) -> None:
         """處理來自 FubonRealtimePool 的 WS 訊息"""
         if self.status != BotStatus.RUNNING:
             return
