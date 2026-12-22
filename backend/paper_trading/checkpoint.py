@@ -17,7 +17,8 @@ from types import SimpleNamespace
 
 DEFAULT_DIR = Path(__file__).resolve().parents[2] / '.runtime' / 'paper-checkpoints'
 MODULES = ('cost_model','paper_account','simulation_broker','risk_engine','strategy_engine',
-           'strategy_v2','indicator_combo_strategy','tmf_kd_macd_ma_strategy','regime_pullback_strategy')
+           'strategy_v2','indicator_combo_strategy','tmf_kd_macd_ma_strategy','regime_pullback_strategy',
+           'day_trend','hourly_pullback_strategy')
 REGISTRY = {'types.SimpleNamespace':SimpleNamespace}
 for name in MODULES:
     module = importlib.import_module('paper_trading.'+name)

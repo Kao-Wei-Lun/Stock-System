@@ -24,6 +24,25 @@ def paper_time(value):
 class PaperTradingMixin:
     """Paper Trading 資料庫操作 mixin，混入 Database 類別"""
 
+    async def get_paper_opening_rows(self, start_date, end_date, *, hourly=False):
+        """近月別名逐根匹配實際合約。多取一根，以判斷最晚平倉棒是否已收完。"""
+        through = "13:31" if hourly else "09:31"
+        return await self._fetchall("""
+            SELECT STRAIGHT_JOIN a.ticker, a.date, a.open, a.high, a.low, a.close, a.volume,
+                   a.updated_at, o.ticker AS contract_symbol, c.expiry_date
+            FROM ohlcv a
+            JOIN (SELECT resolved_symbol, MIN(end_date) AS expiry_date
+                  FROM paper_trading_contract_resolutions WHERE end_date IS NOT NULL
+                  GROUP BY resolved_symbol HAVING COUNT(DISTINCT end_date)=1) c
+              ON LEFT(c.resolved_symbol,3)=a.ticker
+            JOIN ohlcv o ON o.ticker=c.resolved_symbol AND o.date=a.date AND o.`interval`='1m'
+              AND o.open=a.open AND o.high=a.high AND o.low=a.low
+              AND o.close=a.close AND o.volume=a.volume
+            WHERE a.ticker IN ('TXF','TMF') AND a.`interval`='1m'
+              AND a.date >= %s AND a.date <= %s AND SUBSTRING(a.date,12,5) BETWEEN '08:45' AND %s
+            ORDER BY a.date, a.ticker
+        """, (str(start_date), f"{end_date}T{through}:59.999+08:00", through))
+
     async def persist_paper_bot_batch(self, bot_id, account_id, owner_id, batch):
         async with self.transaction():
             # This row serializes periodic, stop, and recovery writers even

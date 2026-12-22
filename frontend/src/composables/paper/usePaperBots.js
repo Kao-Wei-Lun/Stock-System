@@ -39,7 +39,11 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
   });
   const dataSourceLabel = computed(() => {
     const source = liveBotState.value?.data_source;
-    return { fubon_neo: "富邦 API" }[source] || source || "--";
+    return {
+      fubon_neo: "富邦 API",
+      verified_opening_minutes: "已核對的日盤分鐘線",
+      verified_day_minutes: "已核對的日盤分鐘線",
+    }[source] || source || "--";
   });
 
   async function loadBots() {
@@ -58,6 +62,13 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
   async function createBot(buildStrategyConfig) {
     creatingBot.value = true;
     try {
+      if (/^tmf_(day_trend|hourly)_/.test(botStrategyForm.strategy_type)) {
+        if (botForm.holding_policy !== "day_only") throw new Error("日盤趨勢模擬不得隔夜");
+        const capabilities = await apiFetch("/research/strategies");
+        if (!capabilities.paper_forward?.includes(botStrategyForm.strategy_type)) {
+          throw new Error("後端尚未載入日盤趨勢模擬，請先更新後端。");
+        }
+      }
       await apiFetch("/bots", {
         method: "POST",
         body: JSON.stringify({

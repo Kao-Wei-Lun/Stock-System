@@ -26,6 +26,57 @@ afterEach(() => {
 });
 
 describe("PaperTradingDashboard resilient loading", () => {
+  it("lists all four hourly modes and shows the completed-hour direction", async () => {
+    const strategy_config = { strategy_type: "tmf_hourly_15m_confirm" };
+    vi.stubGlobal("fetch", vi.fn(url => {
+      if (String(url).endsWith("/bots")) return jsonResponse({ items: [
+        { id: 18, name: "C", status: "running", mode: "realtime", strategy_config },
+      ] });
+      if (String(url).endsWith("/bots/18/state")) return jsonResponse({
+        bot_id: 18, status: "running", strategy_config, account: {},
+        hourly_pullback: { day: "2026-12-07", message: "等待 15 分 K 回檔", direction: "short", mid: 40001 },
+      });
+      return jsonResponse({ items: [] });
+    }));
+    const wrapper = mountDashboard();
+    await flushPromises();
+    await wrapper.findAll("button").find(b => b.text() === "Bot 管理").trigger("click");
+    for (const letter of "CDEF") expect(wrapper.text()).toContain("多週期 " + letter);
+    await wrapper.findAll("button").find(b => b.text() === "狀態").trigger("click");
+    await flushPromises();
+    const summary = wrapper.get('[data-testid="hourly-state"]').text();
+    expect(summary).toContain("偏空");
+    expect(summary).toContain("40001");
+    expect(summary).toContain("13:30");
+    wrapper.unmount();
+  });
+  it("shows independent day trend variants and the completed-minute status", async () => {
+    const strategy_config = { strategy_type: "tmf_day_trend_atr_v1" };
+    vi.stubGlobal("fetch", vi.fn(url => {
+      if (String(url).endsWith("/bots")) return jsonResponse({ items: [
+        { id: 9, name: "B", status: "running", mode: "realtime", strategy_config },
+      ] });
+      if (String(url).endsWith("/bots/9/state")) return jsonResponse({
+        bot_id: 9, status: "running", strategy_config, account: {},
+        latest_realtime_bar: { time: "2026-12-07T09:30:00+08:00" },
+        day_trend: { day: "2026-12-07", message: "當日不補單", history_days: ["1","2","3","4","5"],
+          features: { regime: "shock", atr: 105.71 }, stop_points: 159 },
+      });
+      return jsonResponse({ items: [] });
+    }));
+    const wrapper = mountDashboard();
+    await flushPromises();
+    await wrapper.findAll("button").find(b => b.text() === "Bot 管理").trigger("click");
+    expect(wrapper.text()).toContain("日盤趨勢 A");
+    expect(wrapper.text()).toContain("日盤趨勢 B");
+    await wrapper.findAll("button").find(b => b.text() === "狀態").trigger("click");
+    await flushPromises();
+    const summary = wrapper.get('[data-testid="day-trend-state"]').text();
+    expect(summary).toContain("劇烈波動");
+    expect(summary).toContain("159 點");
+    expect(summary).toContain("2026-12-07 09:30");
+    wrapper.unmount();
+  });
   it('labels reset performance and lets the user stop pending recovery', async () => {
     vi.stubGlobal('fetch',vi.fn(url => String(url).endsWith('/bots')
       ? jsonResponse({items:[{id:4,name:'TMF',status:'stopped',mode:'realtime',recovery_policy:'restart_experiment',

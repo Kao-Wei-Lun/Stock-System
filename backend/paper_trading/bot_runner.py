@@ -46,6 +46,8 @@ from paper_trading.simulation_broker import (
 from paper_trading.paper_account import PaperAccount
 from paper_trading.research import assess_strategy
 from paper_trading.strategy_engine import (
+    DAY_FORWARD_TYPES, HOURLY_TYPES,
+    REPLAY_ONLY_STRATEGIES,
     INDICATOR_STRATEGY_TYPES,
     TMF_KD_MACD_MA_STRATEGY_TYPES,
     StrategyConfig,
@@ -119,7 +121,7 @@ class PaperTradingBot:
         self.bot_id = bot_id
         self.risk_config = risk_config or RiskConfig()
         self.strategy_config = strategy_config or StrategyConfig()
-        if self.strategy_config.strategy_type in {'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'}:
+        if self.strategy_config.strategy_type in REPLAY_ONLY_STRATEGIES:
             raise ValueError('此研究策略僅供歷史回放，不可啟動即時 Bot')
         self.cost_model = cost_model or DEFAULT_COST_MODEL
         self.product = product
@@ -146,7 +148,20 @@ class PaperTradingBot:
         )
         self.risk = RiskEngine(self.risk_config, self.cost_model, self.product)
         self.broker = SimulationBroker(self.cost_model, self.product)
-        if self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
+        self.uses_opening_feed = self.strategy_config.strategy_type in DAY_FORWARD_TYPES
+        self.uses_hourly_feed = self.strategy_config.strategy_type in HOURLY_TYPES
+        if self.uses_opening_feed:
+            from paper_trading.day_trend import DayTrendStrategy
+            if self.product.symbol != "TMF" or self.risk_config.holding_policy != HoldingPolicy.DAY_ONLY:
+                raise ValueError("日盤趨勢策略只支援微台日內模擬")
+            if self.uses_hourly_feed:
+                from paper_trading.hourly_pullback_strategy import HourlyForward
+                self.strategy = HourlyForward(self.strategy_config.strategy_type)
+                self.data_source = "verified_day_minutes"
+            else:
+                self.strategy = DayTrendStrategy(self.strategy_config.strategy_type)
+                self.data_source = "verified_opening_minutes"
+        elif self.strategy_config.strategy_type == "tmf_regime_pullback_v1":
             from paper_trading.regime_pullback_strategy import RegimePullbackStrategyEngine
             self.strategy = RegimePullbackStrategyEngine(self.strategy_config, self.cost_model, self.product)
         elif self.strategy_config.strategy_type == "v2":
@@ -238,7 +253,7 @@ class PaperTradingBot:
         if not requires_durable_settlement:
             self.save_checkpoint()
 
-        if realtime_pool is not None:
+        if realtime_pool is not None and not self.uses_opening_feed:
             self._realtime_pool = realtime_pool
             self._handler_ref = lambda msg: self._on_ws_message(msg)
             try:
@@ -368,7 +383,7 @@ class PaperTradingBot:
 
         可由 WS handler 或手動呼叫（用於測試）。
         """
-        if self.status != BotStatus.RUNNING:
+        if self.status != BotStatus.RUNNING or self.uses_opening_feed:
             return
 
         bar = self._parse_candle(candle_data, symbol)
@@ -465,6 +480,8 @@ class PaperTradingBot:
 
         return {
             "bot_id": self.bot_id,
+            "day_trend": self.strategy.state() if self.uses_opening_feed and not self.uses_hourly_feed else None,
+            "hourly_pullback": self.strategy.state() if self.uses_hourly_feed else None,
             "checkpoint": {"enabled": self._checkpoint_path is not None, "restored": self._checkpoint_restored,
                            "error": self._checkpoint_error, "rollover": self._checkpoint_rollover,
                            "rollover_pending": self._checkpoint_rollover_pending,
@@ -635,7 +652,9 @@ class PaperTradingBot:
         self._pending_initial_margin = None
         self._checkpoint_fingerprint = fingerprint(self)
 
-    def _process_tmf_candle(self, bar: Bar, *, is_partial: bool = False) -> None:
+    def _process_tmf_candle(
+        self, bar: Bar, *, is_partial: bool = False, days_to_expiry: Optional[int] = None,
+    ) -> None:
         """處理 TMF candle → 完整交易閉環"""
         bar_minute = bar.time.strftime("%Y-%m-%d %H:%M")
         symbol_key = bar.symbol or self.tmf_symbol
@@ -755,7 +774,9 @@ class PaperTradingBot:
             # 進場
             elif signal.action in (SignalAction.BUY, SignalAction.SELL) and self._pending_initial_margin is None:
                 acct_state = self.account.get_account_state()
-                risk_check = self.risk.check_can_open(acct_state, bar.time)
+                risk_check = self.risk.check_can_open(
+                    acct_state, bar.time, is_expiry_day=days_to_expiry == 0, days_to_expiry=days_to_expiry,
+                )
                 if risk_check.allowed:
                     profile = self.strategy_config.get_profile(bar.time, session)
                     distance_getter = getattr(self.strategy, "get_effective_stop_distances", None)

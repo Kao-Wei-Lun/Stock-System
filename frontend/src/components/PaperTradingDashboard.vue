@@ -229,6 +229,7 @@
           <div class="pt-field">
             <label>策略引擎</label>
             <select v-model="botStrategyForm.strategy_type">
+              <option v-for="(label, key) in dayTrends" :key="key" :value="key">{{ label }}</option>
               <option value="tmf_auto_kd_psar_5m">TMF Auto: 5m KD/PSAR momentum</option>
               <option value="tmf_pullback_breakout">TMF C: 1m pullback breakout</option>
               <option value="tmf_psar_flip">TMF PSAR: 3m flip confirmation</option>
@@ -257,7 +258,13 @@
             <input v-model.number="botStrategyForm.take_profit_points" type="number" />
           </div>
         </div>
-        <FuturesRiskSizerPanel
+        <p v-if="hourlyStrategies[botStrategyForm.strategy_type]" class="pt-inline-state">
+          {{ hourlyNotice }} 啟動前資料只用於暖機，缺棒時暫停撮合，行情可能延遲。
+        </p>
+        <p v-else-if="dayTrends[botStrategyForm.strategy_type]" class="pt-inline-state">
+          僅限日內模擬。每次一口，使用已同步的完整分鐘線，可能延遲數分鐘。09:01 模擬進場，最晚 09:30 平倉，停損可能滑價。
+        </p>
+        <FuturesRiskSizerPanel v-else
           :sizing="riskSizingPreview"
           :loading="riskSizingLoading"
           :error="riskSizingError"
@@ -352,6 +359,23 @@
           即時 Bot 狀態
           <span class="pt-live-dot"></span>
         </h2>
+        <div v-if="liveBotState.hourly_pullback" class="pt-inline-state" data-testid="hourly-state">
+          <strong>{{ liveBotState.hourly_pullback.day }} ｜ {{ liveBotState.hourly_pullback.message }}</strong>
+          <br>{{ hourlyStrategies[liveBotState.strategy_config?.strategy_type] }}
+          · 小時方向 {{ { long: "偏多", short: "偏空", neutral: "觀望" }[liveBotState.hourly_pullback.direction] }}
+          · 中點 {{ liveBotState.hourly_pullback.mid ?? "—" }}
+          · 最新分鐘 {{ liveBotState.latest_realtime_bar?.time?.slice(0, 16).replace("T", " ") || "等待資料" }}
+          <br>{{ hourlyNotice }}
+        </div>
+        <div v-else-if="liveBotState.day_trend" class="pt-inline-state" data-testid="day-trend-state">
+          <strong>{{ liveBotState.day_trend.day }} ｜ {{ liveBotState.day_trend.message }}</strong>
+          <br>已核對 {{ liveBotState.day_trend.history_days.length }} / 5 個歷史日盤
+          · 最新分鐘 {{ liveBotState.latest_realtime_bar?.time?.slice(0, 16).replace("T", " ") || "等待資料" }}
+          · {{ regimeLabels[liveBotState.day_trend.features?.regime] || "等待分類" }}
+          · ATR {{ liveBotState.day_trend.features?.atr?.toFixed(1) ?? "—" }}
+          · 停損 {{ liveBotState.day_trend.stop_points ?? "—" }} 點
+          <br>依已完成的分鐘線模擬，更新可能延遲。成交價可能超過停損，績效僅供研究。
+        </div>
         <div class="pt-stats-grid">
           <div class="pt-stat">
             <div class="pt-stat-label">權益</div>
@@ -399,11 +423,11 @@
             <div class="pt-stat-label">K 狀態</div>
             <div class="pt-stat-value">{{ liveBotState.latest_realtime_bar_is_partial ? '形成中' : '完成' }}</div>
           </div>
-          <div class="pt-stat">
+          <div v-if="!liveBotState.day_trend && !liveBotState.hourly_pullback" class="pt-stat">
             <div class="pt-stat-label">V2 初始停損</div>
             <div class="pt-stat-value">{{ formatPoints(liveBotState.v2_stop_distances?.initial_stop) }}</div>
           </div>
-          <div class="pt-stat">
+          <div v-if="!liveBotState.day_trend && !liveBotState.hourly_pullback" class="pt-stat">
             <div class="pt-stat-label">V2 移動停損</div>
             <div class="pt-stat-value">{{ formatPoints(liveBotState.v2_stop_distances?.trailing_stop) }}</div>
           </div>
@@ -557,7 +581,9 @@
           <div class="pt-field">
             <label>回放策略引擎</label>
             <select v-model="replayStrategyForm.strategy_type">
+              <option v-for="(label, key) in dayTrends" :key="key" :value="key">{{ label }}</option>
               <option value="tmf_regime_pullback_v1">研究版：盤勢過濾＋5分拉回再突破（本次回測未通過）</option>
+              <option value="tmf_opening_drift_v1">研究版：微台與大台開盤同向，09:01 進場（驗證未通過，僅回放）</option>
               <option value="tmf_opening_range_retest_v1">研究版：15分開盤區間突破後回測（本次回測未通過）</option>
               <option value="tmf_range_rejection_v1">研究版：震盪假突破反轉（僅歷史回放）</option>
               <option value="tmf_shared_regime_pool_v1">研究版：趨勢／震盪共用單一資金池（僅歷史回放）</option>
@@ -589,8 +615,17 @@
             <input v-model.number="replayStrategyForm.take_profit_points" type="number" />
           </div>
         </div>
-        <p v-if="replayStrategyForm.strategy_type === 'tmf_regime_pullback_v1'">
+        <p v-if="hourlyStrategies[replayStrategyForm.strategy_type]">
+          {{ hourlyNotice }} 回放排除到期日與資料不完整的日盤。
+        </p>
+        <p v-else-if="dayTrends[replayStrategyForm.strategy_type]">
+          前五個合格日盤用於暖機。僅趨勢盤且大台與微台同向時模擬一口，劇烈波動或到期日跳過。回測不保證獲利。
+        </p>
+        <p v-else-if="replayStrategyForm.strategy_type === 'tmf_regime_pullback_v1'">
           固定單口、停損1.5倍ATR；沒有當時ATR就不顯示固定口數估計。僅供研究，不能由單次回放判定較穩定。
+        </p>
+        <p v-else-if="replayStrategyForm.strategy_type === 'tmf_opening_drift_v1'">
+          日盤最多一口。08:45 至 08:59 同向才進場，觸及 100 點停損後於次分鐘開盤出場，最晚 09:30 出場。缺資料與到期日排除，實際損失可能超過停損。
         </p>
         <FuturesRiskSizerPanel v-else :sizing="riskSizingPreview" :loading="riskSizingLoading" :error="riskSizingError" />
         <div class="pt-card-actions">
@@ -605,6 +640,10 @@
       <!-- Replay Result -->
       <div v-if="replayResult" class="pt-card">
         <h2 class="pt-card-title">回放結果</h2>
+        <p v-if="replayResult.summary?.execution_quality?.included_days != null">
+          通過日盤資料檢查 {{ replayResult.summary.execution_quality.included_days }} 日，
+          排除 {{ Object.keys(replayResult.summary.execution_quality.excluded_days).length }} 日。
+        </p>
                 <p>本結果使用獨立模擬資金，不可與其他 Bot 加總為同一帳戶績效。</p>
                 <p v-if="replayResult.summary?.research_assessment">
                     研究樣本：{{ replayResult.summary.research_assessment.sample_size }} 筆。
@@ -942,8 +981,24 @@ function buildRiskSizingPayload() {
   };
 }
 
+const hourlyStrategies = {
+  tmf_hourly_15m_confirm: "多週期 C · 60 → 15 → 1 分突破",
+  tmf_hourly_5m_confirm: "多週期 D · 60 → 5 → 1 分突破",
+  tmf_hourly_5m_direct: "多週期 E · 60 → 5 分回檔直接進場",
+  tmf_hourly_15m_direct: "多週期 F · 60 → 15 分回檔直接進場",
+};
+const hourlyNotice = "日盤最多一口，訊號後下一分鐘開盤模擬成交。停損 100 點、停利 200 點，最長 45 分鐘，最晚 13:30 平倉。實際損失可能超過停損。";
+const dayTrends = {
+  tmf_day_trend_fixed_v1: "日盤趨勢 A · 固定 100 點",
+  tmf_day_trend_atr_v1: "日盤趨勢 B · 1.5 倍 ATR",
+  ...hourlyStrategies,
+};
+const regimeLabels = { warmup: "暖機中", shock: "劇烈波動", range: "震盪盤", trend: "趨勢盤" };
+
 function riskSizingStopLossPoints(form) {
+  if (dayTrends[form.strategy_type]) return null;
   const indicatorStops = {
+    tmf_opening_drift_v1: 100,
     tmf_auto_kd_psar_5m: 160,
     tmf_pullback_breakout: 80,
     tmf_psar_flip: 120,
@@ -963,7 +1018,8 @@ function riskSizingStopLossPoints(form) {
 }
 
 function buildStrategyConfig(form) {
-  if (['tmf_regime_pullback_v1', 'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'].includes(form.strategy_type)) return { strategy_type: form.strategy_type };
+  if (dayTrends[form.strategy_type]) return { strategy_type: form.strategy_type };
+  if (['tmf_regime_pullback_v1', 'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1', 'tmf_opening_drift_v1'].includes(form.strategy_type)) return { strategy_type: form.strategy_type };
   const stopLossPoints = riskSizingStopLossPoints(form);
   const profile = {
     stop_loss_points: Number(stopLossPoints || 0),
@@ -987,8 +1043,10 @@ function strategyVariantLabel(value) {
 }
 
 function strategyTypeLabel(value) {
+  if (dayTrends[value]) return dayTrends[value];
   return {
     tmf_regime_pullback_v1: "研究版：盤勢過濾拉回v1",
+    tmf_opening_drift_v1: "研究版：開盤同向 09:01（僅回放）",
     tmf_opening_range_retest_v1: "研究版：開盤區間回測v1（未通過）",
     tmf_range_rejection_v1: "研究版：震盪假突破反轉（僅回放）",
     tmf_shared_regime_pool_v1: "研究版：趨勢／震盪共用資金（僅回放）",

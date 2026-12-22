@@ -44,7 +44,7 @@ from paper_trading.futures_risk_sizing import (
     calculate_futures_position_sizing,
 )
 from paper_trading.risk_engine import RiskConfig
-from paper_trading.strategy_engine import StrategyConfig
+from paper_trading.strategy_engine import DAY_FORWARD_TYPES, REPLAY_ONLY_STRATEGIES, StrategyConfig
 from paper_trading.replay_engine import ReplayEngine
 from workload_executor import BoundedWorkloadExecutor, WorkloadTimeoutError
 from paper_trading.margin_sync import (
@@ -328,6 +328,9 @@ async def create_paper_trading_bot(payload: PaperTradingBotCreate):
     account = await db.get_paper_trading_account(data["account_id"], owner_id=DEFAULT_OWNER_ID)
     if not account:
         raise HTTPException(400, "Paper trading account not found")
+    if (data.get("strategy_config") or {}).get("strategy_type") in DAY_FORWARD_TYPES:
+        if (data["product_symbol"], data["direction_symbol"], data["holding_policy"], account.get("product_symbol")) != ("TMF", "TXF", "day_only", "TMF"):
+            raise HTTPException(400, "日盤趨勢模擬只支援 TMF 與 TXF 近月，且不得隔夜")
     bot = await db.create_paper_trading_bot(data, owner_id=DEFAULT_OWNER_ID)
     return bot
 
@@ -482,7 +485,7 @@ async def _start_paper_trading_bot_by_id(
     strategy_config = StrategyConfig.from_dict(
         bot_record.get("strategy_config") or account.get("strategy_config") or {},
     )
-    if strategy_config.strategy_type in {'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'}:
+    if strategy_config.strategy_type in REPLAY_ONLY_STRATEGIES:
         raise HTTPException(400, '此策略目前僅供歷史研究，尚未開放即時 Bot')
     cost_model = CostModel.for_new_run(account.get("cost_model", {}))
     if resolved_for_expiry:
@@ -493,6 +496,12 @@ async def _start_paper_trading_bot_by_id(
     resolved_product_symbol = product_resolution["resolved_symbol"]
     resolved_direction_symbol = direction_resolution["resolved_symbol"]
     product = get_product_spec(requested_product_symbol)
+    if strategy_config.strategy_type in DAY_FORWARD_TYPES and (
+            requested_product_symbol != "TMF" or requested_direction_symbol != "TXF"
+            or not resolved_product_symbol.startswith("TMF") or len(resolved_product_symbol) != 5
+            or "TXF" + resolved_product_symbol[3:] != resolved_direction_symbol
+            or risk_config.holding_policy.value != "day_only" or bot_record.get("holding_policy") == "overnight_allowed"):
+        raise HTTPException(400, "日盤趨勢模擬需要同到期月的 TMF、TXF 及日內風控")
 
     bot_instance = PaperTradingBot(
         bot_id=bot_id,
@@ -527,53 +536,65 @@ async def _start_paper_trading_bot_by_id(
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
         raise HTTPException(409, f'模擬帳戶續接失敗：{detail}；未重設帳戶。') from exc
     rollover_required = bot_instance._checkpoint_rollover_pending
-    warmup_options = {'allow_alias_fallback': False, 'raise_on_error':recovering} if rollover_required or recovering else {}
-    try:
-        tx_warmup_bars = await _load_realtime_warmup_bars(
-            requested_symbol=requested_direction_symbol,
-            resolved_symbol=resolved_direction_symbol,
-            **warmup_options,
-        )
-        tmf_warmup_bars = await _load_realtime_warmup_bars(
-            requested_symbol=requested_product_symbol,
-            resolved_symbol=resolved_product_symbol,
-            **warmup_options,
-        )
-        if recovering or rollover_required:
-            # Only distinct completed bars qualify a new contract or experiment.
-            cutoff=datetime.now(APP_TZ).replace(second=0,microsecond=0)
-            def completed(rows,symbol):
-                values={}
-                for raw in rows:
-                    bar=bot_instance._parse_candle(raw,symbol)
-                    if bar and bar.time<cutoff:values[bar.time]=bar.to_dict()
-                return [values[t] for t in sorted(values)]
-            tx_warmup_bars=completed(tx_warmup_bars,resolved_direction_symbol)
-            tmf_warmup_bars=completed(tmf_warmup_bars,resolved_product_symbol)
-            aligned=len({r['time'] for r in tx_warmup_bars}&{r['time'] for r in tmf_warmup_bars})
-            if recovering and aligned<30:
-                raise gap_recovery.WarmupPending(aligned)
-        warmed = bot_instance.warm_up(tx_warmup_bars, tmf_warmup_bars)
-        if recovering and (not tx_warmup_bars or warmed < 30):
-            raise gap_recovery.WarmupPending(warmed)
-        log.info(
-            "Paper trading bot %s warmed up with %s bars (%s/%s)",
-            bot_id,
-            warmed,
-            resolved_direction_symbol,
-            resolved_product_symbol,
-        )
-    except gap_recovery.WarmupPending as exc:
-        gap_recovery.waiting_for_warmup(bot_id,exc)
-        raise HTTPException(409,str(exc)+'；每分鐘檢查，不計入故障重試次數。') from exc
-    except Exception as exc:
-        if recovering:
-            gap_recovery.failed(bot_id,str(exc))
-            raise HTTPException(409,'新一輪模擬預熱尚未完成，等待來源恢復後自動重試。') from exc
-        if rollover_required:
-            log.warning('Paper bot %s rollover warmup failed: %s', bot_id, exc)
-            raise HTTPException(409, '新契約預熱失敗，原模擬帳戶與續接檔已保留，請待新契約資料就緒後重試。') from exc
-        log.warning("Paper trading bot %s warmup skipped: %s", bot_id, exc)
+    if bot_instance.uses_opening_feed:
+        from paper_trading.day_trend import paired_windows, seed_history
+        opening_now = datetime.now(APP_TZ)
+        if bot_instance.uses_hourly_feed:
+            opening_rows = await db.get_paper_opening_rows(opening_now.date(), opening_now.date(), hourly=True)
+        else:
+            opening_rows = await db.get_paper_opening_rows(opening_now.date() - timedelta(days=28), opening_now.date())
+            seed_history(bot_instance.strategy, paired_windows(opening_rows, opening_now), opening_now.date().isoformat())
+            if rollover_required and len(bot_instance.strategy.history) < 5:
+                raise HTTPException(409, "換月時缺少五個合格日盤，保留原續接檔")
+        bot_instance._checkpoint_rollover_pending = False
+    else:
+        warmup_options = {'allow_alias_fallback': False, 'raise_on_error':recovering} if rollover_required or recovering else {}
+        try:
+            tx_warmup_bars = await _load_realtime_warmup_bars(
+                requested_symbol=requested_direction_symbol,
+                resolved_symbol=resolved_direction_symbol,
+                **warmup_options,
+            )
+            tmf_warmup_bars = await _load_realtime_warmup_bars(
+                requested_symbol=requested_product_symbol,
+                resolved_symbol=resolved_product_symbol,
+                **warmup_options,
+            )
+            if recovering or rollover_required:
+                # Only distinct completed bars qualify a new contract or experiment.
+                cutoff=datetime.now(APP_TZ).replace(second=0,microsecond=0)
+                def completed(rows,symbol):
+                    values={}
+                    for raw in rows:
+                        bar=bot_instance._parse_candle(raw,symbol)
+                        if bar and bar.time<cutoff:values[bar.time]=bar.to_dict()
+                    return [values[t] for t in sorted(values)]
+                tx_warmup_bars=completed(tx_warmup_bars,resolved_direction_symbol)
+                tmf_warmup_bars=completed(tmf_warmup_bars,resolved_product_symbol)
+                aligned=len({r['time'] for r in tx_warmup_bars}&{r['time'] for r in tmf_warmup_bars})
+                if recovering and aligned<30:
+                    raise gap_recovery.WarmupPending(aligned)
+            warmed = bot_instance.warm_up(tx_warmup_bars, tmf_warmup_bars)
+            if recovering and (not tx_warmup_bars or warmed < 30):
+                raise gap_recovery.WarmupPending(warmed)
+            log.info(
+                "Paper trading bot %s warmed up with %s bars (%s/%s)",
+                bot_id,
+                warmed,
+                resolved_direction_symbol,
+                resolved_product_symbol,
+            )
+        except gap_recovery.WarmupPending as exc:
+            gap_recovery.waiting_for_warmup(bot_id,exc)
+            raise HTTPException(409,str(exc)+'；每分鐘檢查，不計入故障重試次數。') from exc
+        except Exception as exc:
+            if recovering:
+                gap_recovery.failed(bot_id,str(exc))
+                raise HTTPException(409,'新一輪模擬預熱尚未完成，等待來源恢復後自動重試。') from exc
+            if rollover_required:
+                log.warning('Paper bot %s rollover warmup failed: %s', bot_id, exc)
+                raise HTTPException(409, '新契約預熱失敗，原模擬帳戶與續接檔已保留，請待新契約資料就緒後重試。') from exc
+            log.warning("Paper trading bot %s warmup skipped: %s", bot_id, exc)
 
     if reset_pending:
         meta = await gap_recovery.prepare(db, bot_record, meta, DEFAULT_OWNER_ID)
@@ -590,6 +611,11 @@ async def _start_paper_trading_bot_by_id(
     else:
         resolved_realtime_pool = realtime_pool
     bot_instance.start(resolved_realtime_pool)
+    if bot_instance.uses_opening_feed:
+        from paper_trading.day_trend import advance
+        advance(bot_instance, opening_rows, opening_now, starting=True)
+        if bot_instance.status != BotStatus.RUNNING:
+            raise HTTPException(409, bot_instance._checkpoint_error or "日盤模擬尚未就緒")
 
     _active_bots[bot_id] = bot_instance
     if recovering:
@@ -631,6 +657,29 @@ async def persist_active_bot(bot_id):
     return await _persist_bot(instance,row['account_id']) if row else 0
 
 
+@serialized_bot_lifecycle
+async def advance_day_trend(bot_id, now, cache=None):
+    """與停止、重啟、換月共用生命週期鎖，只處理當天已完成的同月分鐘線。"""
+    from paper_trading.day_trend import advance
+    bot = _active_bots.get(bot_id)
+    if not bot or bot.status.value != "running" or not getattr(bot, "uses_opening_feed", False):
+        return
+    new_day = bot.strategy.observation_day != now.date().isoformat()
+    minute = now.hour * 60 + now.minute
+    hourly = bot.uses_hourly_feed
+    if minute < 525 or (minute > (825 if hourly else 585) and not (bot.account.position or bot.broker.pending_orders)):
+        return
+    if not new_day and bot._last_processed_minute.get(bot.tmf_symbol, "").endswith("13:30" if hourly else "09:30"):
+        return
+    start = now.date() - timedelta(days=28 if new_day and not hourly else 0)
+    # 同一輪各帳戶共用同一份報價快照，不共用策略狀態、資金或委託。
+    cache = {} if cache is None else cache
+    key = (start, now.date(), hourly)
+    if key not in cache:
+        cache[key] = await db.get_paper_opening_rows(start, now.date(), hourly=hourly)
+    advance(bot, cache[key], now)
+
+
 async def maintain_paper_bots(now=None):
     from paper_trading.expiry import final_settlement, receipt_due, settlement_document
     from paper_trading.bot_runner import BotStatus
@@ -639,7 +688,14 @@ async def maintain_paper_bots(now=None):
     persisted=0
     persistence_failures=0
     candidates=dict(_pending_rollovers)
+    minute_rows = {}
     for identity,bot in list(_active_bots.items()):
+        if getattr(bot, "uses_opening_feed", False):
+            try:
+                await advance_day_trend(identity, now, minute_rows)
+            except Exception:
+                bot.strategy.message = "已收棒行情或紀錄更新失敗，等待重試"
+                log.exception("Day trend paper update deferred for %s", identity)
         try:
             persisted+=await persist_active_bot(identity)
         except Exception:
@@ -963,8 +1019,9 @@ async def get_strategy_research_health():
 @router.get("/research/strategies")
 async def get_available_research_strategies():
     """Capability check prevents new clients silently falling back on old servers."""
-    return {'strategy_types': ['tmf_regime_pullback_v1', 'tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'], 'cost_model_version': 'v2.0',
-            'replay_only': ['tmf_opening_range_retest_v1', 'tmf_range_rejection_v1', 'tmf_shared_regime_pool_v1'],
+    return {'strategy_types': ['tmf_regime_pullback_v1', *DAY_FORWARD_TYPES, *REPLAY_ONLY_STRATEGIES], 'cost_model_version': 'v2.0',
+            'replay_only': list(REPLAY_ONLY_STRATEGIES),
+            'paper_forward': list(DAY_FORWARD_TYPES),
             'mode': 'paper_research', 'auto_activation': False}
 
 

@@ -40,7 +40,11 @@ from paper_trading.simulation_broker import (
 )
 from paper_trading.paper_account import PaperAccount, TradeRecord
 from paper_trading.research import assess_strategy
+from paper_trading.opening_drift_strategy import (
+    STRATEGY_TYPE as OPENING_DRIFT, OpeningDriftStrategyEngine, research_days,
+)
 from paper_trading.strategy_engine import (
+    DAY_TREND_TYPES, DAY_FORWARD_TYPES, HOURLY_TYPES,
     INDICATOR_STRATEGY_TYPES,
     TMF_KD_MACD_MA_STRATEGY_TYPES,
     StrategyConfig,
@@ -161,12 +165,36 @@ class ReplayEngine:
                 except ValueError:
                     result.error = "Invalid contract expiry date"
                     return result
+        excluded = {}
+        kind = self.strategy_config.strategy_type
+        if kind == OPENING_DRIFT or kind in DAY_FORWARD_TYPES:
+            if self.product.symbol != "TMF" or self.risk_config.holding_policy != HoldingPolicy.DAY_ONLY:
+                result.error = "開盤同向策略僅支援微台日內回放"
+                return result
+            end = 13 * 60 + 44 if kind in HOURLY_TYPES else 9 * 60 + 30
+            days, excluded = research_days(tx_bars, tmf_bars, self._parse_bar, end_minute=end)
+            if not days:
+                result.error = f"沒有通過契約與完整性檢查的 08:45 至 {end // 60:02}:{end % 60:02} 日盤資料"
+                return result
+            tx_bars = [row for tx, _ in days.values() for row in tx]
+            tmf_bars = [row for _, tmf in days.values() for row in tmf]
+            if kind in DAY_TREND_TYPES:
+                from paper_trading.opening_regime_research import classify
+                history = []
+                self._opening_features = {}
+                for day, (_, rows) in days.items():
+                    info = classify([self._parse_bar(r) for r in rows[:15]], history[-5:])
+                    self._opening_features[day] = info
+                    history.append(info["atr"])
         quality = result.execution_quality = {
             "policy_version": "contract-aware-replay-v1", "complete": True,
             "unverified_product_bars": sum(not (b.get("contract_symbol") and b.get("expiry_date")) for b in tmf_bars),
             "unverified_direction_bars": sum(not (b.get("contract_symbol") and b.get("expiry_date")) for b in tx_bars),
             "gaps_with_position": 0, "cancelled_boundary_orders": 0, "contract_resets": 0,
         }
+
+        if kind == OPENING_DRIFT or kind in DAY_FORWARD_TYPES:
+            quality.update(included_days=len(days), excluded_days=excluded)
 
         # 初始化元件
         account = PaperAccount(
@@ -499,6 +527,13 @@ class ReplayEngine:
             result.trades, max_drawdown_pct=account.max_drawdown_pct * 100,
             cost_model_version=self.cost_model.cost_model_version,
         )
+        if self.strategy_config.strategy_type == OPENING_DRIFT:
+            # 全期統計可能因回撤停交易而略過後續虧損，不可據此升級策略。
+            assessment = result.summary["research_assessment"]
+            assessment["status"] = "review_required"
+            assessment["reasons"].append("開盤同向 v1 在 2026 年分段驗證未通過，僅供歷史研究。")
+            if any(e["event_type"] == "max_drawdown" for e in result.risk_events):
+                assessment["reasons"].append("本次回放觸發回撤限制，後續訊號可能無法開倉。")
         quality["valid_for_research"] = bool(quality["complete"] and not quality["unverified_product_bars"]
             and not quality["unverified_direction_bars"] and not quality["gaps_with_position"] and tx_bars)
         result.summary["execution_quality"] = quality
@@ -511,6 +546,15 @@ class ReplayEngine:
         return result
 
     def _make_strategy(self):
+        if self.strategy_config.strategy_type in HOURLY_TYPES:
+            from paper_trading.hourly_pullback_strategy import HourlyPullback
+            return HourlyPullback(*HOURLY_TYPES[self.strategy_config.strategy_type], {})
+        if self.strategy_config.strategy_type in DAY_TREND_TYPES:
+            from paper_trading.opening_regime_research import RegimeWindowEngine
+            return RegimeWindowEngine("day", DAY_TREND_TYPES[self.strategy_config.strategy_type],
+                                      self._opening_features)
+        if self.strategy_config.strategy_type == OPENING_DRIFT:
+            return OpeningDriftStrategyEngine()
         if self.strategy_config.strategy_type == 'tmf_range_rejection_v1':
             from paper_trading.range_rejection_strategy import RangeRejectionStrategyEngine
             return RangeRejectionStrategyEngine(self.strategy_config, self.cost_model, self.product)

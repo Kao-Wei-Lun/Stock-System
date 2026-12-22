@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 565" width="1160" height="565" role="img" aria-labelledby="title description">
+<title id="title">日盤趨勢策略的累計已實現淨損益</title>
+<desc id="description">兩個版本都在七月底見高，後續回落。年底樣本截止時，固定停損淨賺 21,220 元，ATR 停損淨賺 18,705 元。</desc>
+<rect width="1160" height="565" fill="#f8fafc" rx="12"/>
+<g font-family="Microsoft JhengHei, Noto Sans TC, sans-serif" fill="#182e43" font-size="17">
+<text x="36" y="47" font-size="28" font-weight="bold">日盤趨勢策略的獲利集中在 6、7 月</text>
+<text x="36" y="80" fill="#55697c">每筆平倉後累計淨損益（新臺幣元）　｜　2026/04/24 至 12/04　｜　各版本獨立回放</text>
+<path d="M98 443.0 H918" stroke="#9aaebe" /><text text-anchor="end" x="84" y="449.0" fill="#50667c">0</text>
+<path d="M98 343.0 H918" stroke="#dce3eb" /><text text-anchor="end" x="84" y="349.0" fill="#50667c">10,000</text>
+<path d="M98 243.0 H918" stroke="#dce3eb" /><text text-anchor="end" x="84" y="249.0" fill="#50667c">20,000</text>
+<path d="M98 143.0 H918" stroke="#dce3eb" /><text text-anchor="end" x="84" y="149.0" fill="#50667c">30,000</text>
+<text x="123.6" y="508" text-anchor="middle" fill="#526a80">5 月</text>
+<text x="237.1" y="508" text-anchor="middle" fill="#526a80">6 月</text>
+<text x="346.9" y="508" text-anchor="middle" fill="#526a80">7 月</text>
+<text x="460.4" y="508" text-anchor="middle" fill="#526a80">8 月</text>
+<text x="573.9" y="508" text-anchor="middle" fill="#526a80">9 月</text>
+<text x="683.7" y="508" text-anchor="middle" fill="#526a80">10 月</text>
+<text x="797.2" y="508" text-anchor="middle" fill="#526a80">11 月</text>
+<text x="907.0" y="508" text-anchor="middle" fill="#526a80">12 月</text>
+<path d="M98 443 H171.2 V454.8 H189.5 V465.7 H196.8 V434.6 H218.8 V410.3 H251.8 V333.6 H270.1 V305.6 H273.7 V304.8 H299.3 V314.6 H314.0 V278.5 H343.3 V240.0 H346.9 V247.8 H354.2 V210.4 H372.6 V221.0 H390.9 V231.2 H416.5 V247.9 H423.8 V254.8 H442.1 V254.8 H449.4 V215.6 H456.8 V159.0 H467.7 V169.2 H482.4 V179.3 H493.4 V192.1 H530.0 V203.3 H544.6 V214.8 H551.9 V225.6 H573.9 V183.2 H577.6 V168.6 H581.2 V179.6 H599.5 V192.9 H603.2 V203.1 H610.5 V210.5 H621.5 V220.3 H654.4 V227.6 H676.4 V230.8 H687.4 V230.4 H705.7 V241.2 H731.3 V251.7 H735.0 V262.7 H782.6 V275.1 H789.9 V249.2 H808.2 V260.0 H826.5 V208.1 H885.1 V220.8 H888.7 V228.5 H903.4 V220.1 H918.0 V230.8 H918" fill="none" stroke="#0e7370" stroke-width="3.5" stroke-linejoin="round"/><circle cx="918" cy="230.8" r="5" fill="#0e7370"/><path d="M918 230.8 L942 206 H957" stroke="#0e7370" fill="none"/><text x="970" y="201" fill="#0e7370" font-weight="bold">固定 100 點</text><text x="970" y="230" fill="#0e7370" font-size="23" font-weight="bold">+21,220 元</text>
+<path d="M98 443 H171.2 V454.8 H189.5 V459.4 H196.8 V463.0 H218.8 V438.7 H251.8 V362.0 H270.1 V334.0 H299.3 V343.8 H314.0 V307.7 H343.3 V269.1 H346.9 V268.9 H354.2 V231.5 H372.6 V242.1 H390.9 V259.2 H423.8 V268.8 H442.1 V268.8 H449.4 V229.6 H456.8 V173.0 H482.4 V183.0 H493.4 V195.8 H530.0 V202.7 H544.6 V214.2 H551.9 V224.9 H573.9 V182.5 H577.6 V189.7 H581.2 V194.0 H599.5 V201.0 H603.2 V211.1 H610.5 V216.1 H621.5 V225.9 H654.4 V233.8 H676.4 V240.7 H687.4 V245.5 H705.7 V251.2 H731.3 V251.9 H735.0 V263.0 H782.6 V268.7 H789.9 V242.8 H808.2 V253.6 H903.4 V245.2 H918.0 V255.9 H918" fill="none" stroke="#a9471d" stroke-width="3.5" stroke-linejoin="round"/><circle cx="918" cy="255.9" r="5" fill="#a9471d"/><path d="M918 255.9 L942 289 H957" stroke="#a9471d" fill="none"/><text x="970" y="284" fill="#a9471d" font-weight="bold">1.5 倍 ATR</text><text x="970" y="313" fill="#a9471d" font-size="23" font-weight="bold">+18,705 元</text>
+<text x="36" y="548" font-size="15" fill="#586c80">已扣模擬費稅與滑價。圖中未含持倉浮動損益，回撤依分鐘權益另計。歷史模擬不保證未來表現。</text>
+</g></svg>

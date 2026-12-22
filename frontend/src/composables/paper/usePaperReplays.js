@@ -43,7 +43,8 @@ export function usePaperReplays({ apiFetch, notify, sectionLoading, sectionError
     replayResult.value = null;
     replayJob.value = null;
     try {
-      if (["tmf_regime_pullback_v1", "tmf_opening_range_retest_v1", "tmf_range_rejection_v1", "tmf_shared_regime_pool_v1"].includes(replayStrategyForm.strategy_type)) {
+      if (/^tmf_(day_trend|hourly)_/.test(replayStrategyForm.strategy_type) ||
+          ["tmf_regime_pullback_v1", "tmf_opening_range_retest_v1", "tmf_range_rejection_v1", "tmf_shared_regime_pool_v1", "tmf_opening_drift_v1"].includes(replayStrategyForm.strategy_type)) {
         const capabilities = await apiFetch("/research/strategies");
         if (!capabilities.strategy_types?.includes(replayStrategyForm.strategy_type)) {
           throw new Error("後端尚未載入新版研究策略，請完成維護重啟後再回放。");

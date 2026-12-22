@@ -20,6 +20,13 @@ afterEach(() => {
 });
 
 describe("paper trading composable contracts", () => {
+  it.each(["verified_opening_minutes", "verified_day_minutes"])("labels verified minute feed %s", (source) => {
+    const { loading, errors } = state();
+    const bots = usePaperBots({ apiFetch: vi.fn(), notify: vi.fn(), sectionLoading: loading, sectionErrors: errors });
+    bots.liveBotState.value = { data_source: source };
+    expect(bots.dataSourceLabel.value).toBe("已核對的日盤分鐘線");
+  });
+
   it('keeps polling an interrupted bot until its new experiment starts', async () => {
     vi.useFakeTimers();
     const {loading, errors}=state(); let recovered=false;
@@ -52,13 +59,13 @@ describe("paper trading composable contracts", () => {
       vi.useRealTimers();
     }
   });
-  it("blocks new research strategies on an old backend", async () => {
+  it.each(['tmf_regime_pullback_v1', 'tmf_opening_drift_v1'])("blocks %s on an old backend", async (strategy) => {
     const { loading, errors } = state();
     const apiFetch = vi.fn().mockResolvedValue({});
     const notify = vi.fn();
     const replays = usePaperReplays({ apiFetch, notify, sectionLoading: loading, sectionErrors: errors });
-    replays.replayStrategyForm.strategy_type = 'tmf_regime_pullback_v1';
-    await replays.runReplay(() => ({ strategy_type: 'tmf_regime_pullback_v1' }));
+    replays.replayStrategyForm.strategy_type = strategy;
+    await replays.runReplay(() => ({ strategy_type: strategy }));
     expect(apiFetch).toHaveBeenCalledTimes(1);
     expect(apiFetch).toHaveBeenCalledWith('/research/strategies');
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('後端尚未載入'), 'error');

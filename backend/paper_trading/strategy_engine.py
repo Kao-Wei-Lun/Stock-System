@@ -20,6 +20,19 @@ from paper_trading.cost_model import OrderSide, SessionType
 from paper_trading.simulation_broker import Bar
 
 
+DAY_TREND_TYPES = {"tmf_day_trend_fixed_v1": "trend_fixed", "tmf_day_trend_atr_v1": "trend_atr"}
+HOURLY_TYPES = {
+    "tmf_hourly_15m_confirm": (15, True), "tmf_hourly_5m_confirm": (5, True),
+    "tmf_hourly_5m_direct": (5, False), "tmf_hourly_15m_direct": (15, False),
+}
+DAY_FORWARD_TYPES = (*DAY_TREND_TYPES, *HOURLY_TYPES)
+
+REPLAY_ONLY_STRATEGIES = (
+    "tmf_opening_range_retest_v1", "tmf_range_rejection_v1",
+    "tmf_shared_regime_pool_v1", "tmf_opening_drift_v1",
+)
+
+
 class SignalDirection(str, Enum):
     LONG = "long"
     SHORT = "short"
