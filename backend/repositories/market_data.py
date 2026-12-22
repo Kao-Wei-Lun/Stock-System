@@ -582,8 +582,12 @@ class MarketDataMixin:
         from trading_status import classify_exclusions, LABELS
         from daily_data_quality import verified_no_trade_tickers
         from collections import Counter
-        read_events = getattr(self, 'get_security_status_events', None)
-        events = await read_events() if callable(read_events) else []
+        read_day = getattr(self, 'get_security_status_events_for_day', None)
+        if callable(read_day):
+            events = await read_day(target_date)
+        else:
+            read_events = getattr(self, 'get_security_status_events', None)
+            events = await read_events() if callable(read_events) else []
         excluded, conflicts = classify_exclusions(tickers,events,target_date,valid_tickers)
         archives = await self._fetchall(
             'SELECT market,snapshot_date,payload_json FROM fubon_market_snapshots WHERE snapshot_date=%s',

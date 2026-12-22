@@ -1,6 +1,7 @@
 """Official security lifecycle evidence, retained independently of quote snapshots."""
 import hashlib
 import json
+from datetime import date, datetime, time
 
 
 class TradingStatusMixin:
@@ -38,6 +39,18 @@ class TradingStatusMixin:
         # dates and provenance, not company contacts or large source payloads.
         return await self._fetchall('''SELECT event_key,ticker,kind,effective_from,effective_to,
             source,source_url,verified FROM tw_security_events WHERE verified=1''', ())
+
+    async def get_security_status_events_for_day(self, target_date):
+        # Keep every listing (including future listings and the other market)
+        # for lifecycle comparisons. Other events can only affect the denominator
+        # if they cover the full session. The classifier still checks conflicts.
+        day = date.fromisoformat(target_date)
+        return await self._fetchall('''SELECT event_key,ticker,kind,effective_from,effective_to,
+            source,source_url,verified FROM tw_security_events FORCE INDEX (idx_security_event_kind)
+            WHERE verified=1 AND (kind='listed' OR (
+                kind IN ('delisted','suspended','listed_observed','emerging_traded')
+                AND effective_from<=%s AND (effective_to IS NULL OR effective_to>=%s)))
+            ORDER BY event_key''', (datetime.combine(day, time(9)), datetime.combine(day, time(13, 30))))
 
     async def get_security_status_health(self):
         return await self._fetchall('''SELECT source,source_url,status,event_count,error,checked_at,

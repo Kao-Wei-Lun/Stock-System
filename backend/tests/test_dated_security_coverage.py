@@ -4,6 +4,44 @@ from repositories.market_data import MarketDataMixin
 from taiwan_history_backfill_service import TaiwanHistoryBackfillService
 
 
+@pytest.mark.anyio
+async def test_session_query_retains_cross_market_listing_and_full_day_events_only():
+    import sqlite3
+    from repositories.trading_status import TradingStatusMixin
+    from trading_status import classify_exclusions
+
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute('''CREATE TABLE tw_security_events (event_key, ticker, kind, effective_from,
+        effective_to, source, source_url, verified)''')
+    rows = [
+        ('1001.TW', 'delisted', '2026-08-01 00:00:00', None),
+        ('1001.TW', 'listed_observed', '2026-12-21 00:00:00', '2026-12-22 00:00:00'),
+        ('1002.TW', 'suspended', '2026-12-21 09:00:00', '2026-12-21 13:30:00'),
+        ('1003.TW', 'suspended', '2026-12-21 09:01:00', '2026-12-21 13:30:00'),
+        ('1004.TW', 'listed', '2026-12-23 00:00:00', None),
+        ('1005.TWO', 'listed', '2026-12-20 00:00:00', None),
+        ('1006.TW', 'listed_observed', '2026-12-20 00:00:00', '2026-12-21 00:00:00'),
+    ]
+    conn.executemany("INSERT INTO tw_security_events VALUES(?,?,?,?,?,'official','',1)",
+                     [(str(n), *row) for n, row in enumerate(rows)])
+
+    class Reader(TradingStatusMixin):
+        async def _fetchall(self, sql, params):
+            sql = sql.replace('FORCE INDEX (idx_security_event_kind)', '').replace('%s', '?')
+            return [dict(r) for r in conn.execute(sql, tuple(str(v) for v in params))]
+
+    day = '2026-12-21'
+    tickers = [f'{n}.TW' for n in range(1001, 1007)]
+    reader = Reader()
+    selected = await reader.get_security_status_events_for_day(day)
+    history = await reader.get_security_status_events()
+    conn.close()
+    assert len(selected) == 5
+    for valid in ([], ['1002.TW']):
+        assert classify_exclusions(tickers, selected, day, valid) == classify_exclusions(tickers, history, day, valid)
+
+
 class Repository(MarketDataMixin):
     async def _fetchall(self, *args): return []
     async def list_tw_equity_universe(self, **kwargs):
