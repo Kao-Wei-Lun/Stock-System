@@ -9,10 +9,15 @@ from zoneinfo import ZoneInfo
 import httpx
 
 SETTLEMENT_URL = 'https://openapi.taifex.com.tw/v1/FinalSettlementPriceIndexFutures'
+HISTORY_URL = 'https://www.taifex.com.tw/cht/5/futIndxFSP'
 TAIPEI = ZoneInfo('Asia/Taipei')
 _COLUMNS = ('到期日', '商品代號', '契約月份', '最後結算價')
 _API_COLUMNS = ('TheFinalSettlementDay', 'Contract', 'ContractDeliveryMonth', 'TheFinalSettlementPrice')
 _BAD_FORMAT = '期交所最後結算資料格式不符'
+
+
+class _NotPublished(ValueError):
+    """The latest release may have rotated to a different product."""
 
 
 def _unique_fields(pairs):
@@ -60,6 +65,8 @@ def final_settlement(csv_text, symbol, *, now=None):
     months = {str(value) for value in candidates}
     matches = [row for row in _settlement_rows(csv_text) if row['商品代號'] == 'TX/MTX/TMF'
                and row['契約月份'] in months]
+    if not matches:
+        raise _NotPublished('未取得可唯一對應舊契約的期交所最後結算價')
     if len(matches) != 1:
         raise ValueError('未取得可唯一對應舊契約的期交所最後結算價')
     row = matches[0]
@@ -77,19 +84,69 @@ def final_settlement(csv_text, symbol, *, now=None):
             'effective_at': effective.isoformat(), 'source_url': SETTLEMENT_URL}
 
 
-def settlement_document():
-    with httpx.stream('GET', SETTLEMENT_URL, timeout=5) as response:
+def _download(url, limit):
+    with httpx.stream('GET', url, timeout=5) as response:
         response.raise_for_status()
         payload = bytearray()
         for chunk in response.iter_bytes():
             payload.extend(chunk)
-            if len(payload) > 250_000:
+            if len(payload) > limit:
                 raise ValueError('期交所最後結算檔大小超出預期')
     return payload.decode('utf-8-sig')
 
 
+def settlement_document():
+    return _download(SETTLEMENT_URL, 250_000)
+
+
+def _historical_settlement(document, symbol, *, now=None):
+    from bs4 import BeautifulSoup
+
+    # The exchange also publishes overseas products on other dates within
+    # the same month. Select only the named TX/MTX/TMF column, never a nearby
+    # price, a weekly series, or the last trade of the day.
+    soup = BeautifulSoup(document, 'html.parser')
+    found = []
+    for table in soup.select('table'):
+        rows = table.select('tr')
+        if not rows:
+            continue
+        labels = [re.sub(r'\s+', '', h.get_text()).replace('<br>', '')
+                  for h in rows[0].find_all('th', recursive=False)]
+        if labels[:2] != ['最後結算日', '契約月份']:
+            continue
+        indexes = [i for i, label in enumerate(labels)
+                   if re.search(r'[（(]TX/MTX/TMF[）)]$', label)]
+        if not indexes:
+            continue
+        if len(indexes) != 1 or found:
+            raise ValueError(_BAD_FORMAT)
+        found.append((rows[1:], len(labels), indexes[0]))
+    if not found:
+        raise ValueError(_BAD_FORMAT)
+    rows, width, column = found[0]
+    records = []
+    for row in rows:
+        fields = [cell.get_text(strip=True) for cell in row.find_all('td', recursive=False)]
+        if len(fields) != width:
+            raise ValueError(_BAD_FORMAT)
+        day, month = fields[:2]
+        if fields[column] == '-' or not re.fullmatch(r'[0-9]{6}', month):
+            continue
+        if not re.fullmatch(r'[0-9]{4}/[0-9]{2}/[0-9]{2}', day):
+            raise ValueError(_BAD_FORMAT)
+        records.append(dict(zip(_API_COLUMNS, (day.replace('/', ''), 'TX/MTX/TMF', month, fields[column]))))
+    receipt = final_settlement(json.dumps(records), symbol, now=now)
+    return {**receipt, 'source_url': HISTORY_URL}
+
+
 def fetch_final_settlement(symbol):
-    return final_settlement(settlement_document(),symbol)
+    try:
+        return final_settlement(settlement_document(), symbol)
+    except _NotPublished:
+        # An ambiguous, malformed or not-yet-effective primary record must
+        # remain blocked. Only a genuinely missing month uses the archive.
+        return _historical_settlement(_download(HISTORY_URL, 2_000_000), symbol)
 
 
 def receipt_due(symbol,now):

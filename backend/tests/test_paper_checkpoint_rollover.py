@@ -139,6 +139,53 @@ SETTLEMENT_ROW = {
 }
 AFTER_EXPIRY = datetime.fromisoformat('2026-12-22T03:00:00+08:00')
 
+HISTORY_HEADER = ('<table><tr><th>最後&lt;br&gt;結算日</th><th>契約<br>月份</th>'
+                  '<th>其他（M1F）</th><th>微型臺指期貨（ TX/MTX/TMF ）</th></tr>')
+HISTORY_ROW = '<tr><td>2026/12/16</td><td>202612</td><td>28395</td><td>36834</td></tr>'
+
+
+def test_history_matches_one_named_product_after_new_daily_release(monkeypatch):
+    from paper_trading import expiry
+    from unittest.mock import Mock
+
+    daily = json.dumps([{**SETTLEMENT_ROW, 'Contract': 'UDF'}])
+    html = (HISTORY_HEADER + HISTORY_ROW.replace('36834', '-')
+            + HISTORY_ROW.replace('202612', '202612W3') + HISTORY_ROW + '</table>')
+    fetch = Mock(side_effect=[daily, html])
+    monkeypatch.setattr(expiry, '_download', fetch)
+    read = expiry.final_settlement
+    monkeypatch.setattr(expiry, 'final_settlement', lambda doc, s, now=None: read(doc, s, now=AFTER_EXPIRY))
+    result = expiry.fetch_final_settlement('TMFL6')
+    assert result['price'] == 36834 and result['source_url'] == expiry.HISTORY_URL
+    assert result['effective_at'] == '2026-12-16T14:30:00+08:00'
+    assert [c.args[0] for c in fetch.call_args_list] == [expiry.SETTLEMENT_URL, expiry.HISTORY_URL]
+
+
+@pytest.mark.parametrize('html', [
+    HISTORY_HEADER + HISTORY_ROW * 2 + '</table>',
+    HISTORY_HEADER + HISTORY_ROW.replace('202612', '202612W4') + '</table>',
+    HISTORY_HEADER + HISTORY_ROW.replace('36834', '-') + '</table>',
+    HISTORY_HEADER + HISTORY_ROW.replace('<td>28395</td>', '') + '</table>',
+    HISTORY_HEADER.replace('TX/MTX/TMF', 'TX') + HISTORY_ROW + '</table>',
+    (HISTORY_HEADER + HISTORY_ROW + '</table>') * 2,
+])
+def test_history_rejects_ambiguous_weekly_and_shifted_prices(html):
+    from paper_trading.expiry import _historical_settlement
+    with pytest.raises(ValueError):
+        _historical_settlement(html, 'TMFL6', now=AFTER_EXPIRY)
+
+
+def test_daily_conflict_does_not_silently_fall_back_to_history(monkeypatch):
+    from paper_trading import expiry
+    from unittest.mock import Mock
+    fetch = Mock(return_value=json.dumps([SETTLEMENT_ROW, SETTLEMENT_ROW]))
+    monkeypatch.setattr(expiry, '_download', fetch)
+    read = expiry.final_settlement
+    monkeypatch.setattr(expiry, 'final_settlement', lambda doc, s: read(doc, s, now=AFTER_EXPIRY))
+    with pytest.raises(ValueError):
+        expiry.fetch_final_settlement('TMFL6')
+    assert fetch.call_count == 1
+
 
 def test_exchange_openapi_json_and_legacy_csv_agree():
     document = '\ufeff \n' + json.dumps([
