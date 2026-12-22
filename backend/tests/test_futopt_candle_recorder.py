@@ -178,6 +178,37 @@ async def test_stock_candle_burst_preserves_futures_bars_and_separate_health():
 
 
 @pytest.mark.anyio
+async def test_delayed_candle_revision_cannot_reduce_pending_volume_or_reverse_watermark():
+    pool = FakeRealtimePool()
+    db = FakeDb()
+    recorder = FutoptCandleRecorder(provider=None, db=db, realtime_pool=pool, symbols=["TXF"])
+    await recorder.start_ws()
+    try:
+        for stamp, volume in (("09:22", 88), ("09:22", 4), ("09:21", 39)):
+            pool.handler({"event": "data", "channel": "candles", "market_type": "futopt",
+                          "data": {"symbol": "TXFE6", "date": f"2026-12-22T{stamp}:00+08:00",
+                                   "close": 980, "volume": volume}})
+        await asyncio.sleep(0)
+        await asyncio.wait_for(recorder._queue.join(), timeout=1)
+        assert [item["rows"][0]["volume"] for item in db.upserts if item["ticker"] == "TXF"] == [88, 39]
+        assert recorder.get_status()["last_persisted_at"] == "2026-12-22T09:22:00+08:00"
+    finally:
+        await recorder.stop_ws()
+
+
+def test_ohlcv_volume_guard_only_applies_to_futures_streams():
+    from repositories.market_data import _ohlcv_updates
+    stream = [{"source": "fubon_neo_ws"}]
+    for symbol in ("TXFA7", "TMF", "*TMFF"):
+        updates = _ohlcv_updates(symbol, "1m", stream)
+        assert updates.count("IF(") == 8
+        assert updates.rindex("`volume` = IF") > updates.rindex("`source` = IF")
+    for ticker, interval, rows in (("2330.TW", "1m", stream), ("TMFA7", "1d", stream),
+                                   ("TMFA7", "1m", [{"source": "fubon_neo"}])):
+        assert "IF(" not in _ohlcv_updates(ticker, interval, rows)
+
+
+@pytest.mark.anyio
 async def test_books_only_assignment_is_visible_without_stopping_recorder():
     pool = FakeRealtimePool()
     recorder = FutoptCandleRecorder(provider=None, db=FakeDb(), realtime_pool=pool, symbols=["TXF"])

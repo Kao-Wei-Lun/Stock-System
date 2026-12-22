@@ -4,7 +4,32 @@ from database.helpers import *
 from database.core import DEFAULT_OWNER_ID
 from quote_session import quote_event_time, quote_session
 from stock_bar_time import instant, stock_minutes, normalized, query_bounds, select_range
-# Import common serialization helpers here if needed
+
+def _ohlcv_updates(ticker, interval, rows):
+    # Futures candles are cumulative within one minute. A delayed websocket
+    # revision must not roll back a fuller candle already reconciled by REST.
+    # Decide atomically against the stored row, not a pre-write SELECT. Keep
+    # volume last because MySQL evaluates the assignments from left to right.
+    columns = ("open", "high", "low", "close", "adj_close", "price_basis", "source", "volume")
+    guarded = False
+    if interval == "1m" and not stock_minutes(ticker, interval) and any(
+        row.get("source") == "fubon_neo_ws" for row in rows
+    ):
+        from fubon_symbols import is_exact_futopt_contract, is_futopt_base_alias
+        guarded = is_exact_futopt_contract(ticker) or is_futopt_base_alias(ticker)
+    parts = []
+    for column in columns:
+        incoming = f"`incoming`.`{column}`"
+        if guarded:
+            incoming = (
+                "IF(`incoming`.`source` = 'fubon_neo_ws' AND "
+                "`ohlcv`.`source` IN ('fubon_neo','fubon_neo_ws') AND "
+                "`incoming`.`volume` <= `ohlcv`.`volume`, "
+                f"`ohlcv`.`{column}`, {incoming})"
+            )
+        parts.append(f"`{column}` = {incoming}")
+    return ", ".join(parts)
+
 
 class MarketDataMixin:
     @staticmethod
@@ -21,20 +46,13 @@ class MarketDataMixin:
         if stock_minutes(ticker, interval):
             rows = normalized(rows)
 
-        sql = """
+        sql = f"""
             INSERT INTO `ohlcv`
                 (`ticker`, `date`, `interval`, `open`, `high`, `low`, `close`, `volume`, `adj_close`, `source`, `price_basis`)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             AS `incoming`
             ON DUPLICATE KEY UPDATE
-                `open` = `incoming`.`open`,
-                `high` = `incoming`.`high`,
-                `low` = `incoming`.`low`,
-                `close` = `incoming`.`close`,
-                `volume` = `incoming`.`volume`,
-                `adj_close` = `incoming`.`adj_close`,
-                `source` = `incoming`.`source`,
-                `price_basis` = `incoming`.`price_basis`
+                {_ohlcv_updates(ticker, interval, rows)}
         """
         params = [
             (

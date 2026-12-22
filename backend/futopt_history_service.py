@@ -9,6 +9,7 @@ from typing import Any
 
 from data_fetcher import normalize_ticker
 from futopt_session import is_futopt_trading_time
+from stock_bar_time import instant
 from fubon_symbols import fubon_market_to_ticker, is_exact_futopt_contract, normalize_futopt_symbol_query
 
 log = logging.getLogger(__name__)
@@ -524,7 +525,12 @@ class FutoptCandleRecorder:
                 if self._handler is not _handler or self._queue is None:
                     return
                 if key in self._pending_candles:
-                    self._pending_candles[key] = message
+                    prior = self._pending_candles[key]["data"]
+                    # The SDK may replay an earlier revision after handover.
+                    # Do not discard the higher cumulative volume in the queue.
+                    if (message.get("market_type") != "futopt"
+                            or _coerce_int(data.get("volume")) >= _coerce_int(prior.get("volume"))):
+                        self._pending_candles[key] = message
                     self._coalesced_messages += 1
                     return
                 if self._queue.full():
@@ -827,7 +833,11 @@ class FutoptCandleRecorder:
                     continue
                 await self.db.upsert_ohlcv_batch(ticker, [row], self.interval)
                 stored.add(ticker)
-        self._last_persisted_at = str(row.get("date") or "") or datetime.now().astimezone().isoformat()
+        # A slow stream can deliver an older bar while another contract is
+        # current. Keep separate channel diagnostics and a monotone watermark.
+        stamp = row["date"]
+        if not self._last_persisted_at or instant(stamp) > instant(self._last_persisted_at):
+            self._last_persisted_at = stamp
         self._last_error = None
 
 
