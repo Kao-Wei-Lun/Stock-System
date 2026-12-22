@@ -818,6 +818,114 @@ async def test_futures_recorder_can_promote_speed_without_losing_books_if_ack_fa
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("mode, channels", [("Normal", 3), ("Speed", 2)])
+async def test_concurrent_futures_aliases_share_one_pending_subscription(mode, channels):
+    first, second = FakeManager(1, mode), FakeManager(2, mode)
+    pool = FubonRealtimeSubscriptionPool(
+        first, resolve_futopt_contract=AsyncMock(return_value={"resolved_symbol": "TMFA7"})
+    )
+    pool._managers = {1: first, 2: second}
+    gate, entered = asyncio.Event(), asyncio.Event()
+    subscribe = first.subscribe_futopt_async
+
+    async def slow(*args, **kwargs):
+        entered.set()
+        await gate.wait()
+        return await subscribe(*args, **kwargs)
+
+    first.subscribe_futopt_async = slow
+    recorder = asyncio.create_task(pool.set_source_tickers("futopt_recorder", ["TMF"]))
+    await asyncio.wait_for(entered.wait(), 1)
+    aliases = asyncio.create_task(pool.set_source_tickers("paper_bot_1", ["*TMFF", "TMFA7"]))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(recorder, aliases), 2)
+    assert len(first.subscribed) == channels
+    assert not second.subscribed
+    assert list(pool._physical_subscriptions.values()) == [3]
+    await pool.set_source_tickers("futopt_recorder", [])
+    assert not first.unsubscribed
+    await pool.set_source_tickers("paper_bot_1", [])
+    assert len(first.unsubscribed) == channels
+
+
+@pytest.mark.anyio
+async def test_recorder_promotes_all_speed_aliases_only_after_complete_ack(monkeypatch):
+    monkeypatch.setattr(realtime_pool_module, "is_futopt_after_hours", lambda: False)
+    now = datetime(2026, 12, 22, 3, tzinfo=timezone.utc)
+    speed = FakeManager(1, "Speed")
+    normal = FakeManager(2, "Normal")
+    pool = FubonRealtimeSubscriptionPool(
+        speed, resolve_futopt_contract=AsyncMock(return_value={"resolved_symbol": "TMFA7"}),
+        utcnow=lambda: now,
+    )
+    pool._managers = {1: speed}
+    await pool.set_source_tickers("watchlist", ["*TMFF"])
+    await pool.set_source_tickers("paper_bot_1", ["TMFA7"])
+    pool._managers[2] = normal
+    for aid, manager in pool._managers.items():
+        pool._attach_bridge_handler(aid, manager)
+    received = []
+    pool.register_message_handler(received.append)
+
+    def emit(manager, channel):
+        manager.handlers[0]({"market_type": "futopt", "event": "data", "channel": channel,
+                             "data": {"symbol": "TMFA7"}})
+
+    subscribe = normal.subscribe_futopt_async
+    normal.subscribe_futopt_async = AsyncMock(side_effect=["aggregates", "books", TimeoutError()])
+    await pool.set_source_tickers("futopt_recorder", ["TMF"])
+    assert not speed.unsubscribed
+    assert len(normal.unsubscribed) == 2
+    assert list(pool._physical_subscriptions.values()) == [3]
+    emit(normal, "candles")
+    emit(speed, "trades")
+    assert [m["channel"] for m in received] == ["trades"]
+    pool.record_ws_message("TMFA7", "candles", account_id=2, target_tickers=("TMF",))
+    assert not pool.get_source_assignment_status("futopt_recorder")["candle_channel_tickers"]
+
+    now += timedelta(seconds=1)
+    normal.subscribe_futopt_async = subscribe
+    await pool._ensure_assignment("TMF")
+    assert len(speed.unsubscribed) == 2
+    assert list(pool._physical_subscriptions.values()) == [3]
+    assert all(a.account_id == 2 for a in pool._assignments.values())
+    assert pool.get_source_assignment_status("futopt_recorder")["candle_channel_tickers"] == ["TMF"]
+    assert not pool.get_source_assignment_status("futopt_recorder")["fresh_candle_tickers"]
+    emit(speed, "trades")
+    emit(speed, "books")
+    emit(normal, "candles")
+    emit(normal, "books")
+    assert [m["channel"] for m in received] == ["trades", "candles", "books"]
+    pool.record_ws_message("TMFA7", "candles", account_id=2, target_tickers=("TMF",))
+    assert pool.get_source_assignment_status("futopt_recorder")["fresh_candle_tickers"] == ["TMF"]
+    await pool.refresh_session_assignments()
+    assert len(normal.subscribed) == 3
+    assert len(speed.subscribed) == 2
+    monkeypatch.setattr(realtime_pool_module, "is_futopt_after_hours", lambda: True)
+    await pool.refresh_session_assignments()
+    assert all(a.after_hours for a in pool._assignments.values())
+    assert len(normal.subscribed) == 6
+    assert len(normal.unsubscribed) == 5
+    assert len(speed.subscribed) == 2
+    assert list(pool._physical_subscriptions.values()) == [3]
+
+
+@pytest.mark.anyio
+async def test_recorder_waits_for_busy_normal_instead_of_taking_idle_speed():
+    speed, normal = FakeManager(1, "Speed"), FakeManager(2, "Normal")
+    pool = FubonRealtimeSubscriptionPool(speed)
+    pool._managers = {1: speed, 2: normal}
+    lock = pool._account_assignment_locks[2] = asyncio.Lock()
+    async with lock:
+        subscribe = asyncio.create_task(pool.set_source_tickers("futopt_recorder", ["TMFA7"]))
+        await asyncio.sleep(0)
+    await asyncio.wait_for(subscribe, 1)
+    assert not speed.subscribed
+    assert len(normal.subscribed) == 3
+
+
+@pytest.mark.anyio
 async def test_new_futures_assignment_prefers_idle_normal_to_connected_speed():
     speed = FakeManager(1, ws_mode="Speed")
     normal = WatchdogManager(2, futopt_state="disconnected")

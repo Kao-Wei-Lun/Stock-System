@@ -5,7 +5,7 @@ import logging
 import random
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -83,6 +83,7 @@ class FubonRealtimeSubscriptionPool:
         self._assignment_lock = asyncio.Lock()
         from weakref import WeakValueDictionary
         self._ticker_assignment_locks = WeakValueDictionary()
+        self._futures_assignment_locks = WeakValueDictionary()
         self._account_assignment_locks = {}
         self._subscription_failures = {}
         self._session_epochs = defaultdict(int)
@@ -1155,6 +1156,22 @@ class FubonRealtimeSubscriptionPool:
 
         def _bridge(message: dict, aid: int = account_id) -> None:
             payload = dict(message or {})
+            if payload.get("market_type") == "futopt" and payload.get("event") == "data":
+                data = payload.get("data")
+                symbol = str(data.get("symbol") or "").strip().upper() if isinstance(data, dict) else ""
+                channel = payload.get("channel")
+                if symbol and channel in {"aggregates", "books", "candles", "trades"}:
+                    # A late ACK or an in-flight replacement can keep emitting
+                    # after handover. Do not feed paper bots both Speed trades
+                    # and another session's bars for the same contract.
+                    aliases = self._resolved_to_requested.get(symbol, set()).copy()
+                    if not any(
+                        (lease := self._assignments.get(alias)) is not None
+                        and lease.account_id == aid and lease.symbol == symbol
+                        and channel in lease.channels
+                        for alias in aliases
+                    ):
+                        return
             payload.setdefault("account_id", aid)
             for handler in list(self._message_handlers):
                 try:
@@ -1338,6 +1355,18 @@ class FubonRealtimeSubscriptionPool:
     async def _ensure_assignment_once(self, normalized):
         target=await self._resolve_target(normalized)
         if not target:return
+        if target["market_type"] == "futopt":
+            # Aliases and the exact contract may be requested concurrently.
+            # Serialize just this contract so a pending ACK cannot cause the
+            # next alias to subscribe on a different, idle account.
+            lock = self._futures_assignment_locks.setdefault(target["symbol"], asyncio.Lock())
+            async with lock:
+                target["after_hours"] = is_futopt_after_hours()
+                await self._assign_target(normalized, target)
+            return
+        await self._assign_target(normalized, target)
+
+    async def _assign_target(self, normalized, target):
         # Network waits are serialized per account, never under the global
         # assignment lock. Distinct accounts can restore independent tickers.
         keep_speed = False
@@ -1362,9 +1391,24 @@ class FubonRealtimeSubscriptionPool:
         if keep_speed:
             candidates = [(account_id, manager) for account_id, manager in candidates
                           if self._can_provide_futures_candles(manager)]
-        # Preserve preference among idle accounts; a busy account must not
-        # monopolize restoration while another eligible session is idle.
-        candidates.sort(key=lambda pair:self._account_assignment_locks.get(pair[0],asyncio.Lock()).locked())
+        # Preserve an existing contract lease even when its account is busy
+        # with unrelated stock work. Normal must precede Speed for a recorder.
+        prefer_normal = target["market_type"] == "futopt" and any(
+            self._preferred_ws_modes_for_ticker(alias)[0] == "Normal"
+            for alias in {normalized, *self._resolved_to_requested.get(target["resolved_ticker"], ())}
+        )
+
+        def assignment_priority(pair):
+            account_id, manager = pair
+            lock = self._account_assignment_locks.get(account_id)
+            busy = bool(lock and lock.locked())
+            if target["market_type"] != "futopt":
+                return (busy,)
+            shared = self._target_is_subscribed_on_manager(account_id, manager, target)
+            candles = (shared or prefer_normal) and self._can_provide_futures_candles(manager)
+            return (not candles, not shared, busy)
+
+        candidates.sort(key=assignment_priority)
         for account_id,manager in candidates:
             account_lock=self._account_assignment_locks.setdefault(account_id,asyncio.Lock())
             async with account_lock:
@@ -1392,11 +1436,32 @@ class FubonRealtimeSubscriptionPool:
                 self._resolved_to_requested[target['resolved_ticker']].add(normalized)
                 if not self._has_any_source(normalized):
                     self._remove_assignment_locked(normalized);return
+                if assignment.market_type == "futopt" and "candles" in channels:
+                    self._share_confirmed_futures_assignment(assignment, target)
                 self._subscription_failures.pop(normalized,None)
             await self._prime_assignment_quote(manager,assignment)
             return
         if normalized not in self._assignments:
             await self._notify_shortage(normalized,errors)
+
+    def _share_confirmed_futures_assignment(self, owner: RealtimeAssignment, target: dict) -> None:
+        # Only a fully acknowledged Normal route can replace a working Speed
+        # lease. Switch all aliases together and release the old channel set
+        # exactly once when its final reference goes away.
+        key = self._physical_subscription_key(
+            owner.account_id, owner.market_type, owner.symbol, owner.after_hours, owner.channels
+        )
+        for alias in tuple(self._resolved_to_requested[owner.resolved_ticker]):
+            previous = self._assignments.get(alias)
+            if (not previous or previous.account_id == owner.account_id
+                    or not self._assignment_matches_target(previous, target)):
+                continue
+            self._remove_assignment_locked(alias)
+            self._physical_subscriptions[key] += 1
+            self._assignments[alias] = replace(owner, requested_ticker=alias)
+            self._assignment_confirmed_at[alias] = self._assignment_confirmed_at[owner.requested_ticker]
+            self._resolved_to_requested[owner.resolved_ticker].add(alias)
+            self._subscription_failures.pop(alias, None)
 
     @staticmethod
     def _assignment_matches_target(
@@ -1503,8 +1568,13 @@ class FubonRealtimeSubscriptionPool:
             return False
         if not self._assignment_channel_is_healthy(assignment):
             return False
-        if assignment.market_type == "futopt" and assignment.after_hours != is_futopt_after_hours():
-            return False
+        if assignment.market_type == "futopt":
+            if assignment.after_hours != is_futopt_after_hours():
+                return False
+            # A passive alias must not tear down the common candle stream
+            # just because its own watchlist would normally prefer Speed.
+            if "candles" in assignment.channels:
+                return True
 
         candidates = self._candidate_managers(ticker)
         if not candidates:
