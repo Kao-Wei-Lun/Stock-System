@@ -26,6 +26,49 @@ afterEach(() => {
 });
 
 describe("PaperTradingDashboard resilient loading", () => {
+  it("shows Taipei roster check time, disables duplicate starts and lets the user cancel", async () => {
+    let waiting = true;
+    const roster_recovery = { phase: "waiting", attempts: 2, next_check_at: "2026-12-22T23:21:10Z" };
+    const api = vi.fn(url => {
+      if (String(url).endsWith("/bots")) return jsonResponse({ items: [{
+        id: 17, name: "TMF", mode: "realtime", strategy_config: {},
+        ...(waiting ? { status: "waiting", roster_recovery } : { status: "stopped" }),
+      }] });
+      if (String(url).endsWith("/bots/17/state")) return jsonResponse({ bot_id: 17, status: "waiting", roster_recovery });
+      if (String(url).endsWith("/bots/17/stop")) {
+        waiting = false;
+        return jsonResponse({ bot_id: 17, status: "stopped" });
+      }
+      return jsonResponse({ items: [] });
+    });
+    vi.stubGlobal("fetch", api);
+    const wrapper = mountDashboard();
+    const button = name => wrapper.findAll("button").find(b => b.text() === name);
+    try {
+      await flushPromises();
+      await button("Bot 管理").trigger("click");
+      expect(wrapper.text()).toContain("1 個等待名冊");
+      expect(wrapper.text()).toContain("富邦近月合約名冊暫缺");
+      expect(wrapper.text()).toContain("下次檢查 07:21:10（台北）");
+      expect(button("啟動")).toBeUndefined();
+      expect(button("啟動全部 (0)").element.disabled).toBe(true);
+      expect(button("刪除").element.disabled).toBe(true);
+      await button("狀態").trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("Bot 17 正在等待");
+      expect(wrapper.text()).toContain("已檢查 2 次");
+      expect(wrapper.find(".pt-live-dot").exists()).toBe(false);
+      await button("取消等待").trigger("click");
+      await flushPromises();
+      expect(api).toHaveBeenCalledWith("/api/paper-trading/bots/17/stop", expect.objectContaining({ method: "POST" }));
+      expect(wrapper.text()).toContain("已停止");
+      expect(wrapper.text()).not.toContain("下次檢查");
+      expect(button("啟動全部 (1)").element.disabled).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("lists all four hourly modes and shows the completed-hour direction", async () => {
     const strategy_config = { strategy_type: "tmf_hourly_15m_confirm" };
     vi.stubGlobal("fetch", vi.fn(url => {

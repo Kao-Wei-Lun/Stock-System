@@ -2,11 +2,17 @@ import { computed, reactive, ref } from "vue";
 
 import { createVisibilityPoller } from "../../utils/visibilityPoller";
 
+function canStart(bot) {
+  return bot.status !== "running" && bot.status !== "waiting";
+}
+
 export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }) {
   const bots = ref([]);
   const liveBotState = ref(null);
   const creatingBot = ref(false);
   const startingAllBots = ref(false);
+  const pendingActions = reactive({});
+  const hasPendingAction = computed(() => Object.keys(pendingActions).length > 0);
   const deletingBots = reactive({});
   const botForm = reactive({
     account_id: null,
@@ -23,15 +29,15 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
   const runningBotIds = computed(() => (
     bots.value.filter((bot) => bot.status === "running").map((bot) => bot.id)
   ));
-  const startableBotCount = computed(() => (
-    bots.value.filter((bot) => bot.status !== "running").length
-  ));
+  const startableBotCount = computed(() => bots.value.filter(canStart).length);
+  const waitingCount = computed(() => bots.value.filter(bot => bot.status === "waiting").length);
   const activeBotStatusClass = computed(() => (
-    bots.value.some((bot) => bot.status === "running") ? "running" : "idle"
+    runningBotIds.value.length ? "running" : waitingCount.value ? "waiting" : "idle"
   ));
   const activeBotStatusLabel = computed(() => {
-    const running = bots.value.filter((bot) => bot.status === "running");
-    return running.length ? `${running.length} Bot 運行中` : "無運行 Bot";
+    const running = runningBotIds.value.length;
+    const label = running ? `${running} Bot 運行中` : "無運行 Bot";
+    return waitingCount.value ? `${label} · ${waitingCount.value} 個等待名冊` : label;
   });
   const directionLabel = computed(() => {
     const direction = liveBotState.value?.direction;
@@ -52,6 +58,7 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
     try {
       const data = await apiFetch("/bots");
       bots.value = data.items || [];
+      if (waitingCount.value) startPolling();
     } catch (error) {
       sectionErrors.bots = error.message || "未知錯誤";
     } finally {
@@ -102,18 +109,31 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
   }
 
   async function startBot(botId) {
+    const bot = bots.value.find(item => item.id === botId);
+    if (!bot || !canStart(bot) || pendingActions[botId] || startingAllBots.value) return;
+    pendingActions[botId] = true;
     try {
       const data = await apiFetch(`/bots/${botId}/start`, { method: "POST" });
-      notify(`Bot ${botId} 已啟動`, "success");
-      liveBotState.value = data.bot;
+      if (data.status === "waiting") {
+        bot.status = "waiting";
+        bot.roster_recovery = data.roster_recovery;
+        liveBotState.value = { ...data, bot_id: botId };
+        notify(`Bot ${botId} 等待富邦近月合約名冊，恢復後將自動啟動`, "info");
+      } else {
+        notify(`Bot ${botId} 已啟動`, "success");
+        liveBotState.value = data.bot;
+      }
       await loadBots();
       startPolling();
     } catch (error) {
       notify(error.message, "error");
+    } finally {
+      delete pendingActions[botId];
     }
   }
 
   async function startAllBots() {
+    if (startingAllBots.value || hasPendingAction.value || !startableBotCount.value) return;
     startingAllBots.value = true;
     try {
       const data = await apiFetch("/bots/start-all", { method: "POST" });
@@ -121,8 +141,11 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
       if (firstLive) liveBotState.value = firstLive;
       await loadBots();
       if (runningBotIds.value.length) startPolling();
-      if (data.failed_count) {
-        notify(`已啟動 ${data.started_count || 0} 個 Bot，${data.failed_count} 個失敗`, "error");
+      if (data.waiting_count || data.failed_count) {
+        const parts = [`已啟動 ${data.started_count || 0} 個 Bot`];
+        if (data.waiting_count) parts.push(`${data.waiting_count} 個等待名冊`);
+        if (data.failed_count) parts.push(`${data.failed_count} 個失敗`);
+        notify(parts.join("，"), data.failed_count ? "error" : "info");
       } else if (data.started_count) {
         notify(`已啟動 ${data.started_count} 個 Bot`, "success");
       } else if (data.already_running_count) {
@@ -138,46 +161,75 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
   }
 
   async function stopBot(botId) {
+    if (pendingActions[botId]) return;
+    pendingActions[botId] = true;
+    const bot = bots.value.find(item => item.id === botId);
+    const waiting = bot?.status === "waiting";
     try {
       const data = await apiFetch(`/bots/${botId}/stop`, { method: "POST" });
-      notify(`Bot ${botId} 已停止`, "success");
-      liveBotState.value = data.bot;
+      notify(`Bot ${botId} ${waiting ? "已取消自動恢復" : "已停止"}`, "success");
+      if (bot) {
+        bot.status = "stopped";
+        bot.roster_recovery = null;
+      }
+      if (data.bot || liveBotState.value?.bot_id === botId) liveBotState.value = data.bot || null;
       await loadBots();
     } catch (error) {
       notify(error.message, "error");
+    } finally {
+      delete pendingActions[botId];
     }
   }
 
   async function refreshBotState(botId) {
+    const bot = bots.value.find(item => item.id === botId);
+    if (!bot || pendingActions[botId]) return;
     try {
-      liveBotState.value = await apiFetch(`/bots/${botId}/state`);
+      const state = await apiFetch(`/bots/${botId}/state`);
+      if (bots.value.includes(bot) && !pendingActions[botId]) liveBotState.value = state;
     } catch {
       // Polling failures are represented by the persisted bot list.
     }
   }
 
   async function pollRunningBots() {
-    const ids = bots.value.filter(bot => bot.status === 'running' ||
-      (bot.recovery_policy === 'restart_experiment' && (bot.status === 'error' || ['pending', 'ready'].includes(bot.recovery?.phase)))).map(bot => bot.id);
-    if (!ids.length) {
+    const watched = bots.value.filter(bot => bot.status === 'running' || bot.status === 'waiting' ||
+      (bot.recovery_policy === 'restart_experiment' && (bot.status === 'error' || ['pending', 'ready'].includes(bot.recovery?.phase))));
+    if (!watched.length) {
       stopPolling();
       return;
     }
-    for (const id of ids) {
+    // 名冊延遲可能同時影響整批 Bot。共用列表更新等待狀態，僅詳情頁需要完整帳戶資料。
+    let waitingRows = null;
+    if (waitingCount.value > 1) {
+      waitingRows = new Map();
       try {
-        const state = await apiFetch(`/bots/${id}/state`);
-        const bot = bots.value.find((item) => item.id === id);
-        if (bot) {
-          bot.bar_count = state.bar_count ?? bot.bar_count;
-          bot.status = state.status === 'not_running' ? 'stopped' : state.status;
-          bot.recovery = state.recovery || bot.recovery;
-          bot.recovery_policy = state.recovery_policy || bot.recovery_policy;
-          bot.error_message = state.status === "error"
-            ? (state.checkpoint?.error || state.error_message || "模擬執行失敗，請查看狀態")
-            : null;
-          bot.strategy_config = state.strategy_config || bot.strategy_config;
-        }
-        if (liveBotState.value?.bot_id === id || ids.length === 1) {
+        const { items } = await apiFetch("/bots");
+        for (const row of items) waitingRows.set(row.id, row);
+      } catch {
+        // 暫時查不到列表時保留等待狀態，其他執行中的 Bot 照常更新。
+      }
+    }
+    for (const bot of watched) {
+      const { id } = bot;
+      if (pendingActions[id]) continue;
+      try {
+        const selected = liveBotState.value?.bot_id === id || watched.length === 1;
+        const state = bot.status === "waiting" && waitingRows && !selected
+          ? waitingRows.get(id)
+          : await apiFetch(`/bots/${id}/state`);
+        // 停止或重新載入列表後，不讓較早送出的查詢覆蓋新狀態。
+        if (!state || pendingActions[id] || !bots.value.includes(bot)) continue;
+        bot.bar_count = state.bar_count ?? bot.bar_count;
+        bot.status = state.status === 'not_running' ? 'stopped' : state.status;
+        bot.roster_recovery = state.status === "waiting" ? state.roster_recovery : null;
+        bot.recovery = state.recovery || bot.recovery;
+        bot.recovery_policy = state.recovery_policy || bot.recovery_policy;
+        bot.error_message = state.status === "error"
+          ? (state.checkpoint?.error || state.error_message || "模擬執行失敗，請查看狀態")
+          : null;
+        bot.strategy_config = state.strategy_config || bot.strategy_config;
+        if (selected && (liveBotState.value?.bot_id === id || watched.length === 1)) {
           liveBotState.value = state;
         }
       } catch {
@@ -199,6 +251,9 @@ export function usePaperBots({ apiFetch, notify, sectionLoading, sectionErrors }
     liveBotState,
     creatingBot,
     startingAllBots,
+    pendingActions,
+    hasPendingAction,
+    canStart,
     deletingBots,
     botForm,
     botStrategyForm,

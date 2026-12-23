@@ -20,6 +20,102 @@ afterEach(() => {
 });
 
 describe("paper trading composable contracts", () => {
+  it.each(["running", "error"])("tracks a queued single start through %s without duplicate requests", async status => {
+    vi.useFakeTimers();
+    const { loading, errors } = state();
+    const notify = vi.fn();
+    const roster_recovery = { phase: "waiting", attempts: 0, next_check_at: null };
+    let waiting = false;
+    const apiFetch = vi.fn(async path => {
+      if (path === "/bots") return { items: [{ id: 7, ...(waiting ? { status: "waiting", roster_recovery } : { status: "idle" }) }] };
+      if (path === "/bots/7/start") {
+        waiting = true;
+        return { status: "waiting", bot_id: 7, roster_recovery };
+      }
+      if (path === "/bots/7/state") return { bot_id: 7, status, error_message: status === "error" ? "需核對續接檔" : null };
+      throw Error("Unexpected request");
+    });
+    const bots = usePaperBots({ apiFetch, notify, sectionLoading: loading, sectionErrors: errors });
+    try {
+      await bots.loadBots();
+      await Promise.all([bots.startBot(7), bots.startBot(7), bots.startAllBots()]);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining("等待富邦近月合約名冊"), "info");
+      expect(bots.startableBotCount.value).toBe(0);
+      await bots.startBot(7);
+      await bots.startAllBots();
+      expect(apiFetch.mock.calls.filter(([path]) => path.includes("start"))).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(bots.bots.value[0]).toMatchObject({ status, roster_recovery: null, error_message: status === "error" ? "需核對續接檔" : null });
+      expect(bots.liveBotState.value.status).toBe(status);
+      expect(bots.startableBotCount.value).toBe(status === "error" ? 1 : 0);
+    } finally {
+      bots.stopPolling();
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks a waiting group with one list call per poll and keeps bulk outcomes separate", async () => {
+    vi.useFakeTimers();
+    const { loading, errors } = state();
+    const notify = vi.fn();
+    let ready = false;
+    let started = false;
+    const apiFetch = vi.fn(async path => {
+      if (path === "/bots/start-all") {
+        started = true;
+        return { started_count: 0, waiting_count: 18, failed_count: 0 };
+      }
+      if (path === "/bots") return { items: Array.from({ length: 18 }, (_, i) => ({
+        id: i + 4, status: ready ? "running" : i === 0 && !started ? "idle" : "waiting",
+      })) };
+      throw Error("Unexpected request");
+    });
+    const bots = usePaperBots({ apiFetch, notify, sectionLoading: loading, sectionErrors: errors });
+    try {
+      await bots.loadBots();
+      expect(bots.startableBotCount.value).toBe(1);
+      await bots.startAllBots();
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining("18 個等待名冊"), "info");
+      apiFetch.mockClear();
+      ready = true;
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(apiFetch).toHaveBeenCalledWith("/bots");
+      expect(bots.runningBotIds.value).toHaveLength(18);
+    } finally {
+      bots.stopPolling();
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a delayed waiting response after cancellation", async () => {
+    vi.useFakeTimers();
+    const { loading, errors } = state();
+    let stopped = false;
+    let finishPoll;
+    const apiFetch = vi.fn(async path => {
+      if (path === "/bots") return { items: [{ id: 12, status: stopped ? "stopped" : "waiting" }] };
+      if (path === "/bots/12/stop") {
+        stopped = true;
+        return { status: "stopped", bot_id: 12 };
+      }
+      return new Promise(resolve => { finishPoll = resolve; });
+    });
+    const bots = usePaperBots({ apiFetch, notify: vi.fn(), sectionLoading: loading, sectionErrors: errors });
+    try {
+      await bots.loadBots();
+      await vi.advanceTimersByTimeAsync(3100);
+      await bots.stopBot(12);
+      finishPoll({ bot_id: 12, status: "waiting" });
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(bots.bots.value[0].status).toBe("stopped");
+      expect(bots.liveBotState.value).toBeNull();
+    } finally {
+      bots.stopPolling();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["verified_opening_minutes", "verified_day_minutes"])("labels verified minute feed %s", (source) => {
     const { loading, errors } = state();
     const bots = usePaperBots({ apiFetch: vi.fn(), notify: vi.fn(), sectionLoading: loading, sectionErrors: errors });

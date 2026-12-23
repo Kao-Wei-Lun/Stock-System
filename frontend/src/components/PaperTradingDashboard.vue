@@ -282,7 +282,7 @@
           <h2 class="pt-card-title">Bot 列表</h2>
           <button
             class="pt-btn pt-btn-sm pt-btn-success"
-            :disabled="startingAllBots || !startableBotCount"
+            :disabled="startingAllBots || hasPendingAction || !startableBotCount"
             @click="startAllBots"
           >
             {{ startingAllBots ? '啟動中...' : `啟動全部 (${startableBotCount})` }}
@@ -311,8 +311,14 @@
                 <td>{{ strategyConfigLabel(bot.strategy_config) }}</td>
                 <td>
                   <span class="pt-status-badge" :class="bot.status">{{ botStatusLabel(bot.status) }}</span>
+                  <p v-if="bot.status === 'waiting'" class="pt-roster-note" role="status">
+                    {{ rosterReason(bot.roster_recovery?.reason) }}，核對後自動啟動
+                    <span v-if="bot.roster_recovery?.next_check_at">
+                      下次檢查 {{ formatRosterTime(bot.roster_recovery.next_check_at) }}（台北）
+                    </span>
+                  </p>
                   <p v-if="bot.status === 'error' && bot.error_message" class="pt-inline-state error" role="status">{{ bot.error_message }}</p>
-                  <p v-if="bot.recovery?.generation || bot.recovery?.last_error" class="pt-inline-state" role="status">
+                  <p v-if="bot.status !== 'waiting' && (bot.recovery?.generation || bot.recovery?.last_error)" class="pt-inline-state" role="status">
                     <template v-if="bot.recovery.generation">缺口恢復第 {{ bot.recovery.generation }} 輪 · {{ bot.recovery.phase === 'started' ? '模擬績效重新起算' : bot.recovery.phase === 'cancelled' ? '已停止自動恢復' : '等待預熱／恢復' }}</template>
                     <template v-else>恢復紀錄需檢查</template>
                     <br>{{ bot.recovery.notice }}
@@ -325,22 +331,24 @@
                 <td>
                   <div class="pt-btn-group">
                     <button
-                      v-if="bot.status !== 'running'"
+                      v-if="canStart(bot)"
+                      :disabled="startingAllBots || pendingActions[bot.id]"
                       class="pt-btn pt-btn-sm pt-btn-success"
                       @click="startBot(bot.id)"
                     >啟動</button>
                     <button
-                      v-if="bot.status === 'running' || (bot.recovery_policy === 'restart_experiment' && (bot.status === 'error' || ['pending','ready'].includes(bot.recovery?.phase)))"
+                      v-if="!canStart(bot) || (bot.recovery_policy === 'restart_experiment' && (bot.status === 'error' || ['pending','ready'].includes(bot.recovery?.phase)))"
+                      :disabled="startingAllBots || pendingActions[bot.id]"
                       class="pt-btn pt-btn-sm pt-btn-danger"
                       @click="stopBot(bot.id)"
-                    >停止</button>
+                    >{{ bot.status === 'waiting' ? '取消等待' : '停止' }}</button>
                     <button
                       class="pt-btn pt-btn-sm"
                       @click="refreshBotState(bot.id)"
                     >狀態</button>
                     <button
                       class="pt-btn pt-btn-sm pt-btn-danger"
-                      :disabled="bot.status === 'running' || deletingBots[bot.id]"
+                      :disabled="!canStart(bot) || startingAllBots || pendingActions[bot.id] || deletingBots[bot.id]"
                       @click="deleteBot(bot)"
                     >
                       {{ deletingBots[bot.id] ? '刪除中' : '刪除' }}
@@ -354,10 +362,22 @@
       </div>
 
       <!-- Live Bot State -->
-      <div v-if="liveBotState" class="pt-card">
+      <div v-if="liveBotState?.status === 'waiting'" class="pt-inline-state warning" role="status">
+        <span>
+          Bot {{ liveBotState.bot_id }} 正在等待富邦近月合約名冊。系統會自動重試，無須手動啟動。
+          <template v-if="liveBotState.roster_recovery?.attempts">已檢查 {{ liveBotState.roster_recovery.attempts }} 次。</template>
+          <template v-if="liveBotState.roster_recovery?.next_check_at">
+            下次檢查 {{ formatRosterTime(liveBotState.roster_recovery.next_check_at) }}（台北）
+          </template>
+        </span>
+      </div>
+      <div v-else-if="liveBotState?.status === 'error' && !liveBotState.account" class="pt-inline-state error" role="status">
+        Bot {{ liveBotState.bot_id }} {{ liveBotState.error_message || '啟動失敗，請檢查 Bot 狀態' }}
+      </div>
+      <div v-else-if="liveBotState && liveBotState.status !== 'not_running'" class="pt-card">
         <h2 class="pt-card-title">
           即時 Bot 狀態
-          <span class="pt-live-dot"></span>
+          <span v-if="liveBotState.status === 'running'" class="pt-live-dot"></span>
         </h2>
         <div v-if="liveBotState.hourly_pullback" class="pt-inline-state" data-testid="hourly-state">
           <strong>{{ liveBotState.hourly_pullback.day }} ｜ {{ liveBotState.hourly_pullback.message }}</strong>
@@ -836,6 +856,9 @@ const {
   liveBotState,
   creatingBot,
   startingAllBots,
+  pendingActions,
+  hasPendingAction,
+  canStart,
   deletingBots,
   botForm,
   botStrategyForm,
@@ -1250,7 +1273,27 @@ function pnlClass(val) {
 }
 
 function botStatusLabel(status) {
-  return { idle: "待命", running: "運行中", stopped: "已停止", error: "錯誤" }[status] || status;
+  return { idle: "待命", running: "運行中", waiting: "等待名冊", stopped: "已停止", error: "錯誤" }[status] || status;
+}
+
+function rosterReason(reason) {
+  return {
+    contract_mismatch: "近月合約代碼或到期日不符",
+    expired_contract: "名冊中的合約已到期",
+    rate_limited: "富邦查詢已達速率限制",
+    invalid_response: "合約名冊資料不完整",
+    client_unavailable: "富邦連線尚未就緒",
+    timeout: "富邦名冊查詢逾時",
+    network: "富邦名冊連線中斷",
+    authentication: "富邦登入驗證失敗",
+    permission: "富邦名冊查詢權限不足",
+  }[reason] || "富邦近月合約名冊暫缺";
+}
+
+function formatRosterTime(value) {
+  return new Date(value).toLocaleTimeString("zh-TW", {
+    timeZone: "Asia/Taipei", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
 }
 
 // ─── Init ────────────────────────────────────────────────────
@@ -1412,6 +1455,7 @@ onUnmounted(() => {
   background: #6b7d91;
 }
 .pt-status-pill.running .pt-status-dot { background: #5dd39e; animation: pulse 1.5s infinite; }
+.pt-status-pill.waiting .pt-status-dot { background: #ffc15c; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
 
 /* ─── Tabs ───────────────────────────────────────────────── */
@@ -1617,6 +1661,9 @@ onUnmounted(() => {
 .pt-mode-badge.replay { background: rgba(255,200,100,0.15); color: #ffc864; }
 .pt-status-badge.idle { background: rgba(107,125,145,0.2); color: #8a9db2; }
 .pt-status-badge.running { background: rgba(93,211,158,0.15); color: #5dd39e; }
+.pt-status-badge.waiting { background: rgba(255,193,92,0.15); color: #ffd99b; }
+.pt-roster-note { margin: 5px 0 0; font-size: 12px; line-height: 1.55; color: #e6f1ff; }
+.pt-roster-note span { display: block; color: #b6c5d8; font-variant-numeric: tabular-nums; }
 .pt-status-badge.stopped { background: rgba(255,140,66,0.15); color: #ff8c42; }
 .pt-status-badge.error { background: rgba(255,90,95,0.15); color: #ff5a5f; }
 
