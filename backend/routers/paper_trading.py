@@ -748,12 +748,16 @@ async def advance_day_trend(bot_id, now, cache=None):
     bot = _active_bots.get(bot_id)
     if not bot or bot.status.value != "running" or not getattr(bot, "uses_opening_feed", False):
         return
-    new_day = bot.strategy.observation_day != now.date().isoformat()
+    day = now.date().isoformat()
+    new_day = bot.strategy.observation_day != day
     minute = now.hour * 60 + now.minute
     hourly = bot.uses_hourly_feed
     if minute < 525 or (minute > (825 if hourly else 585) and not (bot.account.position or bot.broker.pending_orders)):
         return
-    if not new_day and bot._last_processed_minute.get(bot.tmf_symbol, "").endswith("13:30" if hourly else "09:30"):
+    # 盤前啟動或缺棒時，觀察日已更新，最後收棒可能仍是前一交易日。
+    # 只有當日完整的結束分鐘才能略過後續輪詢。
+    end_time = "13:30" if hourly else "09:30"
+    if not new_day and bot._last_processed_minute.get(bot.tmf_symbol) == f"{day} {end_time}":
         return
     start = now.date() - timedelta(days=28 if new_day and not hourly else 0)
     # 同一輪各帳戶共用同一份報價快照，不共用策略狀態、資金或委託。
