@@ -12,6 +12,7 @@ TMF 模擬交易 API：
 import asyncio
 import json
 import logging
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import wraps
 from uuid import uuid4
@@ -44,6 +45,7 @@ from paper_trading.futures_risk_sizing import (
     calculate_futures_position_sizing,
 )
 from paper_trading.risk_engine import RiskConfig
+from paper_trading.roster_recovery import PendingRoster, RosterProbe, RosterUnavailable, defer
 from paper_trading.strategy_engine import DAY_FORWARD_TYPES, REPLAY_ONLY_STRATEGIES, StrategyConfig
 from paper_trading.replay_engine import ReplayEngine
 from workload_executor import BoundedWorkloadExecutor, WorkloadTimeoutError
@@ -96,6 +98,33 @@ _bot_autostart_state: dict = {
 _REALTIME_POOL_UNSET = object()
 REALTIME_WARMUP_LOOKBACK_BARS = 420
 APP_TZ = ZoneInfo("Asia/Taipei")
+ROSTER_WAIT_MESSAGE = "富邦近月合約名冊尚未就緒，等待核對微臺與台指後自動續接"
+
+
+@dataclass(frozen=True)
+class _RosterRequest:
+    wait: PendingRoster
+    config_hash: str
+    pool: object
+    had_checkpoint: bool
+
+
+# Only an actual start request can enqueue a bot. Never infer intent from a
+# generic database error, a translated error string, or an old replay.
+_pending_rosters: dict[int, _RosterRequest] = {}
+_roster_polling = False
+
+
+def _waiting_state(bot_id, request):
+    return {
+        "bot_id": bot_id, "status": "waiting", "error_message": ROSTER_WAIT_MESSAGE,
+        "roster_recovery": {
+            "phase": "waiting", "attempts": request.wait.attempts,
+            "reason": request.wait.reason, "next_check_at": request.wait.next_check_at.isoformat(),
+        },
+    }
+
+
 replay_executor = BoundedWorkloadExecutor(name='paper-replay', executor_kind='process', timeout_seconds=120)
 _replay_jobs: dict = {}
 _legacy_replay_running = False
@@ -308,7 +337,7 @@ async def delete_paper_trading_account(account_id: int):
     running_bot_ids = [
         int(bot["id"])
         for bot in account_bots
-        if int(bot.get("id") or 0) in _active_bots
+        if int(bot.get("id") or 0) in _active_bots or int(bot.get("id") or 0) in _pending_rosters
     ]
     if running_bot_ids:
         raise HTTPException(409, f"Stop running paper trading bots before deleting account: {running_bot_ids}")
@@ -358,6 +387,8 @@ async def _sync_bot_runtime(record, state=None):
     if state is None and instance is not None:
         state = instance.get_state()
     if state is None:
+        if request := _pending_rosters.get(record['id']):
+            return {**record, **_waiting_state(record['id'], request)}
         return record
     patch = {'status': state['status'], 'bar_count': state.get('bar_count', 0),
              'error_message': ((state.get('checkpoint') or {}).get('error') or '模擬執行失敗，請查看狀態')
@@ -383,14 +414,20 @@ async def update_paper_trading_bot(bot_id: int, payload: PaperTradingBotUpdate):
     if not existing:
         raise HTTPException(404, "Paper trading bot not found")
     data = payload.model_dump(exclude_none=True)
+    if bot_id in _pending_rosters:
+        if data.get("status") != "stopped":
+            raise HTTPException(409, "請先取消等待近月合約，再修改模擬 Bot")
+        data["error_message"] = None
     updated = await db.update_paper_trading_bot(bot_id, data, owner_id=DEFAULT_OWNER_ID)
+    if data.get("status") == "stopped":
+        _pending_rosters.pop(bot_id, None)
     return updated
 
 
 @router.delete("/bots/{bot_id}")
 @serialized_bot_lifecycle
 async def delete_paper_trading_bot(bot_id: int):
-    if bot_id in _active_bots or bot_id in _pending_rollovers:
+    if bot_id in _active_bots or bot_id in _pending_rollovers or bot_id in _pending_rosters:
         raise HTTPException(409, "Stop the paper trading bot before deleting it")
 
     deleted = await db.delete_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
@@ -408,13 +445,24 @@ async def _start_paper_trading_bot_by_id(
     realtime_pool=_REALTIME_POOL_UNSET,
     _recover_only=False,
     _expiry=None,
+    _probe=None,
+    _automatic=False,
 ) -> dict:
     """Start one realtime paper trading bot and return the API payload."""
-    from paper_trading.bot_runner import PaperTradingBot, BotStatus
-
+    if request := _pending_rosters.get(bot_id):
+        return _waiting_state(bot_id, request)
     bot_record = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
     if not bot_record:
         raise HTTPException(404, "Paper trading bot not found")
+    if _automatic and (bot_record.get("status") == "stopped" or bot_record.get("mode") != "realtime"):
+        return {"status": "skipped"}
+    return await _start_locked(bot_record, realtime_pool, _recover_only, _expiry, _probe)
+
+
+async def _start_locked(bot_record, realtime_pool, _recover_only=False, _expiry=None, _probe=None):
+    """Caller owns the lifecycle lock, including during roster recovery."""
+    from paper_trading.bot_runner import PaperTradingBot, BotStatus
+    bot_id = bot_record["id"]
 
     previous = _active_bots.get(bot_id)
     if _expiry is None and previous and previous.status == BotStatus.RUNNING:
@@ -422,7 +470,7 @@ async def _start_paper_trading_bot_by_id(
 
     requested_product_symbol = str(bot_record.get("product_symbol") or "TMF").strip().upper()
     requested_direction_symbol = str(bot_record.get("direction_symbol") or "TXF").strip().upper()
-    resolved_for_expiry=None
+    resolved_pair = None
     if _expiry is not None:
         old_symbol=_expiry['symbol']
         if requested_product_symbol!='TMF' or not (
@@ -434,7 +482,7 @@ async def _start_paper_trading_bot_by_id(
         direction=await _resolve_nearest_futopt_contract(requested_direction_symbol,role='paper rollover direction')
         if product['resolved_symbol']==old_symbol:
             return {'status':'waiting'}
-        resolved_for_expiry=(product,direction)
+        resolved_pair = (product, direction)
         _pending_rollovers[bot_id]=old_symbol
 
     from paper_trading import gap_recovery
@@ -467,6 +515,36 @@ async def _start_paper_trading_bot_by_id(
     )
     if not account:
         raise HTTPException(400, "Associated account not found")
+    # Keep gap resets and expiry settlement under their existing policies.
+    # Check the shared pair before any broker margin calls or checkpoint writes.
+    if (bot_record.get("mode") == "realtime" and not recovering and _expiry is None
+            and bot_id not in _pending_rollovers
+            and (requested_product_symbol, requested_direction_symbol) == ("TMF", "TXF")):
+        if not account.get("is_active", True):
+            raise HTTPException(409, "模擬帳戶已停用")
+        kind = (bot_record.get("strategy_config") or account.get("strategy_config") or {}).get("strategy_type")
+        if kind in REPLAY_ONLY_STRATEGIES:
+            raise HTTPException(400, "此策略目前僅供歷史研究，尚未開放即時 Bot")
+        probe = _probe or RosterProbe(fubon_futopt_provider)
+        try:
+            resolved_pair = await probe.resolve_pair(requested_product_symbol, requested_direction_symbol)
+        except RosterUnavailable as exc:
+            from paper_trading import checkpoint
+
+            prior = _pending_rosters.get(bot_id)
+            wait = defer(datetime.now(APP_TZ), exc.reason, prior.wait if prior else None)
+            if prior is None:
+                had_checkpoint = (checkpoint.DEFAULT_DIR / f"{bot_id}.json").is_file()
+                # Keep the existing DB status vocabulary. Only a live request
+                # can display 'waiting' or authorize the periodic start below.
+                await db.update_paper_trading_bot(bot_id, {
+                    "status": "error", "error_message": ROSTER_WAIT_MESSAGE,
+                }, owner_id=DEFAULT_OWNER_ID)
+                request = _RosterRequest(wait, gap_recovery.config_hash(bot_record), realtime_pool, had_checkpoint)
+            else:
+                request = replace(prior, wait=wait)
+            _pending_rosters[bot_id] = request
+            return _waiting_state(bot_id, request)
     account = await ensure_account_margin_current(
         db,
         fubon_futopt_provider,
@@ -488,8 +566,8 @@ async def _start_paper_trading_bot_by_id(
     if strategy_config.strategy_type in REPLAY_ONLY_STRATEGIES:
         raise HTTPException(400, '此策略目前僅供歷史研究，尚未開放即時 Bot')
     cost_model = CostModel.for_new_run(account.get("cost_model", {}))
-    if resolved_for_expiry:
-        product_resolution,direction_resolution=resolved_for_expiry
+    if resolved_pair:
+        product_resolution, direction_resolution = resolved_pair
     else:
         product_resolution = await _resolve_nearest_futopt_contract(requested_product_symbol, role="paper trading product")
         direction_resolution = await _resolve_nearest_futopt_contract(requested_direction_symbol, role="direction filter")
@@ -529,8 +607,12 @@ async def _start_paper_trading_bot_by_id(
         # before committing the reset. A ready journal can restore an already
         # published new checkpoint after an interruption.
         if not reset_pending:
-            await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup,
+            restored = await asyncio.to_thread(enable_checkpoint, bot_instance, settlement_lookup=lookup,
                 allow_margin_update=account.get('margin_source') in ('taifex_index_margin', 'fubon_query_estimate_margin'))
+            # A disappearing checkpoint must not turn a retry into a new account.
+            request = _pending_rosters.get(bot_id)
+            if request and request.had_checkpoint and not restored:
+                raise ValueError("等待名冊期間原續接檔已遺失，請核對備份")
     except Exception as exc:
         log.warning('Paper bot %s checkpoint restore rejected: %s', bot_id, exc)
         detail = str(exc) if isinstance(exc, ValueError) else '續接檔格式或欄位異常，請檢查備份'
@@ -610,6 +692,8 @@ async def _start_paper_trading_bot_by_id(
             resolved_realtime_pool = None
     else:
         resolved_realtime_pool = realtime_pool
+    if bot_id in _pending_rosters and resolved_realtime_pool is None and not bot_instance.uses_opening_feed:
+        raise HTTPException(409, "即時行情連線池尚未建立，無法續接模擬 Bot")
     bot_instance.start(resolved_realtime_pool)
     if bot_instance.uses_opening_feed:
         from paper_trading.day_trend import advance
@@ -617,24 +701,24 @@ async def _start_paper_trading_bot_by_id(
         if bot_instance.status != BotStatus.RUNNING:
             raise HTTPException(409, bot_instance._checkpoint_error or "日盤模擬尚未就緒")
 
-    _active_bots[bot_id] = bot_instance
-    if recovering:
-        meta={**meta,'phase':'started','started_at':datetime.now(APP_TZ).isoformat(),'last_error':None}
-        try:
+    # A failed or cancelled DB update must not leave an unowned live handler.
+    try:
+        if recovering:
+            meta={**meta,'phase':'started','started_at':datetime.now(APP_TZ).isoformat(),'last_error':None}
             gap_recovery.write(bot_id,meta)
-        except Exception:
-            bot_instance.stop()
-            _active_bots.pop(bot_id,None)
-            raise
-        bot_instance.experiment=meta
-
-    # 更新 DB 狀態
-    await db.update_paper_trading_bot(bot_id, {
-        "status": "running",
-        "started_at": bot_instance.started_at.isoformat() if bot_instance.started_at else None,
-        "stopped_at": None,
-        "error_message": None,
-    }, owner_id=DEFAULT_OWNER_ID)
+            bot_instance.experiment=meta
+        updated = await db.update_paper_trading_bot(bot_id, {
+            "status": "running",
+            "started_at": bot_instance.started_at.isoformat() if bot_instance.started_at else None,
+            "stopped_at": None,
+            "error_message": None,
+        }, owner_id=DEFAULT_OWNER_ID)
+        if not updated or updated.get("status") != "running":
+            raise HTTPException(409, "模擬 Bot 啟動狀態未成功儲存，已停止行情追蹤")
+    except (Exception, asyncio.CancelledError):
+        bot_instance.stop()
+        raise
+    _active_bots[bot_id] = bot_instance
     _pending_rollovers.pop(bot_id,None)
 
     return {"status": "started", "bot": bot_instance.get_state()}
@@ -680,6 +764,83 @@ async def advance_day_trend(bot_id, now, cache=None):
     advance(bot, cache[key], now)
 
 
+@serialized_bot_lifecycle
+async def _resume_roster_bot(bot_id, request, probe):
+    """Recheck intent after the shared provider await, while holding the start/stop lock."""
+    from paper_trading import gap_recovery
+
+    if _pending_rosters.get(bot_id) is not request:
+        return "skipped"
+    row = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
+    if (not row or bot_id in _active_bots or bot_id in _pending_rollovers
+            or row.get("status") != "error" or row.get("error_message") != ROSTER_WAIT_MESSAGE):
+        _pending_rosters.pop(bot_id, None)
+        return "skipped"
+    try:
+        if gap_recovery.config_hash(row) != request.config_hash:
+            raise HTTPException(409, "模擬 Bot 設定已改變，請重新確認後啟動")
+        if gap_recovery.status(bot_id).get("phase") in ("invalid", "pending", "ready"):
+            raise HTTPException(409, "模擬帳戶另有待核對的缺棒紀錄，停止名冊續接")
+        # Never request a reset. Use the original warmup, margin and checkpoint checks.
+        result = await _start_locked(row, request.pool, _probe=probe)
+    except HTTPException as exc:
+        message = str(exc.detail)[:1000]
+    except Exception:
+        log.exception("Paper bot %s could not resume after contract resolution", bot_id)
+        message = "近月合約已恢復，模擬 Bot 續接失敗，請檢查紀錄"
+    else:
+        if result["status"] != "waiting":
+            _pending_rosters.pop(bot_id, None)
+        return result["status"]
+
+    # A checkpoint, account or warmup failure is not another roster miss.
+    _pending_rosters.pop(bot_id, None)
+    await db.update_paper_trading_bot(bot_id, {"status": "error", "error_message": message},
+                                      owner_id=DEFAULT_OWNER_ID)
+    return "blocked"
+
+
+async def recover_roster_bots(now=None):
+    """One shared lookup per due maintenance round. Idle rounds never query the broker."""
+    global _roster_polling
+    now = now or datetime.now(APP_TZ)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=APP_TZ)
+    counts = dict(attempted=0, recovered=0, blocked=0, waiting=len(_pending_rosters))
+    if _roster_polling or (_bot_autostart_task and not _bot_autostart_task.done()):
+        return counts
+    due = [(n, req) for n, req in _pending_rosters.items() if req.wait.next_check_at <= now]
+    if not due:
+        return counts
+    _roster_polling = True
+    try:
+        probe = RosterProbe(fubon_futopt_provider)
+        try:
+            # No bot lock during the network check. Stop can cancel immediately.
+            await probe.resolve_pair("TMF", "TXF")
+        except RosterUnavailable as exc:
+            for n, req in due:
+                if _pending_rosters.get(n) is req:
+                    _pending_rosters[n] = replace(req, wait=defer(now, exc.reason, req.wait))
+            log.info("Paper roster not ready (%s), waiting=%s", exc.reason, len(_pending_rosters))
+        else:
+            for n, req in due:
+                try:
+                    status = await _resume_roster_bot(n, req, probe)
+                except Exception:
+                    log.exception("Paper roster recovery could not access bot %s", n)
+                    status = "blocked"
+                counts["attempted"] += int(status != "skipped")
+                counts["recovered"] += int(status == "started")
+                counts["blocked"] += int(status == "blocked")
+            log.info("Paper roster recovery: recovered=%s blocked=%s waiting=%s",
+                     counts["recovered"], counts["blocked"], len(_pending_rosters))
+    finally:
+        _roster_polling = False
+    counts["waiting"] = len(_pending_rosters)
+    return counts
+
+
 async def maintain_paper_bots(now=None):
     from paper_trading.expiry import final_settlement, receipt_due, settlement_document
     from paper_trading.bot_runner import BotStatus
@@ -719,9 +880,11 @@ async def maintain_paper_bots(now=None):
         except (HTTPException,ValueError) as exc:
             pending+=1
             log.warning('Paper bot %s expiry rollover is waiting: %s',identity,type(exc).__name__)
-    status='partial' if persistence_failures else 'waiting' if pending else 'ready'
+    roster = await recover_roster_bots(now)
+    status = 'partial' if persistence_failures or roster['blocked'] else (
+        'waiting' if pending or roster['waiting'] else 'ready')
     return {'status':status,'persisted':persisted,'pending_rollovers':pending,
-            'persistence_failures':persistence_failures}
+            'persistence_failures':persistence_failures, **roster}
 
 
 async def recover_paper_gap_bots():
@@ -768,10 +931,13 @@ async def _start_all_paper_trading_bots(
             bot
             for bot in bots
             if str(bot.get("mode") or "realtime").strip().lower() == "realtime"
+            and bot.get("status") != "stopped"
         ]
+    probe = RosterProbe(fubon_futopt_provider)
     items = []
     started_count = 0
     already_running_count = 0
+    waiting_count = 0
     failed_count = 0
 
     for bot_record in bots:
@@ -782,16 +948,21 @@ async def _start_all_paper_trading_bots(
             result = await _start_paper_trading_bot_by_id(
                 bot_id,
                 realtime_pool=realtime_pool,
+                _probe=probe,
+                _automatic=realtime_only,
             )
             status = str(result.get("status") or "")
             if status == "started":
                 started_count += 1
             elif status == "already_running":
                 already_running_count += 1
+            elif status == "waiting":
+                waiting_count += 1
             items.append({
                 "bot_id": bot_id,
                 "status": status,
                 "bot": result.get("bot"),
+                **({"roster_recovery": result["roster_recovery"]} if "roster_recovery" in result else {}),
             })
         except HTTPException as exc:
             failed_count += 1
@@ -827,6 +998,8 @@ async def _start_all_paper_trading_bots(
 
     if failed_count:
         status = "completed_with_errors"
+    elif waiting_count:
+        status = "waiting"
     elif started_count:
         status = "started"
     elif already_running_count:
@@ -839,6 +1012,7 @@ async def _start_all_paper_trading_bots(
         "total_count": len(items),
         "started_count": started_count,
         "already_running_count": already_running_count,
+        "waiting_count": waiting_count,
         "failed_count": failed_count,
         "items": items,
     }
@@ -851,7 +1025,15 @@ async def start_all_paper_trading_bots(account_id: int | None = Query(None)):
 
 
 def get_paper_trading_bot_autostart_state() -> dict:
-    return dict(_bot_autostart_state)
+    result = dict(_bot_autostart_state)
+    due = min((item.wait.next_check_at for item in _pending_rosters.values()), default=None)
+    result["roster_recovery"] = {
+        "waiting_count": len(_pending_rosters),
+        "next_check_at": due.isoformat() if due else None,
+    }
+    if due and result["state"] == "completed":
+        result["state"] = "waiting_for_roster"
+    return result
 
 
 async def _run_paper_trading_bot_autostart(
@@ -936,7 +1118,7 @@ async def _run_paper_trading_bot_autostart(
         return summary
     except asyncio.CancelledError:
         _bot_autostart_state.update({
-            "state": "cancelled",
+            "state": "cancelled" if _bot_autostart_state["enabled"] else "disabled",
             "completed_at": datetime.now(APP_TZ).isoformat(),
         })
         raise
@@ -968,6 +1150,9 @@ def schedule_paper_trading_bot_autostart(
     """建立單一、不阻塞 FastAPI readiness 的 Bot 自動恢復工作。"""
     global _bot_autostart_task
     if not enabled:
+        if _bot_autostart_task is not None and not _bot_autostart_task.done():
+            _bot_autostart_task.cancel()
+        _pending_rosters.clear()
         _bot_autostart_state.update({"enabled": False, "state": "disabled"})
         return None
     if _bot_autostart_task is not None and not _bot_autostart_task.done():
@@ -993,6 +1178,7 @@ async def shutdown_paper_trading_runtime(realtime_pool=None) -> None:
     if task is not None and not task.done():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    _pending_rosters.clear()
 
     for bot_id, bot_instance in list(_active_bots.items()):
         try:
@@ -1039,7 +1225,7 @@ async def get_paper_trading_autostart_status():
         recovery = gap_recovery.status(record['id']).get('phase')
         if instance is not None and instance.status.value == 'running':
             counts['running'] += 1
-        elif recovery in ('pending', 'ready'):
+        elif record['id'] in _pending_rosters or recovery in ('pending', 'ready'):
             counts['waiting'] += 1
         elif recovery == 'invalid' or (instance.status.value if instance else record.get('status')) == 'error':
             counts['error'] += 1
@@ -1058,6 +1244,13 @@ async def start_paper_trading_bot(bot_id: int):
 @serialized_bot_lifecycle
 async def stop_paper_trading_bot(bot_id: int):
     """停止即時模擬交易 Bot"""
+    if bot_id in _pending_rosters:
+        await db.update_paper_trading_bot(bot_id, {
+            "status": "stopped", "error_message": None,
+            "stopped_at": datetime.now(APP_TZ).replace(tzinfo=None, microsecond=0),
+        }, owner_id=DEFAULT_OWNER_ID)
+        _pending_rosters.pop(bot_id, None)
+        return {"status": "stopped", "bot_id": bot_id}
     pending_expiry=_pending_rollovers.pop(bot_id,None)
     bot_instance = _active_bots.get(bot_id)
     if not bot_instance:
@@ -1101,6 +1294,12 @@ async def get_paper_trading_bot_state(bot_id: int):
     from paper_trading import gap_recovery
     recovery=gap_recovery.status(bot_id)
     if not bot_instance:
+        if request := _pending_rosters.get(bot_id):
+            return _waiting_state(bot_id, request)
+        record = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)
+        if record and record.get("status") == "error" and recovery.get("phase") not in ("pending", "ready"):
+            return {"status": "error", "bot_id": bot_id, "error_message": record.get("error_message"),
+                    "recovery": recovery, "recovery_policy": gap_recovery.policy()}
         return {"status": "not_running", "bot_id": bot_id,'recovery':recovery,'recovery_policy':gap_recovery.policy()}
     state = {**bot_instance.get_state(),'recovery':recovery,'recovery_policy':gap_recovery.policy()}
     record = await db.get_paper_trading_bot(bot_id, owner_id=DEFAULT_OWNER_ID)

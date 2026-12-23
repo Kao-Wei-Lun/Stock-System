@@ -154,7 +154,8 @@ async def test_startup_bulk_start_skips_replay_bots(monkeypatch):
 
     started = []
 
-    async def start_one(bot_id, *, realtime_pool):
+    async def start_one(bot_id, *, realtime_pool, _probe, _automatic):
+        assert _automatic and isinstance(_probe, paper_trading.RosterProbe)
         started.append((bot_id, realtime_pool))
         return {"status": "started", "bot": {"bot_id": bot_id}}
 
