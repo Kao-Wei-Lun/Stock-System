@@ -54,13 +54,55 @@ def run(tmp_path, monkeypatch):
     check = Mock(return_value=ready)
     send = Mock(return_value={"status": "sent"})
     monkeypatch.setattr(cli, "check_data_readiness", check)
+    backend_api = cli._send_via_backend_email_api
     monkeypatch.setattr(cli, "_send_via_backend_email_api", send)
 
     def execute(*flags, day=DAY, mode="--scheduled-fallback"):
         monkeypatch.setattr(sys, "argv", ["daily", "--date", day, mode, *flags])
         return cli.main()
 
-    return SimpleNamespace(log=log, check=check, ready=ready, send=send, execute=execute)
+    return SimpleNamespace(log=log, check=check, ready=ready, send=send, execute=execute, backend_api=backend_api)
+
+
+@pytest.mark.anyio
+async def test_takeover_through_report_api_and_late_primary(run, monkeypatch):
+    """Drive the scheduler, CLI, API, MIME builder and ledger together, entirely offline."""
+    import io
+    from unittest.mock import AsyncMock
+    import email_delivery
+    from daily_report_maintenance import DailyReportMaintenance
+    from routers import reports
+    from test_report_email_api import _client
+
+    monkeypatch.setattr(reports, "PROJECT_ROOT", run.log.parent)
+    monkeypatch.setattr(cli, "_send_via_backend_email_api", run.backend_api)
+    monkeypatch.setenv("REPORT_EMAIL_API_TOKEN", "offline")
+    monkeypatch.setenv("REPORT_EMAIL_ALLOWED_TO", TO)
+    monkeypatch.setattr(email_delivery, "load_smtp_config", lambda: {"sender": TO})
+    smtp = Mock(return_value=email_delivery.SmtpSendResult("localhost", 25, False, False))
+    monkeypatch.setattr(email_delivery, "send_prebuilt_message", smtp)
+
+    def local_post(request, timeout):
+        with _client() as client:
+            response = client.post("/api/reports/daily-tw/email", content=request.data,
+                                   headers=dict(request.header_items()))
+            assert response.status_code == 200
+            return io.BytesIO(response.content)
+
+    monkeypatch.setattr(cli, "urlopen", local_post)
+    monitor = DailyReportMaintenance(run.log.parent, clock=lambda: NOW)
+    monitor._ready = AsyncMock(return_value=True)
+    monitor._launch = AsyncMock(side_effect=lambda day: run.execute(day=day))
+    result = await monitor.tick()
+    assert result["status"] == "sent" and result["source"] == "backend"
+    assert run.execute(mode="--context-only") == 0
+    assert run.execute(mode="--require-snapshot") == 0
+    assert await monitor.tick() == result
+    monitor._launch.assert_awaited_once_with(DAY)
+    smtp.assert_called_once()
+    run.check.assert_called_once()
+    saved = (run.log / f"ai_daily_tw_report_{DAY}.eml").read_bytes()
+    assert bytes(smtp.call_args.args[0]) == saved
 
 
 def test_fresh_stock_only_fixed_facts_brief_full_and_signal_archive(run):

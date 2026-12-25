@@ -33,6 +33,7 @@ _JOB_LABELS = {
     "paper-bot-ledger-and-expiry": "模擬交易存檔",
     "afterhours-report-preparation": "盤後報告資料準備",
     "report-data-repair": "盤後報告資料補齊",
+    "daily-stock-report": "每日盤後報告寄送",
     "mysql-auto-backup": "MySQL 自動備份",
     "market-and-research-backups": "市場與研究備份",
 }
@@ -50,6 +51,7 @@ class Observation:
     level: str = "warning"
     confirm_after: int = 2
     recover_after: int = 2
+    defer_to_pending_ledger: str | None = None
 
 
 def _stamp(value) -> datetime | None:
@@ -58,6 +60,39 @@ def _stamp(value) -> datetime | None:
         return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _daily_report_observation(job: dict, recorded_at: datetime) -> Observation | None:
+    output = job.get("details", {}).get("output", {})
+    status = output.get("status")
+    # A skipped check, the next trading day, or a successful loop iteration
+    # cannot resolve a missed report. Require a confirmed send for that date.
+    failed = output.get("alert") is True or bool(job.get("consecutive_failures"))
+    if not failed and status != "sent":
+        return None
+    day = output.get("date") or recorded_at.astimezone(ZoneInfo("Asia/Taipei")).date().isoformat()
+    retrying = status in {"retrying", "waiting_data", "busy", "waiting_primary"}
+    if status == "unknown_delivery":
+        message = "日報寄送結果尚未確認，已停止自動重寄。"
+        detail = "請核對寄送防重紀錄與 SMTP 收件結果，避免重複寄信。"
+    elif retrying:
+        message = "日報尚未完成，系統將依排程再次檢查。"
+        detail = "請查看日 K、官方籌碼完整度及下次重試時間。"
+    elif status == "configuration_error":
+        message = "日報自動寄送設定異常。"
+        detail = "請核對報告收件範圍、寄送設定與後端排程狀態。"
+    elif status in {"failed", "missed"}:
+        message = "日報未在排程內完成。"
+        detail = "請核對資料就緒、報告檔案與寄送紀錄，勿直接重寄。"
+    else:
+        message = "日報排程檢查發生異常。"
+        detail = "請查看後端日報排程狀態及日誌，核對報告是否成功寄送。"
+    return Observation(
+        f"job:daily-stock-report:{day}", recorded_at, failed, f"每日盤後報告異常 · {day}",
+        message, detail, action="automatic" if retrying else "manual",
+        level="warning" if retrying else "error", confirm_after=1, recover_after=1,
+        defer_to_pending_ledger=day if status == "unknown_delivery" else None,
+    )
 
 
 def _job_observations(summary: dict, now: datetime):
@@ -85,7 +120,14 @@ def _job_observations(summary: dict, now: datetime):
             continue
         failed = int(job.get("consecutive_failures") or 0)
         recorded_at = _stamp(job.get("last_failure_at" if failed else "last_success_at"))
-        if not recorded_at or recorded_at > now or failed == 1 and name != "mysql-auto-backup":
+        if not recorded_at or recorded_at > now:
+            continue
+        if name == "daily-stock-report":
+            observation = _daily_report_observation(job, recorded_at)
+            if observation is not None:
+                yield observation
+            continue
+        if failed == 1 and name != "mysql-auto-backup":
             continue
         details = job.get("details", {})
         if not failed and details.get("output", {}).get("status") in {"waiting", "idle", "disabled", "skipped"}:
@@ -242,7 +284,7 @@ def _quote_persistence_observation(status, now: datetime) -> Observation | None:
     )
 
 
-def _delivery_observations(directory: Path, tracked: dict, now: datetime):
+def _delivery_observations(directory: Path, tracked: dict, now: datetime, pending_days: set[str]):
     """Use explicit ledger outcomes. Missing files and recent sends are inconclusive."""
     local = now.astimezone(ZoneInfo("Asia/Taipei"))
     day = local.date().isoformat()
@@ -267,6 +309,8 @@ def _delivery_observations(directory: Path, tracked: dict, now: datetime):
         if status not in {"pending_or_unknown", "sent"}:
             continue
         pending = status == "pending_or_unknown"
+        if pending and record.get("report_date") == day:
+            pending_days.add(day)
         if pending and (now - stamp).total_seconds() < 600:
             continue
         yield Observation(source, stamp, pending, "日報寄送結果需核對",
@@ -323,7 +367,11 @@ def _update(path: Path, now: datetime, observations, max_gap_seconds: int, deliv
     state["checked_at"] = now.isoformat()
     state["max_gap_seconds"] = max_gap_seconds
     if delivery_path is not None:
-        observations.extend(_delivery_observations(delivery_path, state["tracked"], now))
+        # Let a real pending SMTP claim use its own 10-minute grace period
+        # and per-claim recovery. A malformed result without a claim still alerts.
+        pending_days = set()
+        observations.extend(_delivery_observations(delivery_path, state["tracked"], now, pending_days))
+        observations = [o for o in observations if o.defer_to_pending_ledger not in pending_days]
     for observation in observations:
         observed = observation.observed_at.astimezone(timezone.utc).isoformat()
         tracked = state["tracked"].get(observation.source)

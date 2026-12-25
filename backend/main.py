@@ -39,6 +39,7 @@ from frontend_static import SPAStaticFiles
 from logging_config import configure_channel_logging, configure_logging
 from lan_security import LanSecurityMiddleware
 from local_access import LocalAccessMiddleware, split_csv
+from daily_report_maintenance import DailyReportMaintenance
 from operational_incidents import OperationalIncidentService
 from operational_metrics import OperationalMetricStore, OperationalMetricsService
 from performance_timing import RequestTimingMiddleware
@@ -513,6 +514,10 @@ from evidence_backup_schedule import EvidenceBackupSchedule
 evidence_backup_schedule=EvidenceBackupSchedule(Path(__file__).resolve().parents[1],DEFAULT_BACKUP_DIR,create_market_history_backup)
 
 
+daily_report_maintenance = (
+    DailyReportMaintenance(Path(__file__).resolve().parents[1], port=APP_PORT)
+    if read_bool_env("DAILY_REPORT_FAILOVER_ENABLED", False) else None
+)
 background_scheduler = BackgroundScheduler(
     settings=SchedulerSettings(
         startup_download_enabled=STARTUP_DOWNLOAD_ENABLED,
@@ -571,6 +576,7 @@ background_scheduler = BackgroundScheduler(
         sync_tracked_market_data=sync_tracked_market_data,
         fetch_and_store_quote_snapshot=fetch_and_store_quote_snapshot,
         evaluate_active_alerts=alert_engine.evaluate_active_alerts,
+        daily_report_maintenance=daily_report_maintenance.tick if daily_report_maintenance else None,
     evaluate_opportunities=opportunity_service.evaluate,
     refresh_stock_calendar=__import__('calendar_monitor').refresh_async,
     maintain_flow_archives=__import__('flow_archive_maintenance').tick,

@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import logging
+import re
 import time
 from contextlib import suppress
 from dataclasses import dataclass
@@ -104,6 +105,28 @@ class SchedulerDependencies:
     maintain_flow_archives: Any = None
     recover_paper_gap_bots: Any = None
     maintain_paper_bots: Any = None
+    daily_report_maintenance: Any = None
+
+
+def _daily_report_output(result: dict) -> dict:
+    """Only publish status codes, schedule times and counts, never CLI or SMTP text."""
+    if not isinstance(result, dict) or type(result.get("alert", False)) is not bool:
+        raise ValueError("invalid daily report result")
+    output = {"alert": result.get("alert", False)}
+    for key in ("status", "reason", "source"):
+        value = result.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value):
+            output[key] = value
+    if "status" not in output:
+        raise ValueError("invalid daily report status")
+    if type(result.get("attempts")) is int:
+        output["attempts"] = result["attempts"]
+    if result.get("date"):
+        output["date"] = date.fromisoformat(result["date"]).isoformat()
+    for key in ("next_attempt_at", "last_success_at"):
+        if result.get(key):
+            output[key] = datetime.fromisoformat(result[key]).isoformat()
+    return output
 
 
 def next_security_status_sync(now):
@@ -1248,7 +1271,19 @@ class BackgroundScheduler:
             self._job_runs.setdefault(name,{})['last_attempt_at'] = datetime.now().astimezone().isoformat()
             try:
                 result = await callback()
+                if name == "daily-stock-report":
+                    # A successful poll may still report an unresolved delivery.
+                    # The callback owner may hold confidential configuration.
+                    output = _daily_report_output(result)
+                    self.record_job_result(name, success=not output["alert"],
+                        duration_seconds=time.monotonic() - started, details={"output": output},
+                        error=output["status"] if output["alert"] else None)
+                    return  # Avoid repeating idle status or private details in the polling log.
             except Exception as exc:
+                if name == "daily-stock-report":
+                    self.record_job_result(name, success=False, duration_seconds=time.monotonic() - started,
+                                           error="daily_report_callback_failed")
+                    raise RuntimeError("daily_report_callback_failed") from None
                 from flow_storage import ArchiveCapacityError
                 self.record_job_result(name,success=False,duration_seconds=time.monotonic()-started,
                     error=str(exc) if isinstance(exc,ArchiveCapacityError) else type(exc).__name__)
@@ -1485,6 +1520,10 @@ class BackgroundScheduler:
             self._create_task('report-data-repair', alert_evaluator_loop(
                 self._job_callback('report-data-repair', self._deps.repair_report_data),
                 poll_interval_seconds=1800, startup_delay_seconds=60, logger=self._log))
+        if self._deps.daily_report_maintenance is not None:
+            self._create_task("daily-stock-report", alert_evaluator_loop(
+                self._job_callback("daily-stock-report", self._deps.daily_report_maintenance),
+                poll_interval_seconds=60, startup_delay_seconds=45, logger=self._log))
 
         if self._deps.maintain_flow_archives is not None:
             self._create_task('flow-archive-maintenance', alert_evaluator_loop(
