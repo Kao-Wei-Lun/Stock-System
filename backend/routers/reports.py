@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 import email_delivery
 from database import db
 from report_validation import validate_daily_tw_report_sections
-from report_delivery_state import claim_delivery, mark_sent, content_hash
+from report_delivery_state import archive_before_handoff_failure, claim_delivery, mark_sent, content_hash
 from report_market_reference import load_index_reference, load_report_market_context
 
 
@@ -234,13 +235,18 @@ async def send_daily_tw_report_email(
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
-        message, smtp_result = email_delivery.send_email(
+        # A slow mail server must not stall API readiness and trigger a service recycle.
+        message, smtp_result = await asyncio.to_thread(
+            email_delivery.send_email,
             to=",".join(recipients),
             subject=subject,
             plain_text=body_plain,
             html_text=body_html,
             **attachment,
         )
+    except email_delivery.DeliveryNotStartedError as exc:
+        archive_before_handoff_failure(claim)
+        raise HTTPException(status_code=502, detail="SMTP 連線或驗證失敗，尚未送出郵件。") from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

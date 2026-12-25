@@ -147,6 +147,10 @@ class DeliveryUncertainError(RuntimeError):
     """SMTP DATA may have been accepted; retry could duplicate delivery."""
 
 
+class DeliveryNotStartedError(RuntimeError):
+    """Every SMTP attempt failed before handing a message to the server."""
+
+
 def send_with_smtp(message: EmailMessage, config: dict[str, object]) -> None:
     host = str(config["host"])
     port = int(config["port"])
@@ -188,7 +192,9 @@ def send_prebuilt_message(message: EmailMessage, config: dict[str, object] | Non
             )
         except (OSError, smtplib.SMTPException) as exc:
             errors.append((attempt, exc))
-    raise RuntimeError(smtp_failure_message(errors))
+    # send_with_smtp converts any network/SMTP error after handoff into
+    # DeliveryUncertainError, which bypasses this retry path.
+    raise DeliveryNotStartedError(smtp_failure_message(errors))
 
 
 def send_email(
