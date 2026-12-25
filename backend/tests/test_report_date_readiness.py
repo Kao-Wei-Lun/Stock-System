@@ -65,7 +65,8 @@ def test_ready_gate_preserves_raw_coverage_and_reports_verified_no_trade(monkeyp
     assert result.stock_kline_no_trade_count == 2 and result.stock_kline_required_count == 98
 
 
-def test_cli_timeout_records_reason_without_generating_or_sending(monkeypatch):
+def test_cli_timeout_records_reason_without_generating_or_sending(monkeypatch, tmp_path):
+    monkeypatch.setattr(report_email, 'PROJECT_ROOT', tmp_path)
     written = []
     failure = report_email.DataReadiness(False, True, '2026-10-15', '', True, 1, 0, None,
         '2026-10-14', '2026-10-15', 1, 1, 100, ['Kline coverage below threshold'])

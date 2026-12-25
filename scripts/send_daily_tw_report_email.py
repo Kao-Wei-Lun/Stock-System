@@ -48,7 +48,9 @@ from email_delivery import (
 )
 from tw_trading_calendar import calendar, skip_closed_report
 from report_validation import validate_daily_tw_report_sections
-from report_delivery_state import claim_delivery, mark_sent, content_hash
+from report_delivery_state import (
+    ReportBusy, claim_delivery, content_hash, delivery_status, mark_sent, report_run_guard,
+)
 
 
 def _snapshot_manifest(report_date):
@@ -73,7 +75,7 @@ def _freeze_snapshot(report_date, preview):
     _write_text(_snapshot_manifest(report_date), json.dumps(manifest, ensure_ascii=False, indent=2))
 
 
-def _verify_snapshot(report_date, analysis, *, preview=None):
+def _read_verified_snapshot(report_date, *, preview=None):
     manifest = json.loads(_snapshot_manifest(report_date).read_text(encoding='utf-8'))
     context_text = _context_path(report_date).read_text(encoding='utf-8')
     if content_hash(context_text) != manifest['context_sha256']:
@@ -82,12 +84,17 @@ def _verify_snapshot(report_date, analysis, *, preview=None):
         preview = _context_preview_path(report_date).read_text(encoding='utf-8')
     if content_hash(preview) != manifest['preview_sha256']:
         raise RuntimeError('預覽報告與資料快照不一致。')
-    if analysis.partition('\n')[0] != f"<!-- snapshot_id: {manifest['snapshot_id']} -->":
-        raise RuntimeError('AI分析缺少正確snapshot_id，拒絕混用不同資料版本。')
     context = json.loads(context_text)
     if (manifest.get('report_date') != report_date or context.get('report_date') != report_date
             or context.get('snapshot_id') != manifest['snapshot_id']):
         raise RuntimeError('快照日期或識別碼不符，拒絕混用不同資料版本。')
+    return context
+
+
+def _verify_snapshot(report_date, analysis, *, preview=None):
+    context = _read_verified_snapshot(report_date, preview=preview)
+    if analysis.partition('\n')[0] != f"<!-- snapshot_id: {context['snapshot_id']} -->":
+        raise RuntimeError('AI分析缺少正確snapshot_id，拒絕混用不同資料版本。')
     return context
 
 
@@ -578,6 +585,8 @@ def main() -> int:
         help="Build the report context JSON/preview files and exit without requiring recipients or SMTP",
     )
     parser.add_argument('--require-snapshot', action='store_true', help='Require matching context, preview and AI snapshot ID')
+    parser.add_argument('--scheduled-fallback', action='store_true',
+                        help='Generate today’s verified stock report from fixed facts without AI and send via backend')
     parser.add_argument(
         "--wait-for-data-ready",
         dest="wait_for_data_ready",
@@ -611,6 +620,42 @@ def main() -> int:
     report_date = args.date
     if skip_closed_report(report_date):
         return 0
+    if args.scheduled_fallback:
+        if args.context_only or args.check_data_only or args.require_snapshot:
+            parser.error("--scheduled-fallback must generate its own fresh report")
+        if report_date != _now_tw().date().isoformat():
+            raise RuntimeError("後端備援僅處理台北當日報告。")
+        if not _recipient_list(args.to):
+            raise RuntimeError("後端備援缺少收件人設定。")
+        # The scheduler controls the retry window. Never block other senders
+        # with a second polling loop or inherit an opt-out from local settings.
+        args.send_mode = "backend"
+        args.wait_for_data_ready = True
+        args.data_ready_timeout_minutes = 0
+        args.min_stock_kline_ready_pct = max(99.0, args.min_stock_kline_ready_pct)
+
+    directory = PROJECT_ROOT / "log" / "report_deliveries"
+    try:
+        with report_run_guard(directory, report_date):
+            recipients = _recipient_list(args.to)
+            # A delayed primary job must not overwrite the fallback snapshot
+            # or archived files while another sender is active or has sent.
+            if recipients and not args.check_data_only:
+                status = delivery_status(directory, report_date, recipients)
+                if status == "sent":
+                    print("本日報告已完成寄送，略過重複作業。")
+                    return 0
+                if status != "absent":
+                    print("本日寄送結果或範圍待核對，停止自動產製與寄送。")
+                    return 3
+            return _run_report(args)
+    except ReportBusy:
+        print("本日報告已有作業執行中。")
+        return 75
+
+
+def _run_report(args) -> int:
+    report_date = args.date
     md_path = Path(args.out) if args.out else PROJECT_ROOT / "log" / f"ai_daily_tw_report_{report_date}.md"
     html_path = Path(args.html_out) if args.html_out else PROJECT_ROOT / "log" / f"ai_daily_tw_report_{report_date}.html"
     eml_path = Path(args.eml_out) if args.eml_out else PROJECT_ROOT / "log" / f"ai_daily_tw_report_{report_date}.eml"
@@ -638,7 +683,7 @@ def main() -> int:
         )
         _write_text(PROJECT_ROOT / 'log' / f'report_readiness_{report_date}.json',
                     json.dumps(asdict(readiness), ensure_ascii=False, indent=2))
-        if not readiness.ready:
+        if not readiness.ready or readiness.expected_date != report_date:
             print('資料尚未就緒，已記錄缺漏原因；停止產製與寄送正式報告。')
             return 2
 
@@ -651,7 +696,7 @@ def main() -> int:
     report = None
     reuse_note = None
     presentation_context = None
-    if not args.context_only:
+    if not args.context_only and not args.scheduled_fallback:
         report, reuse_note, presentation_context = _report_from_context_preview(
             report_date, require_snapshot=args.require_snapshot
         )
@@ -673,15 +718,24 @@ def main() -> int:
         prior_cutoff = _prior_frozen_cutoff(report_date)
         if prior_cutoff:
             options['frozen_cutoff'] = prior_cutoff
+        if args.scheduled_fallback:
+            options['backend_fallback'] = True
         report = build_report(base_url=args.base, report_date=report_date, **options)
         if not args.context_only:
             presentation_context = _context_for_generated_report(report_date, report)
 
     if not args.context_only:
         validate_daily_tw_report_sections(report)
+    if args.scheduled_fallback:
+        if not presentation_context or presentation_context.get('report_mode') != 'backend_fallback':
+            raise RuntimeError("後端備援缺少本次已核對的報告快照。")
+        _freeze_snapshot(report_date, report)
+        presentation_context = _read_verified_snapshot(report_date)
+    title = (f"台股每日盤後交易策略報告（後端備援）｜{report_date}" if args.scheduled_fallback
+             else f"每日盤後 AI 交易策略報告｜{report_date}")
     delivery_bodies = build_delivery_bodies(
         report,
-        title=f"每日盤後 AI 交易策略報告｜{report_date}",
+        title=title,
         context=presentation_context,
     )
     html_text = delivery_bodies.html_text
@@ -709,7 +763,7 @@ def main() -> int:
         print(f"Codex analysis target path: {PROJECT_ROOT / 'log' / f'codex_ai_analysis_{report_date}.md'}")
         return 0
 
-    subject = args.subject or f"台股每日盤後 AI 交易策略報告｜{report_date}"
+    subject = title if args.scheduled_fallback else (args.subject or f"台股每日盤後 AI 交易策略報告｜{report_date}")
     if reuse_note:
         print(reuse_note)
 
@@ -733,6 +787,10 @@ def main() -> int:
             html_path.resolve() != (PROJECT_ROOT / 'log' / f'ai_daily_tw_report_{report_date}.html').resolve()):
         raise RuntimeError('後端寄送僅接受標準報告路徑；自訂輸出請使用dry-run或direct。')
     if args.send_mode in {"auto", "backend"}:
+        if args.scheduled_fallback:
+            if report_date != _now_tw().date().isoformat():
+                raise RuntimeError("備援報告產製期間已跨日，停止寄送。")
+            calendar.require_open(report_date)
         try:
             result = _send_via_backend_email_api(
                 base_url=args.base,
@@ -743,7 +801,7 @@ def main() -> int:
                 html=archive_html,
             )
             smtp = result.get("smtp") if isinstance(result, dict) else {}
-            print(f"Email sent via backend API to: {to}")
+            print(f"Email sent via backend API ({len(_recipient_list(to))} recipients).")
             if isinstance(smtp, dict) and smtp:
                 print(
                     "Backend SMTP used: "

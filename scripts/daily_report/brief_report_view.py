@@ -183,6 +183,8 @@ def _validation_summary(context):
 def render_report_brief(*, title: str, context: dict, markdown: str = "") -> tuple[str, str]:
     """Return plain and HTML body text. The full report is a separate HTML attachment."""
     date_label, subtitle = _date_labels(context)
+    if context.get("report_mode") == "backend_fallback":
+        subtitle = f"後端備援 · 未使用 AI 選讀 · {subtitle}"
     breadth = breadth_summary(context)
     changes = [breadth] if breadth else []
     changes.append(_theme_summary(context))

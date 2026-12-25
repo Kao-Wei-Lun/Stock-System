@@ -23,7 +23,10 @@ def report_run_guard(directory: Path, report_date: str):
     # The kernel releases the lock on exit, including a terminated CLI. A
     # delivery claim below has a different lifetime and must never time out.
     day = date.fromisoformat(report_date).isoformat()
-    with runtime_lock(directory / 'locks' / f'{day}.lock') as acquired:
+    # A preview/dry run must not create the delivery ledger.
+    lock_root = (directory.parent.parent / '.runtime' / 'report-writers'
+                 if directory.parent.name == 'log' else directory.with_name(directory.name + '_locks'))
+    with runtime_lock(lock_root / f'{day}.lock') as acquired:
         if not acquired:
             raise ReportBusy('同日日報已有程序執行中')
         yield

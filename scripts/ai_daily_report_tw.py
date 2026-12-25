@@ -2526,6 +2526,20 @@ def _call_openai_for_codex_analysis(context: dict) -> tuple[str | None, str | No
     return text, None
 
 
+def _fixed_report_section(context: dict) -> list[str]:
+    """Use only frozen facts, without consulting an AI file or invoking a model."""
+    memo = report_memo(None, context)
+    lines = [
+        "## 1A) 後端備援摘要（未使用 Codex/AI 綜合分析）",
+        "- 本期依資料快照整理，未使用 AI 選讀。",
+        *memo.report_highlights,
+        *memo.lines,
+    ]
+    if not memo.lines:
+        lines.append("- 盤後研究目前沒有可核對的事實，請參考其他已驗證章節。")
+    return [*lines, ""]
+
+
 def _codex_analysis_section(context: dict) -> list[str]:
     report_date = str(context.get("report_date") or _now_tw().strftime("%Y-%m-%d"))
     automation_text, automation_path = _read_codex_automation_analysis(report_date)
@@ -3960,12 +3974,13 @@ def _dated_coverage_markdown(coverage, *, details=False):
     return lines
 
 
-def build_report(*, base_url: str, report_date: str, readiness_checked_at=None, frozen_cutoff=None) -> str:
+def build_report(*, base_url: str, report_date: str, readiness_checked_at=None, frozen_cutoff=None,
+                 backend_fallback: bool = False) -> str:
     run = report_evidence.begin(_report_log_dir(), report_date,
                                 readiness_checked_at=readiness_checked_at, frozen_cutoff=frozen_cutoff)
     token = report_evidence.RUN.set(run)
     try:
-        return _build_report(base_url=base_url,report_date=report_date)
+        return _build_report(base_url=base_url, report_date=report_date, backend_fallback=backend_fallback)
     finally:
         folder = _report_log_dir()/'report_sources'/report_date/run['run_id']
         folder.mkdir(parents=True,exist_ok=True)
@@ -3973,7 +3988,7 @@ def build_report(*, base_url: str, report_date: str, readiness_checked_at=None, 
         report_evidence.RUN.reset(token)
 
 
-def _build_report(*, base_url: str, report_date: str) -> str:
+def _build_report(*, base_url: str, report_date: str, backend_fallback: bool = False) -> str:
     calendar.require_open(report_date)
     source_data = assemble_source_data(
         base_url=base_url,
@@ -4214,10 +4229,14 @@ def _build_report(*, base_url: str, report_date: str) -> str:
             import hashlib
             archived=revision_dir/(hashlib.sha256(old).hexdigest()+'.json')
             if not archived.exists():archived.write_bytes(old)
+        if backend_fallback:
+            codex_context["report_mode"] = "backend_fallback"
         codex_context["snapshot_id"] = snapshot_id(codex_context)
         codex_context_file.write_text(json.dumps(codex_context, ensure_ascii=False, indent=2), encoding="utf-8")
         (revision_dir/(report_evidence.RUN.get()['run_id']+'.json')).write_text(json.dumps(codex_context,ensure_ascii=False,indent=2),encoding='utf-8')
     except Exception as exc:  # noqa: BLE001
+        if backend_fallback:
+            raise RuntimeError("後端備援快照建立失敗，停止寄送。") from exc
         codex_context_error = str(exc)
 
     # Institutional bullish (simple)
@@ -4239,7 +4258,8 @@ def _build_report(*, base_url: str, report_date: str) -> str:
     # Report assembly
     lines: list[str] = []
     dt_tw = _now_tw().strftime("%Y-%m-%d %H:%M")
-    lines.append(f"# 每日盤後 AI 交易策略報告（台股）｜{report_date}")
+    heading = "每日盤後交易策略報告（台股，後端備援）" if backend_fallback else "每日盤後 AI 交易策略報告（台股）"
+    lines.append(f"# {heading}｜{report_date}")
     lines.append(f"生成時間（台北）：{dt_tw}")
     lines.append("")
     lines.extend(decision_lines(
@@ -4298,7 +4318,7 @@ def _build_report(*, base_url: str, report_date: str) -> str:
         lines.append("- 風險提醒：資料池尚未完整，候選僅視為觀察清單，交易前請以下單軟體再核對。")
     lines.append("")
 
-    lines.extend(_codex_analysis_section(codex_context))
+    lines.extend(_fixed_report_section(codex_context) if backend_fallback else _codex_analysis_section(codex_context))
 
     lines.extend(_graded_candidate_table_lines("## 1B) 今日優先觀察清單（A/B/C 分級）", graded_candidates))
 

@@ -472,6 +472,8 @@ def _hero(context, research) -> str:
     date_line = f'{day:%Y/%m/%d}（{"一二三四五六日"[day.weekday()]}）' if day else '台股現貨'
     stamp = parse_aware((context.get('evidence_contract') or {}).get('analysis_cutoff'))
     cutoff = f'分析截止 {stamp.astimezone(TZ):%H:%M}（台北）' if stamp else '分析截止請見原始資料'
+    if context.get('report_mode') == 'backend_fallback':
+        date_line += ' · 後端備援 · 未使用 AI 選讀'
     target = '下一交易日'
     if day:
         dates = {_day(row.get('target_session')) for row in research.get('watch_plans') or []
