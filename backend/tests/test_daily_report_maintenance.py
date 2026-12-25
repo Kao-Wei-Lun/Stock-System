@@ -1,12 +1,15 @@
 """Schedule and delivery reconciliation tests, with no real API or SMTP connection."""
 from datetime import datetime, timedelta
 import json
+from pathlib import Path
+import shutil
+import subprocess
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import daily_report_maintenance as jobs
-from report_delivery_state import claim_delivery, mark_sent, report_run_guard
+from report_delivery_state import archive_before_handoff_failure, claim_delivery, mark_sent, report_run_guard
 
 pytestmark = pytest.mark.anyio
 DAY = "2026-12-24"
@@ -129,6 +132,32 @@ async def test_data_waits_then_recovers_with_no_threshold_relaxation(job):
     assert (await job.tick())["status"] == "sent"
 
 
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_only_a_matching_late_smtp_failure_permits_retry(job, confirmed):
+    # An unrelated failed handoff must not excuse loss of the current ledger.
+    archive_before_handoff_failure(send(job, complete=False))
+    def timeout(day):
+        job.pending = send(job, complete=False)
+        raise TimeoutError()
+    job._launch.side_effect = timeout
+    assert (await job.tick())["status"] == "unknown_delivery"
+    if confirmed:
+        archive_before_handoff_failure(job.pending)
+    else:
+        job.pending.unlink()
+    restarted = jobs.DailyReportMaintenance(job.root, clock=job.clock)
+    restarted._ready = job._ready
+    restarted._launch = AsyncMock(side_effect=lambda day: send(job, backup=True) and 0)
+    status = await restarted.tick()
+    assert status["reason"] == ("smtp_not_sent" if confirmed else "ledger_missing")
+    restarted._launch.assert_not_awaited()
+    job.now += timedelta(minutes=5)
+    result = await restarted.tick()
+    assert result["status"] == ("sent" if confirmed else "unknown_delivery")
+    assert restarted._launch.await_count == int(confirmed)
+    assert result["failures"] == 1
+
+
 async def test_worker_failures_are_bounded_across_restarts(job):
     for i in range(4):
         runner = jobs.DailyReportMaintenance(job.root, clock=job.clock)
@@ -187,3 +216,30 @@ async def test_local_worker_pins_date_api_and_recipient_scope_in_environment(job
     assert "--scheduled-fallback" in args[0] and DAY in args[0] and TO not in str(args)
     assert kwargs["env"]["DAILY_REPORT_BACKEND_EMAIL_URL"] == "http://127.0.0.1:8001/api/reports/daily-tw/email"
     assert kwargs["stdout"] == jobs.subprocess.DEVNULL and kwargs["stderr"] == jobs.subprocess.DEVNULL
+
+
+@pytest.mark.parametrize("degraded,failed,expected", [(False, 0, True), (True, 0, False), (False, 1, False)])
+async def test_readiness_ignores_own_business_alert_but_not_failed_tasks(job, monkeypatch, degraded, failed, expected):
+    def serve(request):
+        if request.url.path == "/api/ready":
+            return jobs.httpx.Response(200, json={"ready": True, "degraded": degraded})
+        assert request.url.path == "/api/scheduler/health"
+        return jobs.httpx.Response(200, json={"running": True, "active_count": 32,
+            "failed_count": failed, "unexpected_stopped_count": 0, "business_failed_count": 1})
+    client = jobs.httpx.AsyncClient
+    monkeypatch.setattr(jobs.httpx, "AsyncClient",
+                        lambda **kw: client(transport=jobs.httpx.MockTransport(serve), **kw))
+    assert await jobs.DailyReportMaintenance(job.root)._ready() is expected
+
+
+@pytest.mark.skipif(not shutil.which("powershell.exe"), reason="Windows entry point")
+def test_legacy_what_if_uses_project_venv_and_no_recipient_arguments(tmp_path):
+    entry = "run_daily_tw_report_email.ps1"
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / entry, scripts / entry)
+    output = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                             str(scripts / entry), "-WhatIf"], cwd=tmp_path, check=True, timeout=20,
+                            capture_output=True).stdout
+    assert b"WhatIf OK" in output and b"venv\\Scripts\\python.exe" in output
+    assert b"--min-stock-kline-ready-pct 99" in output and b"--to " not in output and b"@" not in output

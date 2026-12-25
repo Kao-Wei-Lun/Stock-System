@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from report_delivery_state import ReportBusy, content_hash, delivery_record, report_run_guard
+from report_delivery_state import ReportBusy, confirmed_not_sent, content_hash, delivery_record, report_run_guard
 from runtime_lock import runtime_lock
 from tw_trading_calendar import calendar
 
@@ -82,9 +82,8 @@ class DailyReportMaintenance:
                 proc.kill()
                 await asyncio.to_thread(proc.wait, timeout=10)
 
-    def _delivery(self, day, recipients):
+    def _delivery(self, day, claim):
         """A zero exit, a preview or an EML alone is never proof of sending."""
-        claim = delivery_record(self.claims, day, recipients)
         if claim["status"] != "sent":
             return claim["status"], "none"
         stem = self.log / f"ai_daily_tw_report_{day}"
@@ -147,12 +146,15 @@ class DailyReportMaintenance:
             return payload
 
         def verify():
-            status, source = self._delivery(day, recipients)
+            claim = delivery_record(self.claims, day, recipients)
+            status, source = self._delivery(day, claim)
             if status == "sent":
                 return finish("sent", source=source)
             if status == "incomplete":
                 return finish("failed", "sent_archive_mismatch", alert=True)
             if status == "unknown":
+                if claim.get("pending_id"):
+                    state["pending_id"] = claim["pending_id"]
                 return finish("unknown_delivery", "delivery_unconfirmed", alert=True)
             return None
 
@@ -170,7 +172,14 @@ class DailyReportMaintenance:
         done = await asyncio.to_thread(inspect)
         if done:
             return done
-        if previous.get("status") in ("sent", "unknown_delivery") or previous.get("reason") == "sent_archive_mismatch":
+        if previous.get("status") == "unknown_delivery":
+            # HTTP can time out while the API is still trying to connect to
+            # SMTP. Only the exact claim archived by the API proves no handoff.
+            if not confirmed_not_sent(self.claims, day, recipients, previous.get("pending_id")):
+                return finish("unknown_delivery", "ledger_missing", alert=True)
+            if now.time() < DEADLINE and state["failures"] < MAX_FAILURES:
+                return finish("retrying", "smtp_not_sent", retry=now + RECHECK, alert=state["failures"] >= 2)
+        if previous.get("status") == "sent" or previous.get("reason") == "sent_archive_mismatch":
             return finish("unknown_delivery", "ledger_missing", alert=True)
         if now.time() >= DEADLINE:
             return finish("missed", "deadline", alert=True)
